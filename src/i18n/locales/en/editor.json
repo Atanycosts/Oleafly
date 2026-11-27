@@ -87,6 +87,7 @@
     "noProject": "Open a project before pasting images."
   },
   "toolbar": {
+    "authoring": "Editing",
     "selectCitationFirst": "Select a citation or reference in Visual mode first.",
     "renameSourceOnly": "Rename is available in Source mode.",
     "visual": "Visual",

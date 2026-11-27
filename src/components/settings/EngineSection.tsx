@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Cpu, Download, HardDrive, Info, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronRight, Cpu, Download, HardDrive, Info, Trash2 } from "lucide-react";
 import { installPhaseLabel, useEngineStore } from "@/store/engine";
 import {
   sectionDiffersFromDefaults,
@@ -450,13 +450,63 @@ function TypstEngineTab() {
   );
 }
 
+function LatexCompilerPreference({ latexmk }: Readonly<{ latexmk: string | null }>) {
+  const { t } = useTranslation(["settings"]);
+  const defaultLatexEngine = useSettingsStore((s) => s.defaultLatexEngine);
+  const setDefaultLatexEngine = useSettingsStore((s) => s.setDefaultLatexEngine);
+
+  return (
+    <details className="group/latex-compiler border-t pt-3">
+      <summary className="cursor-pointer list-none rounded-md px-2 py-1.5 hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
+        <h3 className="flex items-center gap-2 text-sm font-medium">
+          <ChevronRight aria-hidden="true" className="size-3.5 text-muted-foreground transition-transform group-open/latex-compiler:rotate-90" />
+          {t(($) => $.settings.engine.defaultEngine.heading)}
+        </h3>
+      </summary>
+      <div className="mt-2 flex flex-col gap-2">
+        <p className="px-2 text-xs text-muted-foreground">{t(($) => $.settings.engine.defaultEngine.tooltip)}</p>
+        {ENGINE_CHOICES.map((choiceId) => {
+          const selected = defaultLatexEngine === choiceId;
+          return (
+            <button
+              key={choiceId}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => setDefaultLatexEngine(choiceId)}
+              className={cn(
+                "rounded-lg border p-3 text-left transition-colors hover:bg-accent/50",
+                selected && "border-primary",
+              )}
+            >
+              <div className="flex items-center gap-2">
+                <Cpu className="size-4 text-muted-foreground" />
+                <span className="text-sm">{t(($) => $.settings.engine.choices[choiceId].name)}</span>
+                {selected && <CheckBadge />}
+                {choiceId === "latexmk" && !latexmk && (
+                  <Badge variant="warning" size="sm" className="ml-auto gap-1">
+                    <AlertTriangle className="size-2.5" /> {t(($) => $.settings.engine.latexmkMissing)}
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-1 text-[0.6875rem] text-muted-foreground">
+                {t(($) => $.settings.engine.choices[choiceId].detail)}
+              </p>
+              {choiceId === "latexmk" && latexmk && (
+                <p className="mt-1 truncate font-mono text-[0.625rem] text-muted-foreground/70"><SettingsPath focusable={false} path={latexmk} /></p>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 export function EngineSection() {
   const { t } = useTranslation(["common", "settings"]);
   const displayPath = useDisplayPath();
   const { info, installing, progress, refresh, refreshPackages, install, remove } =
     useEngineStore();
-  const defaultLatexEngine = useSettingsStore((s) => s.defaultLatexEngine);
-  const setDefaultLatexEngine = useSettingsStore((s) => s.setDefaultLatexEngine);
   const resetEnginePreferences = useSettingsStore((s) => s.resetEnginePreferences);
   const engineChanged = useSettingsStore((s) => sectionDiffersFromDefaults("engine", s));
   const installPhase = useEngineStore((s) => s.installPhase);
@@ -525,54 +575,6 @@ export function EngineSection() {
       </TabsContent>
 
       <TabsContent value="latex" className="flex flex-col gap-5">
-      <div className="flex items-center gap-1.5">
-        <SectionHeading>
-          {t(($) => $.settings.engine.defaultEngine.heading)}
-        </SectionHeading>
-        <Tooltip
-          wide
-          side="right"
-          label={t(($) => $.settings.engine.defaultEngine.tooltip)}
-        >
-          <Info className="size-3.5 cursor-help text-muted-foreground/60 hover:text-muted-foreground" />
-        </Tooltip>
-      </div>
-
-      <div className="flex flex-col gap-2">
-        {ENGINE_CHOICES.map((choiceId) => {
-          const selected = defaultLatexEngine === choiceId;
-          const missing = choiceId === "latexmk" && !info?.latexmk;
-          return (
-            <button
-              key={choiceId}
-              type="button"
-              onClick={() => setDefaultLatexEngine(choiceId)}
-              className={cn(
-                "rounded-lg border p-3 text-left transition-colors hover:bg-accent/50",
-                selected && "border-primary",
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <Cpu className="size-4 text-muted-foreground" />
-                <span className="text-sm">{t(($) => $.settings.engine.choices[choiceId].name)}</span>
-                {selected && <CheckBadge />}
-                {missing && (
-                  <Badge variant="warning" size="sm" className="ml-auto gap-1">
-                    <AlertTriangle className="size-2.5" /> {t(($) => $.settings.engine.latexmkMissing)}
-                  </Badge>
-                )}
-              </div>
-              <p className="mt-1 text-[0.6875rem] text-muted-foreground">
-                {t(($) => $.settings.engine.choices[choiceId].detail)}
-              </p>
-              {choiceId === "latexmk" && info?.latexmk && (
-                <p className="mt-1 truncate font-mono text-[0.625rem] text-muted-foreground/70"><SettingsPath focusable={false} path={info.latexmk} /></p>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
       <div className="flex items-center gap-1.5">
         <SectionHeading>
           {t(($) => $.settings.engine.distributions.heading)}
@@ -679,6 +681,7 @@ export function EngineSection() {
       </div>
 
       <TexPackagesSection />
+      <LatexCompilerPreference latexmk={info?.latexmk ?? null} />
       </TabsContent>
       <ResetToDefaults
         sectionName={t(($) => $.settings.engine.sectionName)}

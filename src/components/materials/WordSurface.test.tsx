@@ -178,9 +178,9 @@ it("uses the persistent version spine to request the first original view without
 
 it("uses public formatting commands in a compact toolbar", () => {
   render(<WordFormattingToolbar labels={labels} />);
-  const toolbar = screen.getByTestId("word-formatting-toolbar");
-  expect(toolbar).toHaveClass("flex-none");
+  const toolbar = screen.getByRole("toolbar", { name: "Formatting" });
   expect(within(toolbar).queryByRole("combobox", { name: "Font" })).not.toBeInTheDocument();
+  expect(within(toolbar).getByRole("button", { name: "Undo" })).not.toHaveAttribute("aria-pressed");
 
   fireEvent.click(within(toolbar).getByRole("button", { name: "Bold" }));
   fireEvent.click(within(toolbar).getByRole("button", { name: "More formatting" }));
@@ -189,7 +189,7 @@ it("uses public formatting commands in a compact toolbar", () => {
 
   fireEvent.change(within(toolbar).getByRole("combobox", { name: "Font" }), { target: { value: "Times New Roman" } });
   fireEvent.change(within(toolbar).getByRole("combobox", { name: "Size" }), { target: { value: "24" } });
-  fireEvent.click(within(toolbar).getByRole("button", { name: "Align center" }));
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Align center", pressed: true }));
 
   expect(command.execute).toHaveBeenCalledWith("text.bold");
   expect(fontFamily.setValue).toHaveBeenCalledWith("Times New Roman");
@@ -201,8 +201,7 @@ it("portals toolbar chrome and disables history and formatting controls together
   const target = document.createElement("div");
   document.body.append(target);
   const view = render(<WordToolbarPortal target={target} labels={labels} disabled compact={false} />);
-  const toolbar = within(target).getByTestId("word-formatting-toolbar");
-  expect(toolbar).toHaveAttribute("aria-label", "Formatting");
+  const toolbar = within(target).getByRole("toolbar", { name: "Formatting" });
   expect(within(toolbar).getByRole("button", { name: "Undo" })).toBeDisabled();
   expect(within(toolbar).getByRole("button", { name: "Redo" })).toBeDisabled();
   expect(within(toolbar).getByRole("button", { name: "Bold" })).toBeDisabled();

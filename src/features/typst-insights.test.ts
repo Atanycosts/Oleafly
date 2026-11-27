@@ -152,7 +152,7 @@ describe("buildTypstInsights", () => {
       keywords: ["a", "b", "c"],
       date: null,
     });
-    expect(headings).toEqual([]);
+    expect(headings.map((heading) => heading.text)).toEqual(["Abstract", "Introduction"]);
   });
 
   it("keeps source findings when the compile failed", async () => {

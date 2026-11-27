@@ -73,10 +73,13 @@ function requireProject(): string {
 
 async function loadTypst(projectId: string): Promise<LoadedInsights> {
   const files = useFilesStore.getState();
-  const offline = compileOfflineForEngine(files.engine, useSettingsStore.getState().offline).offline;
   const texts = projectTexts(TYPST_FILE);
   const [compiled] = await Promise.all([
-    fetchTypstDocumentInsights(projectId, offline, activeTypstVariant(projectId, files.engine)),
+    files.engine.id === "typst" ? fetchTypstDocumentInsights(
+      projectId,
+      compileOfflineForEngine(files.engine, useSettingsStore.getState().offline).offline,
+      activeTypstVariant(projectId, files.engine),
+    ) : null,
     ensureMain(projectId, texts, files.mainDoc),
   ]);
   return { engine: "typst", insights: await buildTypstInsights(files.mainDoc, texts, compiled) };

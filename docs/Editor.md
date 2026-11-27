@@ -1,9 +1,8 @@
 # Editor
 
-The editor is a CodeMirror 6 surface backed by a project-wide index. It is not
-just a text box: the editor receives syntax, diagnostics, symbol, reference,
-and completion data from the active document engine and the shared project
-analysis services.
+The writing workspace hosts source editors and a managed Word working copy.
+The source surface uses CodeMirror 6 and receives syntax, diagnostics, symbols,
+references, and completions from the shared project analysis services.
 
 ## Core capabilities
 
@@ -36,11 +35,18 @@ are exercised by `src/lib/editor-support-contract.test.ts`.
 
 ## Editing surfaces
 
-- Code view is the canonical source surface for all engines.
-- Visual editing is available for LaTeX and Typst source files. Markdown has
-  its own rich-text visual editor.
-- Markdown, LaTeX and Typst formatting actions operate through engine-aware
-  ports; they do not infer behavior from a file extension alone.
+- The editing toolbar sits directly below the workspace tabs. It uses one
+  layout for source and Word, and offers actions for the active document and
+  mode. Compilers and toolchain settings sit outside the writing toolbar.
+- Source remains the document of record. Source controls insert the current
+  file's own markup: LaTeX commands, Typst markup, or Markdown syntax. These
+  are not Word font, size, or paragraph-style controls.
+- LaTeX and Typst Visual (including Calepin's `.typ` files) render in place
+  over source. Markdown `.md` and `.markdown` files have a rich-text view that
+  writes back to Markdown. Quarto `.qmd` and `.Rmd` stay in Code view so notebook
+  syntax and executable blocks do not pass through the rich-text serializer.
+  Project operations such as document settings also check the active project's
+  capabilities and source, not just the formatting syntax of the open tab.
 - Vim mode, find and replace, code folding, multi-file tabs, and slash-command
   insertion are application contributions rather than editor parser logic.
 - File and diff tabs share one strip in open order. Each tab has a context
@@ -341,8 +347,8 @@ source where the cursor is.
 
 ## LaTeX controls at a glance
 
-The LaTeX toolbar keeps common source operations close to the editor. It does
-not replace the source: each action inserts ordinary LaTeX that remains
+The shared toolbar keeps common LaTeX operations close to the editor. It does
+not replace the source: insertion actions write ordinary LaTeX that remains
 readable in Git and other editors.
 
 | Group | Available controls |
@@ -365,9 +371,8 @@ The symbol palette groups Greek letters, operators, relations, arrows, set
 theory, logic, calculus, functions, brackets, accents, dots and spacing, and
 miscellaneous symbols. Search by symbol or command, then insert it at the
 current cursor. The full [symbol catalog in the README](../README.md#a-searchable-latex-symbol-palette)
-lists every category and command. In a `.typ` file the palette shows and
-inserts Typst symbol names. The Typst toolbar has the same insertion tools as
-the LaTeX one.
+lists every category and command. In a `.typ` file the same toolbar offers
+Typst insertions and opens the palette on Typst symbol names.
 
 <div align="center">
   <img src="assets/readme/latex-symbols.png" alt="Oleafly searchable LaTeX symbol palette with categorized mathematical commands" width="100%" />

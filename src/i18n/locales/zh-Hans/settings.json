@@ -1338,7 +1338,7 @@
     },
     "defaultEngine": {
       "heading": "默认编译引擎",
-      "tooltip": "适用于新项目。每个项目都会在 project. 中固定自己的引擎，因此协作者打开同一项目时会以相同方式编译，不受此设置影响。"
+      "tooltip": "用于未指定编译器的 LaTeX 项目，不会更改项目已经选好的编译器。"
     },
     "distributions": {
       "empty": "未在这台电脑上检测到 TeX 发行版。",

@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { LATEX_ENGINE } from "@/lib/document-engine";
+import type { DocumentEngineDescriptor } from "@/lib/tauri";
 import { useFilesStore } from "@/store/files";
 
 const collectProjectInfoMock = vi.hoisted(() => vi.fn());
@@ -18,7 +19,8 @@ vi.mock("@/components/editor/project-info-data", () => ({
   collectProjectInfo: collectProjectInfoMock,
 }));
 
-import { EditorToolbar, IconBtn } from "./EditorToolbar";
+import { AuthoringToolbarIconButton } from "./AuthoringToolbar";
+import { EditorToolbar } from "./EditorToolbar";
 
 class ResizeObserverStub {
   observe() {}
@@ -46,34 +48,81 @@ const SNAPSHOT = {
   selectionWords: null,
 };
 
+const TYPST_ENGINE: DocumentEngineDescriptor = {
+  ...LATEX_ENGINE,
+  id: "typst",
+  source_format: "typst",
+  main_document: "main.typ",
+  source_extensions: ["typ"],
+  capabilities: { ...LATEX_ENGINE.capabilities, formatting_profile: "typst" },
+};
+
+const MARKDOWN_ENGINE: DocumentEngineDescriptor = {
+  ...LATEX_ENGINE,
+  id: "markdown",
+  source_format: "markdown",
+  main_document: "main.md",
+  source_extensions: ["md"],
+  capabilities: {
+    ...LATEX_ENGINE.capabilities,
+    formatting_profile: "markdown",
+    supports_synctex: false,
+  },
+};
+
+const MODE_CASES = [
+  ["LaTeX", "latex", "main.tex", LATEX_ENGINE],
+  ["Typst", "typst", "main.typ", TYPST_ENGINE],
+  ["Markdown", "markdown", "main.md", MARKDOWN_ENGINE],
+] as const;
+
 describe("EditorToolbar wysiwyg toggle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     collectProjectInfoMock.mockResolvedValue(SNAPSHOT);
+    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, activePath: "main.tex" });
   });
 
-  it("shows a Code/Visual segmented switch and calls onToggleWysiwyg when the Visual segment is clicked while off", () => {
-    const onToggleWysiwyg = vi.fn();
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={onToggleWysiwyg} />);
-    expect(screen.getByLabelText("Switch to source view")).toHaveTextContent("Code");
-    const visualBtn = screen.getByLabelText("Switch to WYSIWYG view");
-    expect(visualBtn).toHaveTextContent("Visual");
-    expect(screen.queryByRole("button", { name: "Split" })).not.toBeInTheDocument();
-    fireEvent.click(visualBtn);
-    expect(onToggleWysiwyg).toHaveBeenCalledTimes(1);
-  });
+  it.each(MODE_CASES)(
+    "uses the same mode switch for %s when the host offers a visual surface",
+    (_name, profile, path, engine) => {
+      useFilesStore.setState({ engine, engineLoaded: true, activePath: path, mainDoc: path });
+      const onModeChange = vi.fn();
+      const { rerender } = render(
+        <EditorToolbar profile={profile} mode="code" onModeChange={onModeChange} />,
+      );
+      const code = screen.getByLabelText("Switch to source view");
+      expect(code).toHaveTextContent("Code");
+      expect(code).toHaveAttribute("aria-pressed", "true");
+      const visualBtn = screen.getByLabelText("Switch to WYSIWYG view");
+      expect(visualBtn).toHaveTextContent("Visual");
+      expect(visualBtn).toHaveAttribute("aria-pressed", "false");
+      expect(screen.queryByRole("button", { name: "Split" })).not.toBeInTheDocument();
 
-  it("does not call onToggleWysiwyg when clicking the already-active segment", () => {
-    const onToggleWysiwyg = vi.fn();
-    render(<EditorToolbar wysiwyg={true} onToggleWysiwyg={onToggleWysiwyg} />);
-    fireEvent.click(screen.getByLabelText("Switch to WYSIWYG view"));
-    expect(onToggleWysiwyg).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByLabelText("Switch to source view"));
-    expect(onToggleWysiwyg).toHaveBeenCalledTimes(1);
-  });
+      fireEvent.click(code);
+      expect(onModeChange).not.toHaveBeenCalled();
+      fireEvent.click(visualBtn);
+      expect(onModeChange).toHaveBeenCalledExactlyOnceWith("visual");
+      rerender(<EditorToolbar profile={profile} mode="visual" onModeChange={onModeChange} />);
+      fireEvent.click(screen.getByLabelText("Switch to WYSIWYG view"));
+      expect(onModeChange).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByLabelText("Switch to source view"));
+      expect(onModeChange).toHaveBeenLastCalledWith("code");
+    },
+  );
+
+  it.each(MODE_CASES)(
+    "omits the mode switch for %s when the host offers no visual surface",
+    (_name, profile, path, engine) => {
+      useFilesStore.setState({ engine, engineLoaded: true, activePath: path, mainDoc: path });
+      render(<EditorToolbar profile={profile} mode="code" />);
+      expect(screen.queryByLabelText("Switch to source view")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Switch to WYSIWYG view")).not.toBeInTheDocument();
+    },
+  );
 
   it("places the mode switch ahead of undo, and the info button after the formatting controls", () => {
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="latex" mode="code" onModeChange={vi.fn()} />);
     const order = [
       screen.getByLabelText("Switch to source view"),
       screen.getByLabelText(/^Undo \(/u),
@@ -97,19 +146,19 @@ describe("EditorToolbar wysiwyg toggle", () => {
       engine: LATEX_ENGINE,
     });
     const { rerender } = render(
-      <EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />,
+      <EditorToolbar profile="latex" mode="code" onModeChange={vi.fn()} />,
     );
     expect(screen.getByLabelText(/^Find \(/u)).toBeInTheDocument();
     expect(screen.getByLabelText("Go to PDF (SyncTeX)")).toBeInTheDocument();
 
-    rerender(<EditorToolbar wysiwyg={true} onToggleWysiwyg={vi.fn()} />);
+    rerender(<EditorToolbar profile="latex" mode="visual" onModeChange={vi.fn()} />);
     expect(screen.getByLabelText(/^Find \(/u)).toBeInTheDocument();
     expect(screen.getByLabelText("Go to PDF (SyncTeX)")).toBeInTheDocument();
     expect(screen.getByLabelText("Project info")).toBeInTheDocument();
   });
 
   it("counts the document only when the panel is opened", async () => {
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="latex" mode="code" />);
     expect(collectProjectInfoMock).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText("Project info"));
@@ -120,7 +169,7 @@ describe("EditorToolbar wysiwyg toggle", () => {
   });
 
   it("breaks the word total down into text, headers, and outside-text rows", async () => {
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="latex" mode="code" />);
     fireEvent.click(screen.getByLabelText("Project info"));
 
     expect(await screen.findByText("11,960")).toBeInTheDocument();
@@ -132,14 +181,14 @@ describe("EditorToolbar wysiwyg toggle", () => {
   it("adds a Selection row only when the editor has a selection", async () => {
     collectProjectInfoMock.mockResolvedValue({ ...SNAPSHOT, selectionWords: 12 });
     const { unmount } = render(
-      <EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />,
+      <EditorToolbar profile="latex" mode="code" />,
     );
     fireEvent.click(screen.getByLabelText("Project info"));
     expect(await screen.findByText("Selection")).toBeInTheDocument();
     unmount();
 
     collectProjectInfoMock.mockResolvedValue(SNAPSHOT);
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="latex" mode="code" />);
     fireEvent.click(screen.getByLabelText("Project info"));
     await waitFor(() => expect(screen.getByText("Words")).toBeInTheDocument());
     expect(screen.queryByText("Selection")).not.toBeInTheDocument();
@@ -147,7 +196,7 @@ describe("EditorToolbar wysiwyg toggle", () => {
 
   it("falls back to empty statistics when project counting fails", async () => {
     collectProjectInfoMock.mockRejectedValue(new Error("count failed"));
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="latex" mode="code" />);
 
     fireEvent.click(screen.getByLabelText("Project info"));
 
@@ -162,9 +211,9 @@ describe("EditorToolbar focus", () => {
     const probeTitle = "Undo probe";
     const probeChild = "undo";
     render(
-      <IconBtn onClick={onClick} title={probeTitle}>
+      <AuthoringToolbarIconButton onClick={onClick} label={probeTitle}>
         <span>{probeChild}</span>
-      </IconBtn>,
+      </AuthoringToolbarIconButton>,
     );
     const button = screen.getByLabelText(probeTitle);
 
@@ -176,7 +225,7 @@ describe("EditorToolbar focus", () => {
   });
 
   it("labels the toolbar so focus assertions can scope to it", () => {
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
-    expect(screen.getByTestId("editor-toolbar")).toBeInTheDocument();
+    render(<EditorToolbar profile="latex" mode="code" />);
+    expect(screen.getByRole("toolbar", { name: "Editing" })).toBeInTheDocument();
   });
 });

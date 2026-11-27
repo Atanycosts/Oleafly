@@ -95,7 +95,8 @@ const MARKDOWN = [
 ].join("\n");
 
 function useEngine(id: string | undefined, mainDoc: string, texts: Record<string, string>) {
-  mocks.files.engine = { id, source_format: id === "latexmk" ? "latex" : id, capabilities: { supports_offline: true } };
+  const sourceFormat = id === "latexmk" ? "latex" : id === "calepin" ? "typst" : id;
+  mocks.files.engine = { id, source_format: sourceFormat, capabilities: { supports_offline: true } };
   mocks.files.mainDoc = mainDoc;
   mocks.texts = texts;
 }
@@ -170,6 +171,30 @@ describe("DocumentInsightsDialog with Typst", () => {
     fireEvent.click(screen.getByRole("button", { name: enEditor.typstInsights.refresh }));
     expect(await screen.findByTestId("document-insights-metadata")).toBeVisible();
     expect(mocks.invoke).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("DocumentInsightsDialog with Calepin", () => {
+  it("shows source headings, labels and notes without claiming compiled results", async () => {
+    useEngine("calepin", "main.typ", { "main.typ": `#import "/.calepin/calepin.typ": *\n${MAIN}` });
+    const onClose = vi.fn();
+    render(<DocumentInsightsDialog onClose={onClose} />);
+
+    expect(await screen.findByTestId("document-insights-metadata")).toHaveTextContent("Creep");
+    expect(screen.getByText(enEditor.documentInsights.sourceOrder)).toBeVisible();
+    expect(screen.queryByText(enEditor.typstInsights.description)).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /Labels/ })).toHaveTextContent("2");
+    expect(screen.getByRole("tab", { name: /To-dos/ })).toHaveTextContent("1");
+    expect(screen.queryByRole("tab", { name: /Figures|Tables|Equations|Citations/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Figures|Tables|Equations|Citations/ })).not.toBeInTheDocument();
+    expect(mocks.invoke).not.toHaveBeenCalled();
+
+    await openTab(/Headings/);
+    const heading = await screen.findByTestId("document-insight-entry");
+    expect(heading).toHaveTextContent("Introduction");
+    expect(heading).not.toHaveTextContent("Page");
+    fireEvent.click(heading);
+    expect(mocks.open).toHaveBeenCalledWith({ path: "main.typ", line: 3, column: 1 }, { pdfView: "editor" });
   });
 });
 

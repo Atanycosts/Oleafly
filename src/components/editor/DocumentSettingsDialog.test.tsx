@@ -81,6 +81,8 @@ beforeEach(() => {
     projectId: "paper",
     mainDoc: "main.typ",
     activePath: "main.typ",
+    engine: { id: "typst" },
+    engineLoaded: true,
     files: {},
     setContent: vi.fn(),
     saveFile: vi.fn(),
@@ -212,6 +214,17 @@ describe("DocumentSettingsDialog for Typst", () => {
     expect(mocks.setOptions).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
+});
+
+it("keeps Typst source settings in Calepin without loading Typst build variants", async () => {
+  mocks.state.engine = { id: "calepin" };
+  const view = editorWith(MAIN);
+  render(<DocumentSettingsDialog onClose={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText(settings.fields.fontSize), { target: { value: "12pt" } });
+  expect(screen.queryByTestId("document-settings-variants")).not.toBeInTheDocument();
+  expect(mocks.options).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: settings.apply }));
+  await waitFor(() => expect(view.dispatch).toHaveBeenCalledOnce());
 });
 
 describe("DocumentSettingsDialog for LaTeX", () => {

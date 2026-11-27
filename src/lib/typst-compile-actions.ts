@@ -12,14 +12,21 @@ function compileUnlessWatched(): void {
 }
 
 export async function applyTypstCompileOptions(update: TypstOptionsUpdate): Promise<void> {
-  const projectId = useFilesStore.getState().projectId;
-  if (!projectId) return;
+  const files = useFilesStore.getState();
+  const { projectId } = files;
+  if (!projectId || files.engine.id !== "typst") return;
+  const current = () => {
+    const active = useFilesStore.getState();
+    return active.projectId === projectId && active.engine.id === "typst";
+  };
   try {
     await setTypstProjectOptions(projectId, update);
-    await useFilesStore.getState().refreshEngine();
-    compileUnlessWatched();
+    if (!current()) return;
+    await files.refreshEngine();
+    if (current()) compileUnlessWatched();
   } catch (error) {
     void logError("save Typst compile options", error);
+    if (!current()) return;
     const fallback =
       update.reproducible === undefined
         ? i18n.t(($) => $.shell.compile.typstFonts.saveFailed)

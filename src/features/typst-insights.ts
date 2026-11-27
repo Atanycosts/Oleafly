@@ -490,6 +490,19 @@ export async function buildTypstInsights(
     metadata: readSubmissionMetadata(byPath.get(mainDoc) ?? null),
     compiled,
   };
+  if (compiled === null) {
+    insights.headings = scan.items.filter((item) => item.kind === "heading").map((item) => ({
+      id: `${item.path}:${item.from}`,
+      kind: "heading",
+      text: item.text,
+      label: item.label,
+      level: item.level,
+      figureKind: null,
+      page: null,
+      numbered: false,
+      location: locate(byPath, item.path, item.from),
+    }));
+  }
   const elements = compiled?.status === "ready" ? compiled.elements : [];
   const citationCounts = new Map<string, number>();
   const labelled = new Set<string>();

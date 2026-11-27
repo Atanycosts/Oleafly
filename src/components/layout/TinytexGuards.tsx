@@ -4,6 +4,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { installPhaseLabel, useEngineStore } from "@/store/engine";
+import { useFilesStore } from "@/store/files";
 import { useTypstToolchainStore } from "@/store/typst-toolchain";
 import { cancelQuitFlush, confirmQuitDuringInstall } from "@/lib/tauri";
 import { notifyError } from "@/lib/toast";
@@ -15,7 +16,8 @@ export function TinytexGuards() {
   const installing = useEngineStore((s) => s.installing);
   const installPhase = useEngineStore((s) => s.installPhase);
   const progress = useEngineStore((s) => s.progress);
-  const waitNoticeOpen = useEngineStore((s) => s.installWaitNoticeOpen);
+  const projectId = useFilesStore((s) => s.projectId);
+  const waitNoticeOpen = useEngineStore((s) => s.installWaitNoticeOpen && s.queuedCompile?.identity.projectId === projectId);
   const closeWaitNotice = useEngineStore((s) => s.closeInstallWaitNotice);
   const typstVersion = useTypstToolchainStore((s) => s.install?.version ?? s.status?.installing ?? null);
   const anyInstalling = installing || typstVersion !== null;

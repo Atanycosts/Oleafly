@@ -1,4 +1,5 @@
 import { i18n } from "@/i18n";
+import { DOCUMENT_SETTINGS_SOURCE } from "./document-settings-source";
 import type { DocumentSettingChanges, DocumentSettingState, DocumentSettingsEdit } from "@/features/document-settings";
 import type { TypstFontSourceKind } from "@/lib/typst-options";
 import {
@@ -85,7 +86,7 @@ function lockedMessage(state: LockedSetting): string {
 
 const typstProvider: DocumentSettingsProvider = {
   id: "typst",
-  file: /\.typ$/iu,
+  file: DOCUMENT_SETTINGS_SOURCE.typst,
   sections: [
     { id: "page", fields: ["paper", "margin", "columns"] },
     { id: "text", fields: ["font", "fontSize", "lang", "region"] },
@@ -262,7 +263,7 @@ function latexEnvironment(text: string, context: ProviderContext): LatexEnvironm
 
 const latexProvider: DocumentSettingsProvider = {
   id: "latex",
-  file: /\.(?:tex|ltx|latex)$/iu,
+  file: DOCUMENT_SETTINGS_SOURCE.latex,
   sections: [
     { id: "page", fields: ["paper", "columns", "margin"] },
     { id: "text", fields: ["font", "fontSize", "lang"] },
@@ -309,7 +310,7 @@ const latexProvider: DocumentSettingsProvider = {
 
 const markdownProvider: DocumentSettingsProvider = {
   id: "markdown",
-  file: /\.(?:md|markdown)$/iu,
+  file: DOCUMENT_SETTINGS_SOURCE.markdown,
   sections: [
     { id: "page", fields: ["documentClass", "paper", "columns", "margin"] },
     { id: "text", fields: ["font", "fontSize", "lang"] },
@@ -349,7 +350,7 @@ const markdownProvider: DocumentSettingsProvider = {
 const PROVIDERS: readonly DocumentSettingsProvider[] = [typstProvider, latexProvider, markdownProvider];
 
 export function documentSettingsProvider(engineId: string | undefined, mainDoc: string): DocumentSettingsProvider {
-  if (engineId === "typst") return typstProvider;
+  if (engineId === "typst" || engineId === "calepin") return typstProvider;
   if (engineId === "latex" || engineId === "latexmk") return latexProvider;
   if (engineId === "markdown") return markdownProvider;
   return PROVIDERS.find((provider) => provider.file.test(mainDoc)) ?? typstProvider;

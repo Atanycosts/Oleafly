@@ -2394,7 +2394,7 @@ describe("bundled-engine compile failures", () => {
     mocks.files.projectId = `bundled-engine-${++project}`;
     mocks.files.engine = LATEX_ENGINE;
     mocks.latexEngineInfo.mockReset().mockResolvedValue({ tlmgr: "/tex/tlmgr" });
-    useEnginePickerStore.setState({ open: false, source: "manual", findings: [] });
+    useEnginePickerStore.setState({ request: null });
   });
 
   function failWith(log: string) {
@@ -2409,10 +2409,9 @@ describe("bundled-engine compile failures", () => {
       ].join("\n"),
     );
     await useCompileStore.getState().recompile();
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.source).toBe("compile-failure");
-    expect(picker.findings.map((f) => f.id)).toEqual([
+    const request = useEnginePickerStore.getState().request;
+    expect(request).toMatchObject({ source: "compile-failure", projectId: mocks.files.projectId });
+    expect(request?.findings.map((f) => f.id)).toEqual([
       "hyperref-pdftex-driver",
       "eps-image",
     ]);
@@ -2431,7 +2430,7 @@ describe("bundled-engine compile failures", () => {
     );
     await useCompileStore.getState().recompile({ origin: "automatic" });
     await useCompileStore.getState().recompile({ origin: "automatic" });
-    expect(useEnginePickerStore.getState().open).toBe(false);
+    expect(useEnginePickerStore.getState().request).toBeNull();
     expect(mocks.infoUnique).not.toHaveBeenCalled();
     expect(mocks.errorUnique).not.toHaveBeenCalled();
     const offered = useCompileStore.getState().offer;
@@ -2439,10 +2438,9 @@ describe("bundled-engine compile failures", () => {
     if (!offered) throw new Error("expected a compile offer");
 
     acceptCompileOffer(offered);
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.source).toBe("compile-failure");
-    expect(picker.findings.map((f) => f.id)).toEqual([
+    const request = useEnginePickerStore.getState().request;
+    expect(request).toMatchObject({ source: "compile-failure", projectId: mocks.files.projectId });
+    expect(request?.findings.map((f) => f.id)).toEqual([
       "hyperref-pdftex-driver",
       "eps-image",
     ]);
@@ -2459,13 +2457,11 @@ describe("bundled-engine compile failures", () => {
     if (!projectId) throw new Error("expected an open project");
     expectEngineChoiceOnOpen(projectId);
     await useCompileStore.getState().recompile({ origin: "automatic" });
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.source).toBe("compile-failure");
+    expect(useEnginePickerStore.getState().request).toMatchObject({ source: "compile-failure", projectId });
 
-    useEnginePickerStore.setState({ open: false });
+    useEnginePickerStore.getState().close();
     await useCompileStore.getState().recompile({ origin: "automatic" });
-    expect(useEnginePickerStore.getState().open).toBe(false);
+    expect(useEnginePickerStore.getState().request).toBeNull();
   });
 
   it("falls back to the findings of the open scan when the log names no known gap", async () => {
@@ -2474,7 +2470,7 @@ describe("bundled-engine compile failures", () => {
     failWith("! Undefined control sequence.");
     await useCompileStore.getState().recompile();
     expect(mocks.projectCompatibilityFindings).toHaveBeenCalledWith(mocks.files.projectId);
-    expect(useEnginePickerStore.getState().findings.map((f) => f.id)).toEqual(["minted"]);
+    expect(useEnginePickerStore.getState().request?.findings.map((f) => f.id)).toEqual(["minted"]);
   });
 
   it("offers the engine choice for a known gap even when the package download failed", async () => {
@@ -2490,9 +2486,7 @@ describe("bundled-engine compile failures", () => {
     });
     await useCompileStore.getState().recompile();
     expect(mocks.errorUnique).not.toHaveBeenCalled();
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.findings.map((f) => f.id)).toEqual(["minted"]);
+    expect(useEnginePickerStore.getState().request?.findings.map((f) => f.id)).toEqual(["minted"]);
   });
 
   it("clears the offer when the next compile starts", async () => {
@@ -2508,7 +2502,7 @@ describe("bundled-engine compile failures", () => {
   it("answers a failed bundle download the user compiled, and stays quiet for automatic compiles", async () => {
     failWith(bundleFailure);
     await useCompileStore.getState().recompile();
-    expect(useEnginePickerStore.getState().open).toBe(false);
+    expect(useEnginePickerStore.getState().request).toBeNull();
     expect(mocks.errorUnique).toHaveBeenCalledOnce();
     const [key, message, action, sticky] = mocks.errorUnique.mock.calls[0];
     expect(key).toBe(`compile-retry:${mocks.files.projectId}`);
@@ -2552,8 +2546,7 @@ describe("bundled-engine compile failures", () => {
     failWith("! LaTeX Error: File `thesisMDU.cls' not found.");
     await useCompileStore.getState().recompile();
     expect(mocks.infoUnique).not.toHaveBeenCalled();
-    expect(useEnginePickerStore.getState().open).toBe(true);
-    expect(useEnginePickerStore.getState().findings.map((f) => f.id)).toContain(
+    expect(useEnginePickerStore.getState().request?.findings.map((f) => f.id)).toContain(
       "missing-sty-on-bundled-engine",
     );
 
@@ -3212,7 +3205,10 @@ describe("compile gates", () => {
 
     await useCompileStore.getState().recompile();
 
-    expect(mocks.queueCompileAfterInstall).toHaveBeenCalledWith("explicit");
+    expect(mocks.queueCompileAfterInstall).toHaveBeenCalledWith(expect.objectContaining({
+      projectId: mocks.files.projectId,
+      mainDocument: mocks.files.mainDoc,
+    }), "explicit");
     expect(mocks.compileProject).not.toHaveBeenCalled();
     expect(useCompileStore.getState()).toMatchObject({
       status: "unavailable",

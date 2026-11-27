@@ -1,14 +1,13 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Group, Panel, Separator, type GroupImperativeHandle, type Layout } from "react-resizable-panels";
+import { supportsVisualMode } from "@oleafly/editor/CodeMirrorEditor";
 import { registerEditorMutationOwner } from "@/lib/editor-mutation-lease";
 import { FileText, ImageOff, Settings2 } from "lucide-react";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { CodeMirrorEditor } from "./CodeMirrorEditor";
 import { EditorContextMenu } from "./EditorContextMenu";
-import { EditorToolbar } from "./EditorToolbar";
-import { MarkdownToolbar } from "./MarkdownToolbar";
-import { TypstToolbar } from "./TypstToolbar";
+import { EditorToolbar, type EditorMode } from "./EditorToolbar";
 import { SelectionActionMenu } from "./SelectionActionMenu";
 import { DiffView } from "./diff/DiffView";
 import { MaterialPdfView } from "@/components/materials/MaterialPdfView";
@@ -36,11 +35,7 @@ import { imageMime, isImagePath } from "@/lib/image-mime";
 import { basename } from "@/lib/path-utils";
 import { cn } from "@/lib/utils";
 import { CollabRemovedFileSlot } from "@/components/collab/CollabSlots";
-import {
-  formattingForPath,
-  formattingProfileForPath,
-  pathUsesEngineSource,
-} from "@/lib/document-engine";
+import { formattingForPath, formattingProfileForPath } from "@/lib/document-engine";
 import { useVisualModeStore } from "@/store/visual-mode";
 import { getMarkdownSplitSize, setMarkdownSplitSize } from "@/lib/wysiwyg-mode";
 import {
@@ -166,11 +161,6 @@ function openFileKind(activePath: string | null) {
   };
 }
 
-function markdownModeFor(split: boolean, visual: boolean): "both" | "visual" | "code" {
-  if (split) return "both";
-  return visual ? "visual" : "code";
-}
-
 export function EditorTabBar({ diffFocused }: { diffFocused: boolean }) {
   const { t } = useTranslation(["editor"]);
   return <div className="flex h-9 shrink-0 items-center border-b">
@@ -245,14 +235,9 @@ export function Editor({ showTabBar = true }: { showTabBar?: boolean }) {
   const isDiagramMainFile = projectKind === "diagram" && activePath === mainDoc;
   const engineLoaded = useFilesStore((s) => s.engineLoaded);
   const engine = useFilesStore((s) => s.engine);
-  const formattingProfile = useFilesStore((s) => s.engine.capabilities.formatting_profile);
   const isMarkdownFile = /\.(md|markdown)$/iu.test(activePath ?? "");
   const toolbarProfile = formattingProfileForPath(engine, engineLoaded, activePath);
-  const showLatexToolbar = !zen && toolbarProfile === "latex";
-  const markdownIsEngineSource =
-    engineLoaded && formattingProfile === "markdown" && pathUsesEngineSource(engine, activePath);
-  const showMarkdownToolbar = !zen && toolbarProfile === "markdown";
-  const showTypstToolbar = !zen && toolbarProfile === "typst";
+  const modeSwitchAvailable = isMarkdownFile || isDiagramMainFile || supportsVisualMode(activePath);
 
   const wysiwyg = useVisualModeStore((s) => s.enabled);
   const markdownSplitEnabled = useVisualModeStore((s) => s.markdownSplit);
@@ -264,7 +249,6 @@ export function Editor({ showTabBar = true }: { showTabBar?: boolean }) {
   const setWysiwyg = useCallback((next: boolean) => {
     useVisualModeStore.getState().setEnabled(next);
   }, []);
-  const toggleWysiwyg = () => setWysiwyg(!wysiwyg);
   const markdownSplit = isMarkdownFile && markdownSplitEnabled;
   const stackMarkdownSplit = markdownSplitLayout === "stacked";
   const markdownSourceSize = getMarkdownSplitSize(projectId);
@@ -278,7 +262,12 @@ export function Editor({ showTabBar = true }: { showTabBar?: boolean }) {
   const markdownSplitHitArea = useSeparatorHitArea(0.25);
   const onMarkdownSeparatorKeyDown = useSeparatorKeyboard(markdownGroupRef, MARKDOWN_SPLIT_LIMITS);
   const markdownVisual = wysiwyg && isMarkdownFile && !markdownSplit;
-  const markdownMode = markdownModeFor(markdownSplit, markdownVisual);
+  const editorMode = markdownSplit ? "both" : modeSwitchAvailable && wysiwyg ? "visual" : "code";
+  const selectMode = (mode: EditorMode) => {
+    if (markdownVisual) flushWysiwygPendingEdits();
+    if (isMarkdownFile) useVisualModeStore.getState().setMarkdownSplit(mode === "both");
+    if (mode !== "both") setWysiwyg(mode === "visual");
+  };
   const showBreadcrumbs =
     !zen &&
     !isDiagramMainFile && /\.(?:tex|latex|ltx|typ)$/iu.test(activePath ?? "");
@@ -481,36 +470,18 @@ export function Editor({ showTabBar = true }: { showTabBar?: boolean }) {
     }
     return (
       <>
-        {showLatexToolbar && (
-          <div className="shrink-0">
-            <EditorToolbar wysiwyg={wysiwyg} onToggleWysiwyg={toggleWysiwyg} />
-          </div>
-        )}
-        {showMarkdownToolbar && (
-          <div className="shrink-0">
-            <MarkdownToolbar
-              wysiwyg={markdownVisual}
-              onToggleWysiwyg={isMarkdownFile ? toggleWysiwyg : undefined}
-              mode={isMarkdownFile ? markdownMode : undefined}
-              splitLayout={markdownSplitLayout}
-              onModeChange={isMarkdownFile ? (mode, layout) => {
-                if (markdownVisual) flushWysiwygPendingEdits();
-                const visualMode = useVisualModeStore.getState();
-                if (layout) visualMode.setMarkdownSplitLayout(layout);
-                visualMode.setMarkdownSplit(mode === "both");
-                if (mode !== "both") setWysiwyg(mode === "visual");
-              } : undefined}
-              showProjectInfo={markdownIsEngineSource}
-            />
-          </div>
-        )}
-        {showTypstToolbar && (
-          <div className="shrink-0">
-            <TypstToolbar
-              wysiwyg={wysiwyg}
-              onToggleWysiwyg={/\.typ$/iu.test(activePath ?? "") ? toggleWysiwyg : undefined}
-            />
-          </div>
+        {!zen && toolbarProfile !== "none" && (
+          <EditorToolbar
+            profile={toolbarProfile}
+            mode={editorMode}
+            canvas={isDiagramMainFile}
+            onModeChange={modeSwitchAvailable ? selectMode : undefined}
+            splitLayout={markdownSplitLayout}
+            onSplitLayoutChange={isMarkdownFile ? (layout) => {
+              useVisualModeStore.getState().setMarkdownSplitLayout(layout);
+              selectMode("both");
+            } : undefined}
+          />
         )}
         {renderFileArea()}
       </>

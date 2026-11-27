@@ -789,14 +789,14 @@ function maybeOfferEngineChoice(
   if (findings.length === 0 || engineHintDismissed(ctx.projectId, findings)) return;
   if (!offerForAttempt(ctx, { kind: "engine-gap", projectId: ctx.projectId, findings })) return;
   if (ctx.origin === "explicit" || opening) {
-    useEnginePickerStore.getState().openPicker("compile-failure", findings);
+    useEnginePickerStore.getState().openPicker(ctx.projectId, "compile-failure", findings);
   }
 }
 
 export function acceptCompileOffer(offer: CompileOffer): void {
   if (useFilesStore.getState().projectId !== offer.projectId) return;
   if (offer.kind === "engine-gap") {
-    useEnginePickerStore.getState().openPicker("compile-failure", offer.findings);
+    useEnginePickerStore.getState().openPicker(offer.projectId, "compile-failure", offer.findings);
   } else if (offer.kind === "typst-version-missing") {
     void downloadMissingTypst(offer.projectId, offer.version);
   } else if (offer.kind === "notebook-tool-missing") {
@@ -1192,11 +1192,11 @@ async function notebookPrerequisiteGate(ctx: CompileGateContext, tool: NotebookT
   return false;
 }
 
-function systemTexPrerequisiteGate(ctx: CompileGateContext): boolean {
+function systemTexPrerequisiteGate(ctx: CompileGateContext, projectId: string): boolean {
   if (ctx.files.engine.capabilities.compiler_prerequisite !== "system_tex") return true;
   const engineStore = useEngineStore.getState();
   if (engineStore.installing) {
-    engineStore.queueCompileAfterInstall(ctx.origin);
+    engineStore.queueCompileAfterInstall(identityForGeneration(projectId, ctx.mainDoc, ctx.intent), ctx.origin);
     setCompileUnavailable(
       ctx,
       "TinyTeX is still downloading. This compile starts automatically when it finishes.",
@@ -1204,7 +1204,7 @@ function systemTexPrerequisiteGate(ctx: CompileGateContext): boolean {
     ctx.abortIntent();
     return false;
   }
-  return compileIdentityGate(ctx);
+  return true;
 }
 
 const TYPST_SOURCE_PATH = /\.typ$/i;
@@ -1322,13 +1322,13 @@ async function runCompileGates(
   if (!(await pandocPrerequisiteGate(ctx))) return null;
   const notebookTool = notebookPrerequisite(ctx.files.engine);
   if (notebookTool && !(await notebookPrerequisiteGate(ctx, notebookTool))) return null;
-  if (!systemTexPrerequisiteGate(ctx)) return null;
   if (!compileIdentityGate(ctx)) return null;
   const projectId = ctx.capturedProjectId;
   if (!projectId) {
     ctx.abortIntent();
     return null;
   }
+  if (!systemTexPrerequisiteGate(ctx, projectId)) return null;
   ctx.set({
     status: "compiling",
     phase: "saving",

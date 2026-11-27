@@ -641,17 +641,20 @@ matrix, integrity checks, CLI modes, and license obligations.
 7. All engines stream normalized log/error events. Rust returns compile metadata through JSON IPC. The PDF itself is fetched separately as raw binary IPC rather than embedded as base64 in the result.
 8. The frontend renders PDF bytes with pdf.js and publishes normalized diagnostics to CodeMirror.
 
-Engine descriptors model compilation policy plus formatting/source-preflight
-profiles and feature/export/template-kind sets. Frontend consumers use the
-fail-closed files-store descriptor rather than guessing from extensions. See
-the [document engine matrix](document-engines.md).
+Engine descriptors define project compilation policy, source preflight,
+features, and exports. The frontend waits for the files-store descriptor
+before exposing project operations. Editor insertions instead use
+`formattingProfileForPath`: a Markdown tab in a LaTeX project takes Markdown
+markup without changing the project compiler. See the
+[document engine matrix](document-engines.md) and the
+[editing surfaces](Editor.md#editing-surfaces).
 
 Typst reports `supports_synctex=true` and `supports_offline=true`, so source
 and PDF sync (through Tinymist) and the offline compiler toggle work for Typst
 projects. It reports `supports_isolated_compile=false`: its figure tools render
 CeTZ or fletcher as Typst snippets instead of compiling an isolated LaTeX
-document. Add engine-specific behaviour only once the backend capability says
-so. Do not add extension-based UI exceptions.
+document. Gate new project-level operations on backend capabilities. Keep
+file-local syntax in the editor profile.
 
 ## Where state lives
 

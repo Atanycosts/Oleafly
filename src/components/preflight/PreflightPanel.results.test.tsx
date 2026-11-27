@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { simulateAtsParse, type CheckId, type Finding, type PreflightReport } from "@oleafly/preflight";
@@ -143,6 +143,26 @@ describe("Preflight check results", () => {
       expect.objectContaining({ id: "refs-a" }),
       expect.objectContaining({ id: "refs-b" }),
     ]);
+  });
+
+  it("clears findings and closes the Reader on a same-project engine change", () => {
+    usePreflightStore.setState({ pageText: ["Previous PDF"] });
+    show("refs", report({ findings: [finding("refs-a", "refs", "error", 4)] }));
+
+    const reader = screen.getByRole("button", { name: "Screen Reader" });
+    expect(screen.getByRole("button", { name: /cite4/ })).toBeInTheDocument();
+    fireEvent.click(reader);
+    expect(screen.getByRole("dialog", { name: "What the reader sees" })).toBeInTheDocument();
+
+    act(() => useFilesStore.setState({
+      engine: { ...LATEX_ENGINE, id: "latexmk", tex_flavor: "pdflatex" },
+    }));
+
+    expect(screen.queryByRole("dialog", { name: "What the reader sees" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /cite4/ })).not.toBeInTheDocument();
+    expect(reader).toBeDisabled();
+    expect(screen.getByLabelText("Enable References & assets")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: "Run References & assets" })).toBeEnabled();
   });
 
   it("explains that an engine without source checks relies on the PDF", () => {

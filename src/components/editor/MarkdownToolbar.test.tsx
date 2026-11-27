@@ -62,9 +62,10 @@ vi.mock("@/components/editor/markdown-commands", async (importOriginal) => {
 });
 
 import { MARKDOWN_HEADING_LEVELS } from "@/components/editor/markdown-commands";
-import { MarkdownToolbar } from "./MarkdownToolbar";
+import { EditorToolbar } from "./EditorToolbar";
 
 const toolbar = en.toolbar;
+const selectMode = vi.fn();
 const withShortcut = (template: string, keys: string) =>
   template.replace("{{shortcut}}", shortcut(keys));
 
@@ -80,6 +81,7 @@ describe("MarkdownToolbar", () => {
     vi.clearAllMocks();
     commands.currentMarkdownLinkHref.mockReturnValue(null);
     widenToolbar(0);
+    useFilesStore.setState({ engineLoaded: true, activePath: "notes.md", mainDoc: "paper.md" });
   });
 
   afterEach(() => {
@@ -88,7 +90,7 @@ describe("MarkdownToolbar", () => {
 
   it("renders every source-mode control on a bar that has room for them", () => {
     widenToolbar(2000);
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="code" onModeChange={selectMode} />);
 
     expect(screen.getByLabelText(toolbar.switchToSource)).toHaveTextContent(toolbar.code);
     expect(screen.getByLabelText(toolbar.switchToVisual)).toHaveTextContent(toolbar.visual);
@@ -145,7 +147,7 @@ describe("MarkdownToolbar", () => {
       widenToolbar(2000);
       useHomeViewStore.setState({ page: "library", queuedPageAfterProjectClose: null });
       useDiagramComposerStore.setState({ language: "tikz", requestId: 0, chooserOpen: false });
-      render(<MarkdownToolbar wysiwyg={wysiwyg} onToggleWysiwyg={vi.fn()} />);
+      render(<EditorToolbar profile="markdown" mode={wysiwyg ? "visual" : "code"} />);
 
       fireEvent.click(screen.getByLabelText(toolbar.drawDiagram));
 
@@ -160,7 +162,7 @@ describe("MarkdownToolbar", () => {
 
   it("offers every heading level from the bar dropdown", () => {
     widenToolbar(2000);
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="code" />);
 
     fireEvent.click(screen.getByLabelText(toolbar.headingLevel));
 
@@ -176,60 +178,25 @@ describe("MarkdownToolbar", () => {
 
   it("offers the three list kinds from the bar dropdown", () => {
     widenToolbar(2000);
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="code" />);
 
     fireEvent.click(screen.getByLabelText(toolbar.listType));
 
     expect(screen.getByText(toolbar.bulletedList)).toBeInTheDocument();
     expect(screen.getByText(toolbar.numberedList)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(toolbar.numberedList));
+    expect(commands.insertMarkdownOrderedList).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByLabelText(toolbar.listType));
     fireEvent.click(screen.getByText(toolbar.taskList));
 
     expect(commands.insertMarkdownTaskList).toHaveBeenCalledOnce();
   });
 
-  it("moves every control into the overflow menu when the bar has no room", () => {
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
-
-    fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
-
-    expect(screen.getByText(toolbar.blockquote)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.italic)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.strikethrough)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.inlineCode)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.underline)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.highlight)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.superscript)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.subscript)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.insertLink)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.insertImage)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.heading)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.list)).toBeInTheDocument();
-    expect(screen.getByText(toolbar.drawDiagram)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByText(toolbar.bold));
-    fireEvent.click(screen.getByText(toolbar.insertTable));
-
-    expect(commands.insertMarkdownBold).toHaveBeenCalledOnce();
-    expect(commands.insertMarkdownTable).toHaveBeenCalledWith(2, 3);
-  });
-
-  it("opens the heading and list dropdowns from inside the overflow menu", () => {
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
-
-    fireEvent.click(screen.getByLabelText(toolbar.headingLevel));
-    fireEvent.click(screen.getByText(MARKDOWN_HEADING_LEVELS[0].label()));
-    expect(commands.insertMarkdownHeading).toHaveBeenCalledWith(MARKDOWN_HEADING_LEVELS[0]);
-
-    fireEvent.click(screen.getByLabelText(toolbar.listType));
-    fireEvent.click(screen.getByText(toolbar.numberedList));
-    expect(commands.insertMarkdownOrderedList).toHaveBeenCalledOnce();
-  });
-
   it("swaps the Pandoc-only marks for link and image popovers in visual mode", () => {
     widenToolbar(2000);
     commands.currentMarkdownLinkHref.mockReturnValue("https://oleafly.com");
-    render(<MarkdownToolbar wysiwyg={true} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="visual" onModeChange={selectMode} />);
 
     expect(screen.queryByLabelText(toolbar.underline)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(toolbar.highlight)).not.toBeInTheDocument();
@@ -255,7 +222,7 @@ describe("MarkdownToolbar", () => {
 
   it("applies an image target from the visual-mode popover", () => {
     widenToolbar(2000);
-    render(<MarkdownToolbar wysiwyg={true} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="visual" />);
 
     fireEvent.click(screen.getByLabelText(toolbar.imageFile));
     const field = screen
@@ -272,7 +239,7 @@ describe("MarkdownToolbar", () => {
   });
 
   it("renders the link and image popovers as menu rows in the overflow menu", () => {
-    render(<MarkdownToolbar wysiwyg={true} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="visual" />);
 
     fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
     fireEvent.click(screen.getAllByLabelText(toolbar.imageFile)[0]);
@@ -288,7 +255,7 @@ describe("MarkdownToolbar", () => {
 
   it("seeds the overflow link popover with the link under the cursor", () => {
     commands.currentMarkdownLinkHref.mockReturnValue("https://oleafly.com/docs");
-    render(<MarkdownToolbar wysiwyg={true} onToggleWysiwyg={vi.fn()} />);
+    render(<EditorToolbar profile="markdown" mode="visual" />);
 
     fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
     fireEvent.click(screen.getAllByLabelText(toolbar.linkUrl)[0]);
@@ -305,13 +272,8 @@ describe("MarkdownToolbar", () => {
 
   it("keeps the mode switch when project statistics are hidden", () => {
     widenToolbar(2000);
-    render(
-      <MarkdownToolbar
-        wysiwyg={false}
-        onToggleWysiwyg={vi.fn()}
-        showProjectInfo={false}
-      />,
-    );
+    useFilesStore.setState({ engine: LATEX_ENGINE });
+    render(<EditorToolbar profile="markdown" mode="code" onModeChange={selectMode} />);
 
     expect(screen.getByLabelText(toolbar.switchToSource)).toBeInTheDocument();
     expect(screen.queryByLabelText(en.projectInfo.trigger)).not.toBeInTheDocument();
@@ -319,7 +281,7 @@ describe("MarkdownToolbar", () => {
 
   it("leaves out the mode switch for a file with no visual editor", () => {
     widenToolbar(2000);
-    render(<MarkdownToolbar wysiwyg={false} />);
+    render(<EditorToolbar profile="markdown" mode="code" />);
 
     expect(screen.queryByLabelText(toolbar.switchToSource)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(toolbar.switchToVisual)).not.toBeInTheDocument();
@@ -330,40 +292,35 @@ describe("MarkdownToolbar", () => {
   it("offers insights but not Pandoc document settings in a Quarto project", () => {
     widenToolbar(2000);
     const files = useFilesStore.getState();
-    const markdown = (id: string): DocumentEngineDescriptor =>
-      ({ ...LATEX_ENGINE, id, source_format: "markdown" }) as unknown as DocumentEngineDescriptor;
+    const markdown = (id: "markdown" | "quarto"): DocumentEngineDescriptor => ({
+      ...LATEX_ENGINE,
+      id,
+      source_format: "markdown",
+      source_extensions: id === "quarto" ? ["qmd", "rmd"] : ["md", "markdown"],
+      capabilities: { ...LATEX_ENGINE.capabilities, formatting_profile: "markdown", supports_synctex: false },
+    });
     try {
-      useFilesStore.setState({ engineLoaded: true, engine: markdown("quarto") });
-      const { unmount } = render(<MarkdownToolbar wysiwyg={false} />);
+      useFilesStore.setState({ engine: markdown("quarto"), activePath: "paper.qmd", mainDoc: "paper.qmd" });
+      const { unmount } = render(<EditorToolbar profile="markdown" mode="code" />);
       expect(screen.getByTestId("document-insights-button")).toBeInTheDocument();
       expect(screen.queryByTestId("document-settings-button")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(toolbar.drawDiagram)).not.toBeInTheDocument();
       unmount();
 
-      useFilesStore.setState({ engine: markdown("markdown") });
-      render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+      useFilesStore.setState({ engine: markdown("markdown"), activePath: "paper.md", mainDoc: "paper.md" });
+      render(<EditorToolbar profile="markdown" mode="code" onModeChange={selectMode} />);
       expect(screen.getByTestId("document-settings-button")).toBeInTheDocument();
     } finally {
       useFilesStore.setState({ engineLoaded: files.engineLoaded, engine: files.engine });
     }
   });
 
-  it("toggles visual mode from the switch", () => {
-    widenToolbar(2000);
-    const onToggleWysiwyg = vi.fn();
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={onToggleWysiwyg} />);
-
-    fireEvent.click(screen.getByLabelText(toolbar.switchToVisual));
-
-    expect(onToggleWysiwyg).toHaveBeenCalledOnce();
-  });
-
   it("opens Both without changing modes and applies the selected arrangement", async () => {
     const user = userEvent.setup();
     widenToolbar(2000);
     const onModeChange = vi.fn();
-    const onToggleWysiwyg = vi.fn();
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={onToggleWysiwyg}
-      mode="both" splitLayout="split" onModeChange={onModeChange} />);
+    const onSplitLayoutChange = vi.fn();
+    render(<EditorToolbar profile="markdown" mode="both" splitLayout="split" onModeChange={onModeChange} onSplitLayoutChange={onSplitLayoutChange} />);
 
     const both = screen.getByRole("button", { name: toolbar.both });
     expect(both).toHaveAttribute("aria-pressed", "true");
@@ -371,23 +328,21 @@ describe("MarkdownToolbar", () => {
     expect(onModeChange).not.toHaveBeenCalled();
     expect(screen.getByRole("menuitemradio", { name: toolbar.split })).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByRole("menuitemradio", { name: toolbar.stacked }));
-    expect(onModeChange).toHaveBeenLastCalledWith("both", "stacked");
+    expect(onSplitLayoutChange).toHaveBeenLastCalledWith("stacked");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     await user.click(both);
     await user.click(screen.getByRole("menuitemradio", { name: toolbar.split }));
-    expect(onModeChange).toHaveBeenLastCalledWith("both", "split");
+    expect(onSplitLayoutChange).toHaveBeenLastCalledWith("split");
     fireEvent.click(screen.getByLabelText(toolbar.switchToSource));
     expect(onModeChange).toHaveBeenLastCalledWith("code");
     fireEvent.click(screen.getByLabelText(toolbar.switchToVisual));
     expect(onModeChange).toHaveBeenLastCalledWith("visual");
-    expect(onToggleWysiwyg).not.toHaveBeenCalled();
   });
 
   it("keeps Code selected when the Both menu is dismissed", async () => {
     const user = userEvent.setup();
     const onModeChange = vi.fn();
-    render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()}
-      mode="code" onModeChange={onModeChange} />);
+    render(<EditorToolbar profile="markdown" mode="code" onModeChange={onModeChange} onSplitLayoutChange={vi.fn()} />);
     await user.click(screen.getByRole("button", { name: toolbar.both }));
     await user.keyboard("{Escape}");
     expect(screen.getByLabelText(toolbar.switchToSource)).toHaveAttribute("aria-pressed", "true");

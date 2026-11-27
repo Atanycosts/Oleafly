@@ -1,10 +1,26 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { expect } from "./fixtures";
+import { openDocxMenu } from "./helpers/docx-actions";
 import { scriptValue } from "./script-value";
 import type { LocatorLike } from "@srsholmes/tauri-playwright";
 import type { E2ePdfProbe } from "../src/lib/e2e-probe";
 
+export { chooseDocxAction, DOCX_TEXT, JOURNAL_TEXT } from "./helpers/docx-actions";
+
 const SHELL_READY_TIMEOUT_MS = 60_000;
+
+const enEditor = JSON.parse(
+  readFileSync(new URL("../src/i18n/locales/en/editor.json", import.meta.url), "utf8"),
+) as { materials: { docxWorking: string; docxOriginal: string; docxCompare: string } };
+
+export const DOCX_VIEW_LABELS = {
+  working: enEditor.materials.docxWorking,
+  original: enEditor.materials.docxOriginal,
+  compare: enEditor.materials.docxCompare,
+} as const;
+
+export type DocxView = keyof typeof DOCX_VIEW_LABELS;
 
 export interface Page {
   click(selector: string, opts?: { timeout?: number }): Promise<void>;
@@ -880,6 +896,23 @@ export async function openRailTab(page: Page, ariaLabel: string) {
     }
   }
   throw new Error(`openRailTab: ${ariaLabel} never became the active tab`);
+}
+
+export async function chooseDocxView(page: Page, view: DocxView) {
+  const label = DOCX_VIEW_LABELS[view];
+  await openDocxMenu(page);
+  await expect.poll(() => page.evaluate<boolean>(
+    `Array.from(document.querySelectorAll('[role="menuitemradio"]')).some(item => item.textContent?.trim() === ${scriptValue(label)})`,
+  )).toBe(true);
+  const chosen = await page.evaluate<boolean>(`(() => {
+    const option = Array.from(document.querySelectorAll('[role="menuitemradio"]')).find(
+      item => item.textContent?.trim() === ${scriptValue(label)}
+    );
+    if (!(option instanceof HTMLElement)) return false;
+    option.click();
+    return true;
+  })()`);
+  if (!chosen) throw new Error(`Unavailable DOCX view: ${label}`);
 }
 
 export async function expectJournalPanelReady(page: Page, timeoutMs = 90_000) {

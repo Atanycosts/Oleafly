@@ -89,13 +89,16 @@ beforeEach(() => {
 });
 
 describe("EngineSection LaTeX tab", () => {
-  it("offers both default engines and records the choice", async () => {
+  it("keeps the default compiler collapsed and records a choice after it opens", async () => {
     const user = userEvent.setup();
     render(<EngineSection />);
 
-    expect(screen.getByText(engineCopy.defaultEngine.heading)).toBeInTheDocument();
-    expect(screen.getByText(engineCopy.choices.tectonic.detail)).toBeInTheDocument();
-    expect(screen.getByText(engineCopy.choices.latexmk.detail)).toBeInTheDocument();
+    const preference = screen.getByText(engineCopy.defaultEngine.heading);
+    expect(screen.getByText(engineCopy.choices.tectonic.detail)).not.toBeVisible();
+    expect(screen.getByText(engineCopy.choices.latexmk.detail)).not.toBeVisible();
+    await user.click(preference);
+    expect(screen.getByText(engineCopy.choices.tectonic.detail)).toBeVisible();
+    expect(screen.getByText(engineCopy.choices.latexmk.detail)).toBeVisible();
     expect(screen.queryByText(engineCopy.latexmkMissing)).not.toBeInTheDocument();
 
     await user.click(screen.getByText(engineCopy.choices.latexmk.name));
@@ -103,11 +106,13 @@ describe("EngineSection LaTeX tab", () => {
   });
 
   it("flags a missing latexmk on the system", async () => {
+    const user = userEvent.setup();
     backend({ latex_engine_info: { ...systemEngine, latexmk: null } });
     useEngineStore.setState({ info: { ...systemEngine, latexmk: null } });
     render(<EngineSection />);
 
-    expect(await screen.findByText(engineCopy.latexmkMissing)).toBeInTheDocument();
+    await user.click(screen.getByText(engineCopy.defaultEngine.heading));
+    expect(await screen.findByText(engineCopy.latexmkMissing)).toBeVisible();
   });
 
   it("says when no distribution was detected", async () => {

@@ -303,7 +303,7 @@ describe("PreviewPane failed-compile panel", () => {
     useFilesStore.setState({
       engine: { ...LATEX_ENGINE, id: engineId },
     } as unknown as ReturnType<typeof useFilesStore.getState>);
-    useEnginePickerStore.setState({ open: false, source: "manual", findings: [] });
+    useEnginePickerStore.setState({ request: null });
     useCompileStore.setState({
       status: "error",
       pdfBytes: null,
@@ -321,10 +321,9 @@ describe("PreviewPane failed-compile panel", () => {
     await user.click(await screen.findByTestId("log-compile-offer"));
 
     expect(screen.getByTestId("log-compile-offer")).toHaveTextContent(enPreview.actions.chooseEngine);
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.source).toBe("compile-failure");
-    expect(picker.findings.map((finding) => finding.id)).toEqual(["minted"]);
+    const request = useEnginePickerStore.getState().request;
+    expect(request).toMatchObject({ projectId: PROJECT, source: "compile-failure" });
+    expect(request?.findings.map((finding) => finding.id)).toEqual(["minted"]);
     expect(mocks.toast.info).not.toHaveBeenCalled();
   });
 

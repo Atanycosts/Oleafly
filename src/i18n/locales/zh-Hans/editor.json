@@ -87,6 +87,7 @@
     "noProject": "请先打开项目，再粘贴图片。"
   },
   "toolbar": {
+    "authoring": "编辑",
     "selectCitationFirst": "请先在可视化模式下选择引用或参考文献。",
     "renameSourceOnly": "重命名仅在源码模式下可用。",
     "visual": "可视化",

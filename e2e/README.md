@@ -1,9 +1,10 @@
 # End-to-end tests
 
-Real user journeys against the real app: real WKWebView/WebKitGTK webview,
-real Rust backend, real Tectonic compiles, real PDF rendering. Nothing is
-mocked. If a test says the PDF compiled with zero errors, a user clicking the
-same buttons gets a PDF with zero errors.
+Native specs exercise the desktop webview and Rust backend. Individual specs
+may use scripted model replies or a supplied save path. Browser harnesses
+exercise selected UI and service paths in Chromium with stand-ins for desktop
+commands. Component and helper suites cover narrower contracts. Each run's
+evidence is limited to the dependencies it actually exercises.
 
 ## How it works
 
@@ -245,6 +246,23 @@ lifecycle and final outcome under ignored `.private/docx-task-recovery/run-*`.
 The model decisions in this mode are scripted; it adds fault-recovery evidence,
 not a new real-model editing assessment. Run the English and Chinese inputs
 separately. Live-model, attribution-recovery and font/layout flags are mutually exclusive.
+
+### Compiler and preflight ownership
+
+[151-editor-compile-ownership](tests/151-editor-compile-ownership.spec.ts) creates
+two synthetic projects, compiles real LaTeX and Typst PDFs, and checks that the
+preview matches the active project's output on disk. Preflight must extract the
+active project's text after switching and reopening. Run it with the packaged
+E2E app and `scripts/e2e.sh e2e/tests/151-editor-compile-ownership.spec.ts --retries=0`.
+The store tests separately cover late results that arrive after a switch.
+
+### Shared Word test helpers
+
+[`docx-actions.ts`](helpers/docx-actions.ts) centralizes Word menu selectors and
+reads the application's English labels. [`word-workspace.ts`](helpers/word-workspace.ts)
+provides project fixture import, caret assertions, and retained-source SHA-256
+checks. Specs call the helpers for the UI and runtime paths they cover; the
+helpers are not standalone acceptance tests.
 
 ### Native DOCX fonts and layout
 

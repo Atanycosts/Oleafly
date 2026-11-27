@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   setEngine: vi.fn(async (_engine: string, _flavor?: string | null) => {}),
   setShellEscape: vi.fn(async () => {}),
   picker: {
-    open: true,
+    projectId: "project-1",
     source: "manual" as "manual" | "compile-failure",
     findings: [] as { id: string; level: string; title: string; detail: string }[],
   },
@@ -40,11 +40,13 @@ const mocks = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("@/store/engine-picker", () => ({
-  dismissEngineHint: mocks.dismissEngineHint,
-  useEnginePickerStore: (selector: (state: unknown) => unknown) =>
-    selector({ ...mocks.picker, close: mocks.close }),
-}));
+vi.mock("@/store/engine-picker", () => {
+  const getState = () => ({ request: mocks.picker, close: mocks.close });
+  return {
+    dismissEngineHint: mocks.dismissEngineHint,
+    useEnginePickerStore: Object.assign((selector: (state: unknown) => unknown) => selector(getState()), { getState }),
+  };
+});
 vi.mock("@/store/files", () => ({
   engineSwitchToastKey: (projectId: string) => `engine-switch:${projectId}`,
   useFilesStore: Object.assign(

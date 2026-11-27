@@ -11,26 +11,28 @@ const finding = (id: string): ImportCompatFinding =>
 
 beforeEach(() => {
   localStorage.clear();
-  useEnginePickerStore.setState({ open: false, source: "manual", findings: [] });
+  useEnginePickerStore.setState({ request: null });
 });
 
 describe("useEnginePickerStore", () => {
-  it("openPicker opens with the source and findings", () => {
+  it("opens with the project, source and findings", () => {
     useEnginePickerStore
       .getState()
-      .openPicker("compile-failure", [finding("minted")]);
-    const state = useEnginePickerStore.getState();
-    expect(state.open).toBe(true);
-    expect(state.source).toBe("compile-failure");
-    expect(state.findings.map((f) => f.id)).toEqual(["minted"]);
+      .openPicker("p1", "compile-failure", [finding("minted")]);
+    expect(useEnginePickerStore.getState().request).toEqual({
+      projectId: "p1", source: "compile-failure", findings: [finding("minted")],
+    });
   });
 
-  it("close keeps the findings for a re-open but closes the modal", () => {
-    useEnginePickerStore.getState().openPicker("manual", [finding("minted")]);
-    useEnginePickerStore.getState().close();
-    const state = useEnginePickerStore.getState();
-    expect(state.open).toBe(false);
-    expect(state.findings).toHaveLength(1);
+  it("does not close a replacement request when the previous one settles", () => {
+    const { openPicker, close } = useEnginePickerStore.getState();
+    openPicker("p1", "manual", [finding("minted")]);
+    const previous = useEnginePickerStore.getState().request!;
+    openPicker("p2", "compile-failure", [finding("eps-image")]);
+    close(previous);
+    expect(useEnginePickerStore.getState().request?.projectId).toBe("p2");
+    close();
+    expect(useEnginePickerStore.getState().request).toBeNull();
   });
 });
 

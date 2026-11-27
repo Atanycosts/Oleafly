@@ -1346,7 +1346,7 @@
     },
     "defaultEngine": {
       "heading": "Default compile engine",
-      "tooltip": "Applies to new projects. Each project pins its own engine in project.json, so collaborators opening the same project compile it the same way regardless of this setting."
+      "tooltip": "Used for LaTeX projects without a compiler of their own. It does not override a compiler already selected for a project."
     },
     "distributions": {
       "empty": "No TeX distribution detected on this machine.",

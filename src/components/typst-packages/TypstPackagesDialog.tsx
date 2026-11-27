@@ -206,7 +206,7 @@ function VendorSection({ projectId, offline }: Readonly<{ projectId: string; off
 interface TypstRowContext {
   readonly typstVersion: string | null;
   readonly canInsert: boolean;
-  readonly projectId: string | null;
+  readonly vendorProjectId: string | null;
   readonly offline: boolean;
   readonly insert: (pkg: UniversePackage) => void;
 }
@@ -214,6 +214,7 @@ interface TypstRowContext {
 function useTypstRowContext(_open: boolean, onClose: () => void): TypstRowContext {
   const offline = useSettingsStore((state) => state.offline);
   const projectId = useFilesStore((state) => state.projectId);
+  const isTypstProject = useFilesStore((state) => state.engineLoaded && state.engine.id === "typst");
   const activePath = useFilesStore((state) => state.activePath);
   const typstVersion = useFilesStore((state) => state.engine.typst_resolved?.version ?? null);
   const canInsert = Boolean(activePath && /\.typ$/i.test(activePath));
@@ -225,7 +226,7 @@ function useTypstRowContext(_open: boolean, onClose: () => void): TypstRowContex
     onClose();
     requestAnimationFrame(() => view.focus());
   };
-  return { typstVersion, canInsert, projectId, offline, insert };
+  return { typstVersion, canInsert, vendorProjectId: isTypstProject ? projectId : null, offline, insert };
 }
 
 export const typstPackagesProvider: PackagesProvider<UniversePackage, TypstRowContext> = {
@@ -258,7 +259,7 @@ export const typstPackagesProvider: PackagesProvider<UniversePackage, TypstRowCo
     />
   ),
   renderFooter: (context) =>
-    context.projectId ? <VendorSection projectId={context.projectId} offline={context.offline} /> : null,
+    context.vendorProjectId ? <VendorSection projectId={context.vendorProjectId} offline={context.offline} /> : null,
 };
 
 export function TypstPackagesDialog({ open, onClose }: Readonly<{ open: boolean; onClose: () => void }>) {
