@@ -446,9 +446,9 @@ Agent host 同时核对检查的稿件、source hash 和执行时有效性；等
 字体接入复用应用既有 `system_fonts`、fontdb 和字体包下载服务。按文档族名、字重和 style 取得
 本机及应用字体缓存中的静态独立 TTF/OTF，实际身份、字节和 hash 一同进入公开 FontResolver。
 解析成功的原字节另存应用私有 `assets/resolved-fonts`，按实际族／字重／style 替换同 face 缓存，
-保留版本和来源摘要，供独立渲染器读取；已留存 face 也参与后续解析。
-仅同一实际 face 的本地化名称可以连通；不使用 Noto、Liberation 或近似字重／斜体代替作者声明。
-TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿主通过公开
+保留版本和来源摘要，供独立渲染器读取；该派生缓存不参与安装状态探测或编辑器的后续解析。
+精确字体来源仅连通同一实际 face 的本地化名称，不用另一家族或近似字重／斜体满足作者声明。
+TTC、可变字体和内核不接受的 oblique face 当前不进入准确字体解析。宿主通过公开
 `fontShaping.maxFontBytes` 将单 face 执行上限设为 64 MiB。原生命令由
 [`system_fonts.rs`](../../src-tauri/src/system_fonts.rs) 拥有，字节适配由
 [`docx-fonts.ts`](../../src/lib/docx-fonts.ts) 拥有。
@@ -456,8 +456,9 @@ TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿
 期刊要求沿 Workbench 既有来源摘录、候选、适用范围、人工确认与不可变 world 版本保存。
 准确族名的数据合同由 [world-contract.json](../../services/research-workbench/contracts/journals/world-contract.json)
 拥有。文档当前使用的字体不自动成为期刊要求。已确认且适用于当前范围的字体缺失时，
-应用按字体包目录的准确 families 匹配，复用 `installFontComponent` 下载、校验和缓存，
-再核对实际字体，并通过公开 `setFonts()` 刷新当前会话。候选／冲突不触发下载；
+应用按字体包目录的准确 families 匹配已核验的 OFL 包。用户点击后复用
+`installFontComponent` 下载、校验和缓存，再核对实际字体，并通过公开 `setFonts()` 刷新当前会话。
+Agent 的 `prepare_docx_fonts` 只读取本地状态和刷新字体，不触发下载；
 无准确下载源、下载失败及下载后仍不可用分别呈现，允许安装所需字体后刷新。
 不从文档族名拼接网络地址，不写作者 XML，不因刷新重建 session 或撤销历史。
 工作区收起后，同一文档再次打开会更新独立的 world／保存后回调上下文，保留原文档准备身份和活动编辑器；
@@ -467,11 +468,12 @@ TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿
 模板元数据保留家族、文本角色和文字类型；空段落标记、未使用的东亚／复杂文字槽不触发下载。
 界面区分指南要求与模板观察，并显示已加载字体的版本及摘要；没有指定版本的模板不被升级成版本要求。
 
-界面分别列出期刊要求与来源、文档常见四款 face 的缺失探测，以及内核 `fontMeasurement()` 状态。
+界面分别列出期刊要求与来源、文档常用和备用声明中未安装或不支持的家族，以及内核 `fontMeasurement()` 状态。
+显式选择的显示替换只传到当前工作编辑器的 FontResolver，不影响导出、模板、候选、检查或保存 PDF。
 shaped 只表示使用字体字节度量，字体可用不代表稿件正确使用或符合期刊要求。
 指南正文族名字体规则仍返回未检查；模板比较按有效 run 和实际启用的文字槽报告家族差异，
 不据此宣称逐字形覆盖、字体二进制版本一致或最终排版合规。
-准确中文来源复用 Fontist 的固定配方与 Microsoft HTTPS 包，沿既有下载服务做整包缓存、指定成员提取和
+Settings 的准确中文来源复用 Fontist 的固定配方与 Microsoft HTTPS 包，沿既有下载服务做整包缓存、指定成员提取和
 字体身份校验，记录包及提取后 SHA-256、版本、族名与轴；不增加 Ruby／Nix 运行时。
 下载与包缓存写入串行化，多个字体共用同一 Office 整包，已校验的字体可修复来源回执。
 7-Zip／tar 作为当前本机前提，未提供随包工具；中断下载重试从头开始。

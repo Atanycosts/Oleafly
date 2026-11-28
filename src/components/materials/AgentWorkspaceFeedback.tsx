@@ -84,7 +84,8 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
     const status = resultRecord(receipt.status);
     const measurement = resultRecord(receipt.measurement);
     const missing = (Array.isArray(status.missing) && status.missing.length > 0)
-      || families.some((family) => family.state === "noSource" || family.state === "failed" || family.state === "stillMissing");
+      || families.some(({ state }) => state === "missing" || state === "unsupported"
+        || state === "noSource" || state === "failed" || state === "stillMissing");
     const resolving = measurement.resolving === true
       || families.some((family) => family.state === "checking" || family.state === "downloading");
     const resolved = Array.isArray(acquisition.families) && families.every((family) => family.state === "available")

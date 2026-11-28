@@ -5,7 +5,7 @@ import { useAgentWorkspaceStore } from "@/store/agent-workspace";
 import { useFilesStore } from "@/store/files";
 import { AgentWorkspaceFeedback } from "./AgentWorkspaceFeedback";
 
-type FontFamilyState = "available" | "noSource" | "failed" | "stillMissing" | "checking" | "downloading";
+type FontFamilyState = "available" | "missing" | "unsupported" | "noSource" | "failed" | "stillMissing" | "checking" | "downloading";
 
 function fontReceipt({
   families,
@@ -345,6 +345,8 @@ it("distinguishes a cancelled export and missing fonts from completed business r
 });
 
 it.each([
+  ["missing", "Fonts still missing"],
+  ["unsupported", "Fonts still missing"],
   ["noSource", "Fonts still missing"],
   ["failed", "Fonts still missing"],
   ["stillMissing", "Fonts still missing"],

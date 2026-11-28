@@ -11,12 +11,6 @@ import "/src/styles/globals.css";
 
 const DocxWorkspaceDialog = lazy(() => import("/src/components/research/DocxWorkspaceDialog"));
 
-// Vite dev prebundling moves the shaper JS away from its relative WASM binary.
-const [{ setHarfBuzzWasmUrl }, { default: harfBuzzWasmUrl }] = await Promise.all([
-  import("@docx-editor.dev/core/layout"),
-  import("@docx-editor.dev/core/harfbuzz.wasm?url"),
-]);
-setHarfBuzzWasmUrl(harfBuzzWasmUrl);
 await prepareHarnessI18n();
 const initial = await journalRequest<JournalState>("/api/state");
 const boundWorldId = initial.projects[0]?.binding?.world_version_id;

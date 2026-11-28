@@ -6,20 +6,22 @@ import { useDocxEditor, useEditorState, useFonts, useScopedChromeAnchor } from "
 import type { DocxEditorInstance, FontMeasurementState } from "@docx-editor.dev/core/editor";
 import type { EditorSnapshot } from "@docx-editor.dev/core/contracts/editor";
 import type { DocxFormatReadQuery, DocxFormatReadResult, DocxSaveResult, DocxTemplateCheckResult } from "@oleafly/ai-tools";
-import { Check, Download, PanelRight, Save, Sparkles, Square, Undo2, X } from "lucide-react";
+import { Check, Download, PanelRight, Save, Sparkles, Square, Type, Undo2, X } from "lucide-react";
 import "@docx-editor.dev/core/styles/editor.css";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { useDocxFontReport } from "@/hooks/use-docx-font-report";
 import { base64ToBytes } from "@/lib/base64";
 import { downloadDocxCopy } from "@/lib/docx-download";
 import { wordOriginalSha256 } from "@/lib/docx-file";
 import { adoptDocxFormatCandidate, validateDocxFormatCandidateBytes } from "@/lib/docx-format-candidate";
 import { loadCandidateReviewView, readCandidateReview, retainedReviewItems, saveCandidateReview, type DocxCandidateReviewRecord } from "@/lib/docx-format-candidate-review";
 import { createDocxFormatReader } from "@/lib/docx-format-reader";
-import { createDocxFontResolver, type DocxFontStatus } from "@/lib/docx-fonts";
-import { ensureDocxFonts } from "@/lib/docx-prepare-fonts";
+import { docxFontDeclarations } from "@/lib/docx-font-declarations";
+import { createDocxFontResolver, docxFontFamilyKey, type DocxFontAlias, type DocxFontStatus } from "@/lib/docx-fonts";
+import { inspectRequiredDocxFonts } from "@/lib/docx-prepare-fonts";
 import { createDocxSession, type DocxSession, type DocxTarget } from "@/lib/docx-session";
 import {
   describeDocxFormatTemplate,
@@ -55,6 +57,7 @@ import { checkJournalTemplate, journalTemplates, prepareJournalTemplate, retainD
 import { registerProjectLeaveGuard } from "@/lib/project-leave-guards";
 import { registerEditorMutationOwner } from "@/lib/editor-mutation-lease";
 import { useDocxWorkspaceStore, type DocxWorkspaceRequest } from "@/store/docx-workspace";
+import { useFontPacksStore } from "@/store/font-packs";
 import { ensureAiProviderOrOpenSettings, handoffToAssistant } from "@/features/assistant-handoff";
 import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
 import { useSettingsStore } from "@/store/settings";
@@ -67,7 +70,7 @@ import { MaterialPdfView } from "@/components/materials/MaterialPdfView";
 import { MaterialViewContext } from "@/components/materials/MaterialViewContext";
 import type { MaterialDocument } from "@/lib/material-surface";
 import { useFilesStore } from "@/store/files";
-import { DocxFontsPanel } from "./DocxFontsPanel";
+import { DocxFontsPanel, type DocxFontPreviewEdit } from "./DocxFontsPanel";
 import { matchesShortcut } from "@/store/shortcuts";
 import { DocxEquationPanel } from "./DocxEquationPanel";
 import { DocxMaterialTools, type DocxMaterialView } from "@/components/materials/DocxMaterialTools";
@@ -234,6 +237,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   >(null);
   const [originalViewSelection, setOriginalViewSelection] = useState<AgentWorkspaceSelection | null>(null);
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
+  const [fontToolbar, setFontToolbar] = useState<HTMLDivElement | null>(null);
   const activeSurface = useWorkspaceSurfaceStore((state) => state.active);
   const initialProject = useRef(project);
   const initialRecovery = useRef(recovery);
@@ -326,34 +330,89 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const alive = useRef(true);
   const [fontMeasurement, setFontMeasurement] = useState<FontMeasurementState>({ measurer: "fixed", resolving: true });
   const [fontStatus, setFontStatus] = useState<DocxFontStatus>({ probed: false, missing: [], aliases: [] });
+  const [fontLoadError, setFontLoadError] = useState<string | null>(null);
   const fontStatusRef = useRef(fontStatus);
   const fontPreparationError = useRef<string | null>(null);
   const fontRefreshQueue = useRef<Promise<unknown>>(Promise.resolve());
   const [fontRevision, setFontRevision] = useState(0);
-  const createFontResolver = () => createDocxFontResolver({
+  const [fontMappings, setFontMappings] = useState<DocxFontAlias[]>([]);
+  const fontMappingsRef = useRef<DocxFontAlias[]>([]);
+  const [fontFixesRunning, setFontFixesRunning] = useState(0);
+  const beginFontFix = useCallback(() => {
+    setFontFixesRunning((count) => count + 1);
+    return () => setFontFixesRunning((count) => count - 1);
+  }, []);
+  const fontPackRevision = useFontPacksStore((state) => state.revision);
+  const seenFontPackRevision = useRef(fontPackRevision);
+  const fontPreviewAllowed = useRef(false);
+  const [fontDeclarationState, setFontDeclarationState] = useState<{
+    sessionId: string;
+    declarations: ReturnType<typeof docxFontDeclarations>;
+  }>();
+  const declarations = fontDeclarationState?.sessionId === sessionId ? fontDeclarationState.declarations : null;
+  const fontReport = useDocxFontReport(declarations, world, check?.check_id);
+  const createFontResolver = useCallback((previewMappings: readonly DocxFontAlias[] = [], cacheForPdf = true) => createDocxFontResolver({
+    previewMappings,
+    cacheForPdf,
     onError: (cause) => {
       fontPreparationError.current = String(cause);
-      if (alive.current) setError(`${text.fontError}: ${String(cause)}`);
+      if (alive.current) setFontLoadError(String(cause));
     },
     onStatus: (value) => { fontStatusRef.current = value; if (alive.current) setFontStatus(value); },
-  });
-  const [localFontResolver] = useState(createFontResolver);
+  }), []);
+  const [localFontResolver, setLocalFontResolver] = useState(() => createFontResolver());
   const fonts = useFonts(localFontResolver);
-  function refreshFonts() {
+  const [readOnlyFontResolver, setReadOnlyFontResolver] = useState(() => createDocxFontResolver({ cacheForPdf: false }));
+  const readOnlyFonts = useFonts(readOnlyFontResolver);
+  const refreshFonts = useCallback((edits?: readonly DocxFontPreviewEdit[]) => {
+    const editor = editorInstance.current;
     const refreshing = fontRefreshQueue.current.then(async () => {
-      const editor = editorInstance.current;
-      if (!editor || !alive.current) throw new Error(text.notReady);
+      if (!editor || !alive.current || editorInstance.current !== editor) throw new Error(text.notReady);
+      if (edits && (!fontPreviewAllowed.current || useWorkspaceSurfaceStore.getState().active !== "word")) throw new Error(text.fonts.previewFailed);
+      const packRevision = useFontPacksStore.getState().revision;
+      const refreshExactFaces = !edits || seenFontPackRevision.current !== packRevision;
+      let next = fontMappingsRef.current;
+      if (edits) {
+        const byFamily = new Map(fontMappingsRef.current.map(({ from, to }) => [docxFontFamilyKey(from), { from, to }] as const));
+        for (const { from, to } of edits) {
+          const key = docxFontFamilyKey(from);
+          if (to) byFamily.set(key, { from, to });
+          else byFamily.delete(key);
+        }
+        next = [...byFamily.values()];
+      }
       fontPreparationError.current = null;
+      setFontLoadError(null);
       fontStatusRef.current = { probed: false, missing: [], aliases: [] };
       setFontStatus(fontStatusRef.current);
-      await editor.setFonts(createFontResolver());
-      if (alive.current) setFontRevision((value) => value + 1);
+      await editor.setFonts(createFontResolver(next, refreshExactFaces));
+      if (!alive.current || editorInstance.current !== editor) throw new Error(text.notReady);
       if (fontPreparationError.current) throw new Error(fontPreparationError.current);
+      if (edits) {
+        fontMappingsRef.current = next;
+        setFontMappings(next);
+      }
+      if (refreshExactFaces) {
+        seenFontPackRevision.current = packRevision;
+        setReadOnlyFontResolver(() => createDocxFontResolver({ cacheForPdf: false }));
+        setFontRevision((value) => value + 1);
+      }
       return { status: fontStatusRef.current, measurement: editor.fontMeasurement() };
     });
     fontRefreshQueue.current = refreshing.catch(() => {});
     return refreshing;
-  }
+  }, [createFontResolver, text.fonts.previewFailed, text.notReady]);
+  useEffect(() => {
+    if (!editorReady || fontFixesRunning || fontPackRevision === seenFontPackRevision.current) return;
+    seenFontPackRevision.current = fontPackRevision;
+    void refreshFonts().catch((cause) => { if (alive.current) setFontLoadError(String(cause)); });
+  }, [editorReady, fontFixesRunning, fontPackRevision, refreshFonts]);
+  useEffect(() => {
+    const tree = editorInstance.current?.surface?.session;
+    if (!editorReady || !tree) return;
+    const timer = window.setTimeout(() => setFontDeclarationState({ sessionId, declarations: docxFontDeclarations(tree) }), revision === 0 ? 0 : 300);
+    return () => window.clearTimeout(timer);
+  }, [editorReady, revision, sessionId]);
   const busySave = useRef(false);
   const discardingRef = useRef(false);
   const interactionRoot = useRef<HTMLDivElement>(null);
@@ -1025,8 +1084,11 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     return result;
   };
   livePrepareFontsRef.current = async () => {
-    const acquisition = await ensureDocxFonts(world, { isActive: () => alive.current });
+    const editor = editorInstance.current;
     if (!alive.current) throw new Error("The Word working copy closed during font preparation.");
+    const acquisition = await inspectRequiredDocxFonts(world);
+    if (!alive.current || editorInstance.current !== editor) throw new Error("The Word working copy closed during font preparation.");
+    fontReport.refresh();
     return { acquisition, ...await refreshFonts() };
   };
   liveExportRef.current = download;
@@ -1369,6 +1431,12 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         updateSuggestion(null);
         recoveredBytes.current = undefined;
         setSessionId(`docx:${crypto.randomUUID()}`);
+        setLocalFontResolver(() => createFontResolver());
+        fontMappingsRef.current = [];
+        setFontMappings([]);
+        setFontLoadError(null);
+        fontStatusRef.current = { probed: false, missing: [], aliases: [] };
+        setFontStatus(fontStatusRef.current);
         setFormatCandidate({ phase: "adopted", review });
         syncWordTemplate(review.world);
       });
@@ -1486,6 +1554,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
 
   closeAction.current = close;
   const originalInFront = materialView === "original" || (materialView === "compare" && stackForeground === "previous");
+  const canPreviewFonts = editorReady && activeSurface === "word" && !originalInFront && !showPdf && !formatCandidate && !saving && !adopting && !checking && !discarding;
+  fontPreviewAllowed.current = canPreviewFonts;
   const visibleMaterialSelection = originalInFront ? originalMaterialSelection : workingMaterialSelection;
   const pdfDocument = useMemo<MaterialDocument | null>(() => {
     if (!showPdf || !preview?.bytes || preview.error || !source) return null;
@@ -1558,6 +1628,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             }}>
             {checking ? <Spinner size="sm" /> : <Check />}{text.check}
           </Button>
+          {source && <div ref={setFontToolbar} className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden"
+            data-testid="docx-font-state" data-measurer={fontMeasurement.measurer} data-resolving={fontMeasurement.resolving} />}
           {showPdf && <Button size="sm" variant="ghost" onClick={() => setShowPdf(false)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>}
           <DocxMaterialTools
             view={materialView}
@@ -1577,12 +1649,14 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             }}>
               {text.render.open}
             </DropdownMenuItem>
+            <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => setToolsOpen(true)}>
+              <Type className="size-4" />{text.fonts.title}
+            </DropdownMenuItem>
             {world && <DropdownMenuItem onSelect={() => openJournalForDocument(world.version_id)}>{t(($) => $.researchTools.journal.title)}</DropdownMenuItem>}
           </DocxMaterialTools>
           {!formatCandidate && <Button size="sm" variant="ghost" aria-expanded={toolsOpen} onClick={() => setToolsOpen((value) => !value)}><PanelRight className="mr-1 size-3.5" />{t(($) => $.researchTools.workspace.documentTools)}</Button>}
           <Button size="icon" variant="ghost" className="size-7" aria-label={t(($) => $.researchTools.workspace.closeDocument)} disabled={closeBlocked} onClick={close}><X className="size-3.5" /></Button>
         </div>
-        {source && <div className="text-xs text-muted-foreground" data-testid="docx-font-state" data-measurer={fontMeasurement.measurer} data-resolving={fontMeasurement.resolving}>{fontMeasurement.resolving ? t(($) => $.researchTools.workspace.preparingFonts) : fontStatus.missing.length > 0 ? <button type="button" className="text-amber-700 underline dark:text-amber-400" onClick={() => setToolsOpen(true)}>{t(($) => $.researchTools.workspace.missingFonts)}</button> : null}</div>}
         {recovery && <p className="text-xs text-muted-foreground">{t(($) => $.researchTools.docx.recovery.restored, { time: new Date(recovery.updatedAt).toLocaleString(), revision: recovery.revision })}</p>}
         {saveProblem && !closePrompt && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 p-2 text-xs">
           <span>{saveProblem}</span>
@@ -1610,7 +1684,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
                 title={source.filename} author="Oleafly User"
                 colorMode="system"
                 className="h-full"
-                onFontError={(cause) => setError(`${text.fontError}: ${cause.message}`)}
+                onFontError={(cause) => setFontLoadError(cause.message)}
               ><WordToolbarPortal target={toolbarTarget} disabled={originalInFront || showPdf || adopting} labels={{
                 toolbar: tEditor(($) => $.editor.wordTools.toolbar),
                 undo: tEditor(($) => $.editor.toolbar.undo, { shortcut: "Mod+Z" }),
@@ -1624,11 +1698,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             </div>}
               original={originalKept && initialSourceRef.current ? <div className="h-full min-h-0 overflow-hidden rounded border bg-muted/20" data-testid="docx-original-surface" data-docx-history="readonly">
               <WordDocument
-                ref={originalEditorRef} document={initialSourceRef.current.bytes} fonts={fonts}
+                ref={originalEditorRef} document={initialSourceRef.current.bytes} fonts={readOnlyFonts}
                 fontShaping={fontShaping} mode="view" locale={editorLocale.current}
                 title={`${initialSourceRef.current.filename} · ${tEditor(($) => $.editor.materials.docxOriginal)}`}
                 colorMode="system" className="h-full"
-                onFontError={(cause) => setError(`${text.fontError}: ${cause.message}`)}
               ><ReadOnlySelectionBridge onSelection={captureOriginalSelection} /></WordDocument>
             </div> : null}
             />
@@ -1638,7 +1711,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               <span>{text.formatCandidate.title}</span>
               <Button size="sm" variant="ghost" onClick={() => setShowCandidate(false)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>
             </div>
-            <WordDocument document={formatCandidate.review.bytes} mode="view" fonts={fonts} fontShaping={fontShaping} locale={editorLocale.current} title={text.formatCandidate.title} className="flex-1">
+            <WordDocument document={formatCandidate.review.bytes} mode="view" fonts={readOnlyFonts} fontShaping={fontShaping} locale={editorLocale.current} title={text.formatCandidate.title} className="flex-1">
               <CandidateAnchor target={candidateTarget} />
             </WordDocument>
           </section>}
@@ -1657,7 +1730,11 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
                 .catch((cause) => setError(String(cause)));
             }} />}
           <aside hidden={!toolsOpen || !!formatCandidate} className="min-h-0 space-y-3 overflow-y-auto" aria-label={t(($) => $.researchTools.workspace.documentTools)} data-docx-history="field">
-            <DocxFontsPanel world={world} status={fontStatus} ready={editorReady} onRefresh={async () => { await refreshFonts(); }} />
+            {source && fontToolbar && <DocxFontsPanel world={world} declarations={declarations} report={fontReport} status={fontStatus}
+              loadFailed={!!fontLoadError} onRefresh={editorReady ? refreshFonts : undefined} onFixStart={beginFontFix}
+              open={toolsOpen && !showPdf && !formatCandidate}
+              toolbar={{ target: fontToolbar, enabled: !originalInFront && !formatCandidate && !showPdf, toggle: () => setToolsOpen((value) => !value) }}
+              preview={{ mappings: fontMappings, enabled: canPreviewFonts, documentKey: sessionId, update: refreshFonts }} />}
             {sessionRef.current && <DocxEquationPanel
               active={toolsOpen && !originalInFront && !showPdf}
               sessionId={sessionId}
@@ -1687,7 +1764,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               {suggestion.phase === "applied" && <p className="flex items-center gap-1"><Undo2 className="size-3" />{text.undoHelp}</p>}
             </section>}
             <p className="text-[0.6875rem] text-muted-foreground">{text.previewHelp}</p>
-            <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision} fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf || toolsOpen} onPreview={setPreview} />
+            <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision} fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf} onPreview={setPreview} />
           </aside>
         </div>
       </section>

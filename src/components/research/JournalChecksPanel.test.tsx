@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { strToU8, zipSync } from "fflate";
 import type { JournalAnnotationObject, JournalCheck, JournalDiff, JournalFragment, JournalObjectReference, JournalProject, JournalReview, JournalRule, JournalState, JournalWorld } from "@/lib/journal-workbench";
 import type { AnnotationTarget } from "@/lib/task-collaboration";
 import en from "@/i18n/locales/en/researchTools.json" with { type: "json" };
+import { bytesToBase64 } from "@/lib/base64";
 import { useFilesStore } from "@/store/files";
 import { useDocxWorkspaceStore } from "@/store/docx-workspace";
+import { useFontPacksStore } from "@/store/font-packs";
 import { useMaterialViewerStore } from "@/store/material-viewer";
 import { useResearchTasksStore } from "@/store/research-tasks";
 import { useSettingsStore } from "@/store/settings";
@@ -22,6 +25,7 @@ const api = vi.hoisted(() => ({
   pick: vi.fn(),
   ensureProvider: vi.fn(),
   handoff: vi.fn(),
+  probe: vi.fn(),
   references: [] as JournalObjectReference[],
   openTargets: [] as Array<(target: AnnotationTarget) => void>,
 }));
@@ -31,6 +35,10 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 vi.mock("@/lib/journal-workbench", async (original) => ({
   ...await original<typeof import("@/lib/journal-workbench")>(), journalRequest: api.request,
   connectJournalWorkbench: api.connect, loadJournalTarget: api.target,
+}));
+vi.mock("@/lib/docx-fonts", async (original) => ({
+  ...await original<typeof import("@/lib/docx-fonts")>(),
+  probeDocxFontFamilies: api.probe,
 }));
 vi.mock("@/lib/research-workspace", () => ({ getResearchWorkspace: api.workspace }));
 vi.mock("@/lib/docx-template-client", async (original) => ({
@@ -70,6 +78,37 @@ function deferred<T>() {
     reject = decline;
   });
   return { promise, resolve, reject };
+}
+
+function syntheticDocx(family?: string): Uint8Array {
+  const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+  const relationships = "http://schemas.openxmlformats.org/package/2006/relationships";
+  const officeDocument = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+  const run = family
+    ? `<w:r><w:rPr><w:rFonts w:ascii="${family}" w:hAnsi="${family}"/></w:rPr><w:t>${family}</w:t></w:r>`
+    : "<w:r><w:t>Manuscript</w:t></w:r>";
+  return zipSync({
+    "[Content_Types].xml": strToU8(
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+    ),
+    "_rels/.rels": strToU8(
+      `<Relationships xmlns="${relationships}"><Relationship Id="doc" Type="${officeDocument}" Target="word/document.xml"/></Relationships>`,
+    ),
+    "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="${relationships}"/>`),
+    "word/document.xml": strToU8(
+      `<w:document xmlns:w="${word}"><w:body><w:p>${run}</w:p><w:sectPr/></w:body></w:document>`,
+    ),
+  });
+}
+
+function manuscriptSource(projectId: string, baselineId: string, family?: string) {
+  return {
+    project_id: projectId,
+    baseline_id: baselineId,
+    source_sha256: "d".repeat(64),
+    filename: "paper.docx",
+    content_base64: bytesToBase64(syntheticDocx(family)),
+  };
 }
 
 function retainedSource(
@@ -117,8 +156,17 @@ function sourceTarget(suffix: string): AnnotationTarget {
 beforeEach(() => {
   vi.clearAllMocks(); api.references.length = 0; api.openTargets.length = 0;
   api.target.mockReset();
+  api.probe.mockResolvedValue([]);
   useFilesStore.setState({ projectId: "paper" });
   useDocxWorkspaceStore.getState().close();
+  useFontPacksStore.setState({
+    packs: [],
+    status: "ready",
+    installing: null,
+    progress: null,
+    revision: 0,
+    lastError: null,
+  });
   useMaterialViewerStore.getState().close();
   useDocxWorkspaceStore.setState({ savedVersion: 0 });
   useWorkspaceSurfaceStore.setState({
@@ -145,6 +193,10 @@ beforeEach(() => {
     if (url.pathname === "/api/world") return { ...world, version_id: url.searchParams.get("version_id"), version_ordinal: url.searchParams.get("version_id") === "world-old" ? 1 : 2 };
     if (url.pathname === "/api/history") return { checks: [checked("world-old", "check-old"), checked("world-current", "check-current")] };
     if (url.pathname === "/api/review") return { world_version_id: url.searchParams.get("version_id"), fragments: [fragment], rule_links: [{ rule_id: rule.rule_id, evidence_index: 0, fragment_ids: [fragment.fragment_id], link_status: "linked" }] };
+    if (url.pathname === "/api/manuscript-source") return manuscriptSource(
+      url.searchParams.get("project_id") ?? "manuscript",
+      url.searchParams.get("baseline_id") ?? "baseline",
+    );
     throw new Error(`Unexpected request ${path}`);
   });
 });
@@ -564,6 +616,219 @@ it("reruns a historical result from the results header", async () => {
   await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", { project_id: "manuscript" }));
   await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
   await waitFor(() => expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.current));
+});
+
+it("reads font declarations from the selected check's saved baseline", async () => {
+  const fontCheck = {
+    ...checked("world-current", "check-current"),
+    baseline_id: "checked-baseline",
+  };
+  api.probe.mockResolvedValue([{ family: "Exact Face", status: "missing" }]);
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/manuscript-source" && url.searchParams.get("baseline_id") === "checked-baseline") {
+      return manuscriptSource("manuscript", "checked-baseline", "Exact Face");
+    }
+    const response = await originalRequest(path, payload);
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => project.project_id === "manuscript"
+          ? { ...project, latest_check: fontCheck }
+          : project),
+      };
+    }
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const panel = await within(workspace).findByTestId("docx-fonts-panel");
+  expect(panel).toHaveTextContent(en.docx.fonts.missingCount_one.replace("{{count}}", "1"));
+  expect(panel).toHaveTextContent("Exact Face");
+  expect(api.request).toHaveBeenCalledWith("/api/manuscript-source?project_id=manuscript&baseline_id=checked-baseline");
+});
+
+it("shows retained document fonts before the first check has run", async () => {
+  api.probe.mockResolvedValue([{ family: "Preview Face", status: "missing" }]);
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/manuscript-source") {
+      return manuscriptSource("manuscript", "baseline", "Preview Face");
+    }
+    const response = await originalRequest(path, payload);
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => project.project_id === "manuscript"
+          ? { ...project, latest_check: null }
+          : project),
+      };
+    }
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const panel = await within(workspace).findByTestId("docx-fonts-panel");
+  expect(panel).toHaveTextContent("Preview Face");
+  expect(api.request).toHaveBeenCalledWith("/api/manuscript-source?project_id=manuscript&baseline_id=baseline");
+});
+
+it("shows template font requirements before a project or check exists", async () => {
+  const { templateWorld } = templateWithoutManuscript();
+  const template = templateWorld.template;
+  if (!template) throw new Error("Expected a template world");
+  templateWorld.template = {
+    ...template,
+    font_requirements: [{ family: "Template Preview", roles: ["body"], scripts: ["latin"] }],
+  };
+  api.probe.mockResolvedValue([{ family: "Template Preview", status: "missing" }]);
+
+  render(<JournalWorkspaceHarness />);
+  await chooseTemplateWorld(templateWorld);
+  const workspace = screen.getByTestId("journal-workspace");
+  const panel = await within(workspace).findByTestId("docx-fonts-panel");
+  expect(within(panel).getByTestId("docx-template-font")).toHaveTextContent("Template Preview");
+  expect(api.request.mock.calls.some(([path]) => String(path).startsWith("/api/manuscript-source"))).toBe(false);
+  expect(await screen.findByTestId("journal-start-template")).toBeInTheDocument();
+});
+
+it("ignores a late font read after the selected check changes", async () => {
+  const firstCheck = { ...checked("world-current", "check-first"), baseline_id: "first-baseline" };
+  const secondCheck = { ...checked("world-old", "check-second"), baseline_id: "second-baseline" };
+  const firstSource = deferred<ReturnType<typeof manuscriptSource>>();
+  const secondSource = deferred<ReturnType<typeof manuscriptSource>>();
+  api.probe.mockImplementation(async (families: readonly string[]) =>
+    families.map((family) => ({ family, status: "missing" as const })));
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/manuscript-source") {
+      return url.searchParams.get("baseline_id") === "first-baseline"
+        ? firstSource.promise
+        : secondSource.promise;
+    }
+    const response = await originalRequest(path, payload);
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => project.project_id === "manuscript"
+          ? { ...project, latest_check: firstCheck }
+          : project),
+      };
+    }
+    if (url.pathname === "/api/history") return { checks: [secondCheck, firstCheck] };
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith(
+    "/api/manuscript-source?project_id=manuscript&baseline_id=first-baseline",
+  ));
+  await openHistory(workspace);
+  fireEvent.click(await within(workspace).findByRole("button", { name: /Example Journal · v1/ }));
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith(
+    "/api/manuscript-source?project_id=manuscript&baseline_id=second-baseline",
+  ));
+
+  await act(async () => {
+    secondSource.resolve(manuscriptSource("manuscript", "second-baseline", "Fresh Face"));
+    await Promise.resolve();
+  });
+  const panel = await within(workspace).findByTestId("docx-fonts-panel");
+  expect(panel).toHaveTextContent("Fresh Face");
+
+  await act(async () => {
+    firstSource.resolve(manuscriptSource("manuscript", "first-baseline", "Stale Face"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(within(workspace).getByTestId("docx-fonts-panel")).toHaveTextContent("Fresh Face");
+  expect(within(workspace).queryByText("Stale Face")).not.toBeInTheDocument();
+});
+
+it("keeps check results readable when the retained font source cannot be read", async () => {
+  const fontCheck = {
+    ...checked("world-current", "check-current"),
+    baseline_id: "missing-baseline",
+  };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/manuscript-source" && url.searchParams.get("baseline_id") === "missing-baseline") {
+      throw new Error("Retained source is unavailable");
+    }
+    const response = await originalRequest(path, payload);
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => project.project_id === "manuscript"
+          ? { ...project, latest_check: fontCheck }
+          : project),
+      };
+    }
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  expect(await within(workspace).findByTestId("journal-font-unavailable"))
+    .toHaveTextContent(en.docx.fonts.probeFailed);
+  expect(within(workspace).getByLabelText(text.results)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  await waitFor(() => expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled());
+});
+
+it("keeps legacy template font requirements without document declarations", async () => {
+  const templateWorld: JournalWorld = {
+    ...world,
+    template: {
+      source_id: "original-template",
+      normalized_source_id: "normalized-template",
+      snapshot_source_id: "template-facts",
+      source_sha256: "a".repeat(64),
+      original_sha256: "b".repeat(64),
+      provenance: null,
+      font_requirements: [{ family: "Template Exact", roles: ["body"], scripts: ["latin"] }],
+    },
+  };
+  const templateCheck = {
+    ...checked("world-current", "check-current"),
+    baseline_id: "missing-template-baseline",
+    world: templateWorld,
+  };
+  api.probe.mockResolvedValue([{ family: "Template Exact", status: "missing" }]);
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/manuscript-source") throw new Error("Retained source is unavailable");
+    const response = await originalRequest(path, payload);
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        worlds: [templateWorld],
+        projects: response.projects.map((project: JournalProject) => project.project_id === "manuscript"
+          ? { ...project, latest_check: templateCheck }
+          : project),
+      };
+    }
+    if (url.pathname === "/api/world") return templateWorld;
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const panel = await within(workspace).findByTestId("docx-fonts-panel");
+  expect(within(panel).getByTestId("docx-template-font")).toHaveTextContent("Template Exact");
+  expect(api.probe).toHaveBeenCalledWith(expect.arrayContaining(["Template Exact"]));
 });
 
 it("reopens the Journal rail from the center when the sidebar is not mounted", async () => {

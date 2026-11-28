@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { strToU8, zipSync } from "fflate";
 import { StrictMode } from "react";
+import { openTreeSession } from "@docx-editor.dev/core/binding";
+import type { TreeDocxSessionView } from "@docx-editor.dev/core/editor";
 import { JournalWorkbenchError, type JournalCheck, type JournalProject, type JournalState, type JournalWorld } from "@/lib/journal-workbench";
 import type { DocxParagraph, DocxSession, DocxTarget } from "@/lib/docx-session";
 import type { EditorSnapshot } from "@docx-editor.dev/core/contracts/editor";
@@ -17,6 +19,7 @@ import { acquireEditorMutationLease } from "@/lib/editor-mutation-lease";
 import { runDocxHistory } from "@/lib/docx-history";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useDocxWorkspaceStore } from "@/store/docx-workspace";
+import { useFontPacksStore } from "@/store/font-packs";
 import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
 import { useAgentWorkspaceStore } from "@/store/agent-workspace";
 import { useMaterialAnnotationsStore } from "@/store/material-annotations";
@@ -45,8 +48,10 @@ const mocks = vi.hoisted(() => ({
   bindTask: vi.fn(),
   retainFormat: vi.fn(),
   templateCheck: vi.fn(),
-  ensureFonts: vi.fn(),
-  fontOptions: null as null | { onError(cause: unknown): void; onStatus(value: import("@/lib/docx-fonts").DocxFontStatus): void },
+  inspectFonts: vi.fn(),
+  probeFonts: vi.fn(),
+  fontOptions: null as null | Parameters<typeof import("@/lib/docx-fonts").createDocxFontResolver>[0],
+  fontErrors: null as null | ((cause: Error) => void),
   editorDocument: null as Uint8Array | null,
   fontShaping: undefined as { maxFontBytes: number } | undefined,
   runInlineCompletion: vi.fn(),
@@ -66,7 +71,7 @@ const mocks = vi.hoisted(() => ({
   revokeWordApproval: vi.fn(),
   updateAgentSession: vi.fn(),
   unregisterAgentSession: vi.fn(),
-  editorMounts: [] as { document: Uint8Array; mode: "edit" | "view" | "suggesting"; colorMode?: string }[],
+  editorMounts: [] as { document: Uint8Array; mode: "edit" | "view" | "suggesting"; colorMode?: string; fonts?: unknown }[],
   editorListeners: new Map<string, (value: unknown) => void>(),
   editor: {
     save: () => mocks.editorSave(),
@@ -84,6 +89,7 @@ const mocks = vi.hoisted(() => ({
     query: vi.fn(() => ""),
     measurement: { measurer: "fixed" as "fixed" | "shaped", resolving: false, producer: undefined as string | undefined },
     fontMeasurement: () => mocks.editor.measurement,
+    surface: null as { session: TreeDocxSessionView } | null,
     editorSnapshot: {
       isLoading: false,
       isOpening: false,
@@ -115,12 +121,15 @@ vi.mock("@docx-editor.dev/react", async () => {
         fontShaping: { maxFontBytes: number };
         mode: "edit" | "view" | "suggesting";
         colorMode?: string;
+        fonts?: unknown;
+        onFontError?: (cause: Error) => void;
       },
     ) {
       mocks.editorDocument = props.document;
       mocks.fontShaping = props.fontShaping;
+      if (props.mode === "edit") mocks.fontErrors = props.onFontError ?? null;
       React.useEffect(() => {
-        mocks.editorMounts.push({ document: props.document, mode: props.mode, colorMode: props.colorMode });
+        mocks.editorMounts.push({ document: props.document, mode: props.mode, colorMode: props.colorMode, fonts: props.fonts });
         mocks.editorMounted();
         return () => mocks.editorUnmounted();
       }, []);
@@ -140,9 +149,18 @@ vi.mock("@/lib/docx-template-client", async (original) => ({
 }));
 vi.mock("@/lib/docx-prepare-fonts", async (original) => ({
   ...await original<typeof import("@/lib/docx-prepare-fonts")>(),
-  ensureDocxFonts: mocks.ensureFonts,
+  inspectRequiredDocxFonts: mocks.inspectFonts,
 }));
-vi.mock("@/lib/docx-fonts", () => ({ hasExactDocxFont: vi.fn(), createDocxFontResolver: (options: NonNullable<typeof mocks.fontOptions>) => { mocks.fontOptions = options; return () => undefined; } }));
+vi.mock("@/lib/docx-fonts", async (original) => ({
+  ...await original<typeof import("@/lib/docx-fonts")>(),
+  probeDocxFontFamilies: mocks.probeFonts,
+  createDocxFontResolver: (options: NonNullable<typeof mocks.fontOptions>) => {
+    if (options.onStatus) {
+      mocks.fontOptions = options;
+    }
+    return options;
+  },
+}));
 vi.mock("@/lib/ai-inline", () => ({ runInlineCompletion: mocks.runInlineCompletion }));
 vi.mock("@/lib/docx-session", () => ({ createDocxSession: mocks.createSession }));
 vi.mock("@/lib/docx-agent-host", () => ({
@@ -248,7 +266,7 @@ function paragraph(ref: string, body: string): DocxParagraph {
   };
 }
 
-function exactFontDocx(): Uint8Array {
+function exactFontDocx(family = "Exact Face"): Uint8Array {
   const word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   const relationships =
     "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -265,9 +283,15 @@ function exactFontDocx(): Uint8Array {
       `<Relationships xmlns="${relationships}"/>`,
     ),
     "word/document.xml": strToU8(
-      `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="Exact Face" w:hAnsi="Exact Face"/></w:rPr><w:t>Exact Face</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`,
+      `<w:document xmlns:w="${word}"><w:body><w:p><w:r><w:rPr><w:rFonts w:ascii="${family}" w:hAnsi="${family}"/></w:rPr><w:t>Exact Face</w:t></w:r></w:p><w:sectPr/></w:body></w:document>`,
     ),
   });
+}
+
+function declareEditorFont(family: string) {
+  const opened = openTreeSession(exactFontDocx(family));
+  if (!opened.ok) throw new Error(opened.reason);
+  mocks.editor.surface = { session: opened.session };
 }
 
 function sessionHarness(initial: readonly DocxParagraph[]) {
@@ -368,6 +392,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.editorListeners.clear();
   mocks.editorMounts.length = 0;
+  mocks.fontOptions = null;
+  mocks.fontErrors = null;
+  mocks.editor.surface = null;
+  useFontPacksStore.setState({ packs: [], status: "ready", revision: 0, installing: null, progress: null });
   useWorkspaceSurfaceStore.setState({ active: "word", journalOpen: false, journalDocument: null });
   useAgentWorkspaceStore.setState({ views: {}, operations: [], paused: false, navigation: null });
   useMaterialAnnotationsStore.getState().close();
@@ -380,7 +408,8 @@ beforeEach(() => {
   mocks.settleActivity.mockResolvedValue({});
   mocks.bindTask.mockResolvedValue(undefined);
   mocks.retainFormat.mockResolvedValue(undefined);
-  mocks.ensureFonts.mockResolvedValue(undefined);
+  mocks.inspectFonts.mockResolvedValue({ families: [] });
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "available" })));
   mocks.validateFormatCandidate.mockResolvedValue({ status: "accepted", issues: [] });
   mocks.getConfig.mockReset().mockResolvedValue({
     ai_provider: "openai", ai_model: "gpt-4o", ai_keys: { openai: "test-key" },
@@ -398,6 +427,7 @@ beforeEach(() => {
   mocks.readCandidateReview.mockResolvedValue({ review: null });
   mocks.wordOriginalSha256.mockResolvedValue(null);
   mocks.editorSave.mockResolvedValue(Uint8Array.from([80, 75, 5, 6]).buffer);
+  mocks.renderFonts.mockReset();
   mocks.downloadCopy.mockResolvedValue({ status: "cancelled" });
   mocks.editor.scrollToAnchor.mockReturnValue(true);
   mocks.prepareSave.mockImplementation((source: DocxSource, revision: number, bytes: ArrayBuffer) => ({
@@ -720,12 +750,12 @@ it("returns actual font resolution and export outcomes through the registered bu
   const registration = mocks.registerAgentSession.mock.calls[0][0];
   const missing = [{ family: "SimSun", weight: 400, style: "normal" as const }];
   mocks.editor.setFonts.mockImplementationOnce(async () => {
-    mocks.fontOptions?.onStatus({ probed: true, missing, aliases: [] });
+    mocks.fontOptions?.onStatus?.({ probed: true, missing, aliases: [] });
   });
   let prepared: unknown;
   await act(async () => { prepared = await registration.prepareFonts(); });
   expect(prepared).toMatchObject({ status: { probed: true, missing }, measurement: { measurer: "fixed", resolving: false } });
-  mocks.editor.setFonts.mockImplementationOnce(async () => { mocks.fontOptions?.onError(new Error("font read failed")); });
+  mocks.editor.setFonts.mockImplementationOnce(async () => { mocks.fontOptions?.onError?.(new Error("font read failed")); });
   await act(async () => { await expect(registration.prepareFonts()).rejects.toThrow("font read failed"); });
 
   act(() => harness.edit("first", "Current export"));
@@ -831,7 +861,7 @@ it("serializes concurrent Agent font preparations without remounting the editor"
       () =>
         new Promise<void>((resolve) => {
           finishFirst = () => {
-            mocks.fontOptions?.onStatus({
+            mocks.fontOptions?.onStatus?.({
               probed: true,
               missing: [{ family: "SimSun", weight: 400, style: "normal" }],
               aliases: [],
@@ -841,7 +871,7 @@ it("serializes concurrent Agent font preparations without remounting the editor"
         }),
     )
     .mockImplementationOnce(async () => {
-      mocks.fontOptions?.onStatus({
+      mocks.fontOptions?.onStatus?.({
         probed: true,
         missing: [],
         aliases: [],
@@ -891,11 +921,11 @@ it("stops an Agent font preparation once its working copy has closed", async () 
 });
 
 it("stops an in-flight Agent font preparation when the working copy closes", async () => {
-  let finishAcquisition!: () => void;
-  mocks.ensureFonts.mockImplementationOnce(
+  let finishInspection!: () => void;
+  mocks.inspectFonts.mockImplementationOnce(
     () =>
-      new Promise<void>((resolve) => {
-        finishAcquisition = resolve;
+      new Promise<{ families: [] }>((resolve) => {
+        finishInspection = () => resolve({ families: [] });
       }),
   );
   const view = await renderReady(
@@ -906,11 +936,11 @@ it("stops an in-flight Agent font preparation when the working copy closes", asy
   act(() => {
     preparation = registration.prepareFonts();
   });
-  await waitFor(() => expect(mocks.ensureFonts).toHaveBeenCalledOnce());
+  await waitFor(() => expect(mocks.inspectFonts).toHaveBeenCalledOnce());
 
   view.unmount();
   await act(async () => {
-    finishAcquisition();
+    finishInspection();
     await expect(preparation).rejects.toThrow(
       "closed during font preparation",
     );
@@ -1060,19 +1090,20 @@ it("retries a failed saved-version check only after the user asks again", async 
   expect(view.onSaved).toHaveBeenCalledOnce();
 });
 
-it("shows useful font progress without exposing shaping internals", async () => {
+it("keeps font preparation in the background", async () => {
   mocks.editor.measurement = { measurer: "fixed", resolving: true, producer: undefined };
   const harness = sessionHarness([paragraph("first", "Original")]);
   await renderReady(harness);
-  expect(screen.getByTestId("docx-font-state")).toHaveTextContent(en.workspace.preparingFonts);
+  expect(screen.getByTestId("docx-font-state")).toHaveAttribute("data-resolving", "true");
+  expect(screen.queryByTestId("docx-fix-fonts")).not.toBeInTheDocument();
   mocks.editor.measurement = { measurer: "shaped", resolving: false, producer: "font-hash-producer" };
   act(() => harness.edit("first", "Changed"));
-  await waitFor(() => expect(screen.getByTestId("docx-font-state")).toBeEmptyDOMElement());
+  await waitFor(() => expect(screen.getByTestId("docx-font-state")).toHaveAttribute("data-resolving", "false"));
   expect(screen.getByTestId("docx-font-state")).toHaveAttribute("data-measurer", "shaped");
   expect(screen.getByTestId("docx-font-state")).not.toHaveAttribute("data-producer");
   mocks.editor.measurement = { measurer: "fixed", resolving: false, producer: undefined };
   act(() => harness.edit("first", "Changed again"));
-  await waitFor(() => expect(screen.getByTestId("docx-font-state")).toBeEmptyDOMElement());
+  await waitFor(() => expect(screen.getByTestId("docx-font-state")).toHaveAttribute("data-measurer", "fixed"));
   expect(screen.getByTestId("docx-font-state")).not.toHaveAttribute("data-producer");
 });
 
@@ -1257,21 +1288,26 @@ it("keeps the 64 MiB shaping limit stable across editor updates", async () => {
   expect(mocks.createSession).toHaveBeenCalledOnce();
 });
 
-it("shows missing document faces and a native font failure", async () => {
+it("shows missing document families and a native font failure", async () => {
+  declareEditorFont("SimSun");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "missing" })));
   await renderReady(sessionHarness([paragraph("first", "Original")]));
-  act(() => mocks.fontOptions?.onStatus({ probed: true, missing: [{ family: "SimSun", weight: 400, style: "normal" }], aliases: [] }));
-  fireEvent.click(screen.getByRole("button", { name: en.workspace.documentTools }));
-  expect(screen.getByTestId("docx-font-missing-families")).toHaveTextContent("SimSun");
-  act(() => mocks.fontOptions?.onError(new Error("Native read failed")));
-  expect(screen.getByRole("alert")).toHaveTextContent(`${text.fontError}: Error: Native read failed`);
+  await selectDocxAction(text.fonts.title);
+  expect(await screen.findByTestId("docx-font-missing-families")).toHaveTextContent("SimSun");
+  act(() => mocks.fontOptions?.onError?.(new Error("Native read failed")));
+  expect(screen.getByRole("alert")).toHaveTextContent(text.fonts.editorFontFailed);
+  expect(screen.queryByText("Native read failed")).not.toBeInTheDocument();
 });
 
 it("refreshes fonts in the existing edited session without changing its dirty state or document", async () => {
+  declareEditorFont("PT Serif");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "missing" })));
   const harness = sessionHarness([paragraph("first", "Original")]);
   await renderReady(harness);
   const bytes = mocks.editorDocument;
   act(() => harness.edit("first", "Unsaved edit"));
-  fireEvent.click(screen.getByRole("button", { name: en.workspace.documentTools }));
+  await selectDocxAction(text.fonts.title);
+  fireEvent.click(screen.getByText(text.fonts.details));
   fireEvent.click(screen.getByTestId("docx-font-refresh"));
   await waitFor(() => expect(mocks.editor.setFonts).toHaveBeenCalledOnce());
   expect(mocks.createSession).toHaveBeenCalledOnce();
@@ -1281,25 +1317,27 @@ it("refreshes fonts in the existing edited session without changing its dirty st
 });
 
 it("keeps the edited session and retries a failed font refresh", async () => {
+  declareEditorFont("PT Serif");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "missing" })));
   const harness = sessionHarness([paragraph("first", "Original")]);
   await renderReady(harness);
   const bytes = mocks.editorDocument;
   act(() => harness.edit("first", "Unsaved edit"));
-  fireEvent.click(screen.getByRole("button", { name: en.workspace.documentTools }));
+  await selectDocxAction(text.fonts.title);
+  fireEvent.click(screen.getByText(text.fonts.details));
   const refresh = screen.getByTestId("docx-font-refresh");
   mocks.editor.setFonts.mockImplementationOnce(async () => {
-    mocks.fontOptions?.onError(new Error("font read failed"));
+    mocks.fontOptions?.onError?.(new Error("font read failed"));
   });
   fireEvent.click(refresh);
-  await waitFor(() => expect(screen.getAllByRole("alert").some(
-    (alert) => alert.textContent?.includes(`${text.fontError}: Error: font read failed`),
-  )).toBe(true));
-  await waitFor(() => expect(refresh).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(text.fonts.editorFontFailed));
+  await waitFor(() => expect(screen.getByTestId("docx-font-retry")).toBeEnabled());
 
   mocks.editor.setFonts.mockImplementationOnce(async () => {
-    mocks.fontOptions?.onStatus({ probed: true, missing: [], aliases: [] });
+    mocks.fontOptions?.onStatus?.({ probed: true, missing: [], aliases: [] });
   });
-  fireEvent.click(refresh);
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "available" })));
+  fireEvent.click(screen.getByTestId("docx-font-retry"));
   await waitFor(() => expect(mocks.editor.setFonts).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.getByTestId("docx-fonts-panel")).toHaveTextContent(en.docx.fonts.noneMissing));
   expect(mocks.editorDocument).toBe(bytes);
@@ -1313,15 +1351,17 @@ it("regenerates the saved PDF after refreshing fonts without saving or remountin
   mocks.findRenderer.mockResolvedValue("/opt/soffice");
   mocks.renderFonts.mockResolvedValue({
     bundle_id: "render-initial", baseline_id: INITIAL_BASELINE,
-    manifest: { page_count: 1, render_record: { renderer_version: "LibreOffice 26.8" } },
+    manifest: { pdf_sha256: "f".repeat(64), page_count: 1, render_record: { renderer_version: "LibreOffice 26.8" } },
   });
   const harness = sessionHarness([paragraph("first", "Original")]);
   await renderReady(harness);
-  fireEvent.click(screen.getByRole("button", { name: en.workspace.documentTools }));
+  await selectDocxAction(text.fonts.title);
+  expect(mocks.findRenderer).not.toHaveBeenCalled();
+  await selectDocxAction(text.render.open);
   await waitFor(() => expect(mocks.renderFonts).toHaveBeenCalledWith(PROJECT.project_id, INITIAL_BASELINE, "/opt/soffice", false));
   const bytes = mocks.editorDocument;
   act(() => harness.edit("first", "Unsaved edit"));
-  fireEvent.click(screen.getByTestId("docx-font-refresh"));
+  act(() => useFontPacksStore.setState({ revision: 1 }));
   await waitFor(() => expect(mocks.renderFonts).toHaveBeenCalledWith(PROJECT.project_id, INITIAL_BASELINE, "/opt/soffice", true));
   expect(mocks.editorDocument).toBe(bytes);
   expect(mocks.createSession).toHaveBeenCalledOnce();
@@ -3309,22 +3349,86 @@ it("returns from a failed saved PDF preview to the same unsaved working editor",
   expect(mocks.saveBaseline).not.toHaveBeenCalled();
 });
 
-it("opens exact missing font details from the document notice without replacing the edited session", async () => {
+it("fixes fonts without opening a panel, stealing focus, or replacing the edited session", async () => {
+  declareEditorFont("Calibri");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: family === "Calibri" ? "missing" : "available" })));
   const harness = sessionHarness([paragraph("first", "Original")]);
   await renderReady(harness);
   const editorNode = screen.getByTestId("mock-docx-editor");
   act(() => harness.edit("first", "Unsaved text"));
-  act(() => mocks.fontOptions?.onStatus({ probed: true, missing: [
-    { family: "Source Han Serif SC", weight: 400, style: "normal" },
-    { family: "Source Han Serif SC", weight: 700, style: "normal" },
-  ], aliases: [] }));
-  fireEvent.click(screen.getByRole("button", { name: en.workspace.missingFonts }));
-  expect(screen.getByRole("button", { name: en.workspace.documentTools })).toHaveAttribute("aria-expanded", "true");
-  expect(screen.getByTestId("docx-font-missing-families")).toHaveTextContent(/^Source Han Serif SC$/);
-  expect(screen.getByTestId("docx-font-refresh")).toBeVisible();
+  const fix = await screen.findByTestId("docx-fix-fonts");
+  const currentFocus = screen.getByTestId("docx-more");
+  currentFocus.focus();
+  expect(fix).toHaveAccessibleName(text.fonts.fixAll);
+  expect(screen.queryByTestId("docx-fonts-panel")).not.toBeInTheDocument();
+  expect(fireEvent.mouseDown(fix)).toBe(false);
+  fireEvent.click(fix);
+  expect(await screen.findByText(text.fonts.updated)).toBeVisible();
+  expect(screen.queryByTestId("docx-fonts-panel")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("docx-font-count")).not.toBeInTheDocument();
+  expect(currentFocus).toHaveFocus();
+  expect(mocks.editor.setFonts).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ previewMappings: [{ from: "Calibri", to: "Carlito" }] }));
   expect(screen.getByTestId("mock-docx-editor")).toBe(editorNode);
   expect(screen.getByTestId("docx-save-state")).toHaveTextContent(text.unsaved);
   expect(mocks.editorSave).not.toHaveBeenCalled();
+});
+
+it("opens the actual missing families from their count without offering a no-op fix", async () => {
+  declareEditorFont("Private Serif");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: "missing" })));
+  await renderReady(sessionHarness([paragraph("first", "Original")]));
+  const count = await screen.findByTestId("docx-font-count");
+  expect(count).toHaveTextContent(text.fonts.missingCount_one.replace("{{count}}", "1"));
+  expect(screen.queryByTestId("docx-fix-fonts")).not.toBeInTheDocument();
+  fireEvent.click(count);
+  expect(screen.getByTestId("docx-font-issue")).toBeVisible();
+  expect(screen.getByTestId("docx-font-issue")).toHaveTextContent("Private Serif");
+  expect(screen.getByTestId("docx-font-details")).not.toHaveAttribute("open");
+  expect(screen.getByTestId("docx-font-refresh")).not.toBeVisible();
+});
+
+it("previews and undoes a font mapping without saving, regenerating PDF or passing it to the original", async () => {
+  declareEditorFont("Calibri");
+  mocks.probeFonts.mockImplementation(async (families: string[]) => families.map((family) => ({ family, status: family === "Calibri" ? "missing" : "available" })));
+  mocks.findRenderer.mockResolvedValue("/opt/soffice");
+  mocks.renderFonts.mockResolvedValue({ bundle_id: "render-saved", baseline_id: INITIAL_BASELINE,
+    manifest: { page_count: 1, render_record: { renderer_version: "LibreOffice 26.8" } } });
+  const harness = sessionHarness([paragraph("first", "Original")]);
+  await renderReady(harness);
+  const working = screen.getByTestId("mock-docx-editor");
+  act(() => harness.edit("first", "Unsaved edit"));
+  await selectDocxAction(text.fonts.title);
+  expect(mocks.findRenderer).not.toHaveBeenCalled();
+  const substitute = await screen.findByRole("button", { name: text.fonts.previewMetric.replace("{{family}}", "Carlito") });
+  expect(substitute).toBeVisible();
+  fireEvent.click(substitute);
+  expect(await screen.findByTestId("docx-font-preview-mapping")).toHaveTextContent("Calibri shown in Carlito");
+  expect(mocks.editor.setFonts).toHaveBeenLastCalledWith(expect.objectContaining({ cacheForPdf: false, previewMappings: [{ from: "Calibri", to: "Carlito" }] }));
+  const undo = text.fonts.removePreview.replace("{{family}}", "Calibri");
+  await chooseMaterialView(enEditor.materials.docxOriginal);
+  expect(mocks.editorMounts.find(({ mode }) => mode === "view")?.fonts).toEqual({ cacheForPdf: false });
+  expect(screen.getByRole("button", { name: undo })).toBeDisabled();
+  await chooseMaterialView(enEditor.materials.docxWorking);
+  fireEvent.click(screen.getByRole("button", { name: undo }));
+  await waitFor(() => expect(screen.queryByTestId("docx-font-preview-mapping")).not.toBeInTheDocument());
+  expect(mocks.editor.setFonts).toHaveBeenLastCalledWith(expect.objectContaining({ cacheForPdf: false, previewMappings: [] }));
+  expect(screen.getByTestId("docx-editor-surface")).toContainElement(working);
+  expect(harness.revision()).toBe(1);
+  expect(harness.text("first")).toBe("Unsaved edit");
+  expect(mocks.renderFonts).not.toHaveBeenCalled();
+  expect(mocks.editorSave).not.toHaveBeenCalled();
+  expect(mocks.saveBaseline).not.toHaveBeenCalled();
+});
+
+it("keeps font admission failures distinct from a successful inventory probe", async () => {
+  declareEditorFont("Exact Face");
+  await renderReady(sessionHarness([paragraph("first", "Original")]));
+  await selectDocxAction(text.fonts.title);
+  await screen.findByText(text.fonts.noneMissing);
+  act(() => mocks.fontErrors?.(new Error("Embedded font failed admission")));
+  expect(screen.getByRole("alert")).toHaveTextContent(text.fonts.editorFontFailed);
+  expect(screen.queryByText("Embedded font failed admission")).not.toBeInTheDocument();
+  expect(screen.queryByText(text.fonts.noneMissing)).not.toBeInTheDocument();
 });
 
 it("stops a streaming suggestion without applying it and allows the user to keep editing after a close prompt", async () => {

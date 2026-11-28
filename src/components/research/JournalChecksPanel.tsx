@@ -47,7 +47,10 @@ import {
 } from "@/lib/journal-workbench";
 import { checkJournalTemplate, importJournalTemplate, prepareJournalTemplate, startTemplateWorkingCopy } from "@/lib/docx-template-client";
 import { loadDocxSource } from "@/lib/docx-workbench";
+import { readDocxFontDeclarations, type DocxFontDeclaration } from "@/lib/docx-font-declarations";
+import { useDocxFontReport } from "@/hooks/use-docx-font-report";
 import { JournalAnnotations } from "./JournalAnnotations";
+import { DocxFontsPanel } from "./DocxFontsPanel";
 import { JournalTemplatePanel } from "./JournalTemplatePanel";
 import { JournalObjectView } from "./JournalObjectView";
 
@@ -133,12 +136,18 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   const savedVersion = useDocxWorkspaceStore((state) => state.savedVersion);
   const setJournalBusy = useWorkspaceSurfaceStore((state) => state.setJournalBusy);
   const text = t(($) => $.researchTools.journal, { returnObjects: true });
+  const fontText = t(($) => $.researchTools.docx.fonts, { returnObjects: true });
   const detailId = useId();
   const [connection, setConnection] = useState<JournalConnection | null>(null);
   const [snapshot, setSnapshot] = useState<JournalState | null>(null);
   const [linkedId, setLinkedId] = useState<string | null>(null);
   const [world, setWorld] = useState<JournalWorld | null>(null);
   const [check, setCheck] = useState<JournalCheck | null>(null);
+  const [fontDeclarationState, setFontDeclarationState] = useState<{
+    scope: string;
+    status: "loading" | "ready" | "failed";
+    declarations: DocxFontDeclaration[] | null;
+  }>();
   const [history, setHistory] = useState<JournalCheck[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -182,6 +191,18 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   const documentUpdated = !!visibleCheck && (draftNeedsSave || visibleCheck.baseline_id !== project?.baseline_id);
   const historicalCheck = documentUpdated || visibleCheck?.validity === "STALE";
   const checkStatus = documentUpdated ? text.staleDocument : historicalCheck ? text.stale : text.current;
+  const fontCheckId = visibleCheck?.check_id ?? null;
+  const fontProjectId = visibleCheck?.project_id ?? project?.project_id ?? null;
+  const fontBaselineId = visibleCheck?.baseline_id ?? project?.baseline_id ?? null;
+  const fontScope = fontProjectId && fontBaselineId
+    ? JSON.stringify([fontProjectId, fontBaselineId])
+    : null;
+  const fontDeclarations = fontDeclarationState?.scope === fontScope
+    ? fontDeclarationState.declarations
+    : null;
+  const fontDeclarationsFailed = !!fontScope && fontDeclarationState?.scope === fontScope
+    && fontDeclarationState.status === "failed";
+  const fontReport = useDocxFontReport(fontDeclarations, world, fontCheckId ?? undefined);
   const annotationReference = (kind: "rule" | "source" | "check" | "world", objectId: string) => ({
     libraryRoot: connection?.libraryRoot ?? "",
     workbenchProjectId: linkedId ?? "",
@@ -196,6 +217,26 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
       if (sequence === loadSequence.current) setReferencedObject(object);
     });
   };
+
+  useEffect(() => {
+    if (!fontScope || !fontProjectId || !fontBaselineId) {
+      setFontDeclarationState(undefined);
+      return;
+    }
+    let active = true;
+    setFontDeclarationState({ scope: fontScope, status: "loading", declarations: null });
+    void loadDocxSource(fontProjectId, fontBaselineId)
+      .then((source) => readDocxFontDeclarations(source.bytes))
+      .then((declarations) => {
+        if (active) setFontDeclarationState({ scope: fontScope, status: "ready", declarations });
+      })
+      .catch(() => {
+        if (active) setFontDeclarationState({ scope: fontScope, status: "failed", declarations: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [fontBaselineId, fontProjectId, fontScope]);
 
   const beginRequest = useCallback(() => {
     const sequence = ++loadSequence.current;
@@ -870,6 +911,21 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
               <p role="status" className="rounded-md bg-muted p-3 text-sm">
                 {text[notice]}
               </p>
+            )}
+            {(project || world) && (
+              <>
+                <DocxFontsPanel
+                  world={world}
+                  declarations={fontDeclarations}
+                  report={fontReport}
+                  compact
+                />
+                {fontDeclarationsFailed && !fontReport.failed && (
+                  <p className="text-xs text-muted-foreground" data-testid="journal-font-unavailable">
+                    {fontText.probeFailed}
+                  </p>
+                )}
+              </>
             )}
             {!journalSidebarTarget && (
               <section className="rounded-xl border bg-muted/30 p-4">

@@ -194,7 +194,9 @@ installed ESM/CJS patch, declarations and public-API regressions together; see t
 [rebuild instructions](../patches/docx-core/README.md) before upgrading.
 After upgrading those packages, run `pnpm docx:notices` and check the generated
 upstream notices with `node scripts/sync-docx-notices.mjs --check`. Vite lowers
-HarfBuzz's async initialization through `vite-plugin-top-level-await`; its scoped
+HarfBuzz's async initialization through `vite-plugin-top-level-await`. The shared
+Word view supplies the packaged WASM URL before opening an editor, so Vite's dev
+prebundling cannot redirect the shaper to a missing binary. The async plugin's scoped
 SWC pin follows the upstream compatibility issue linked in `pnpm-workspace.yaml`.
 The same workspace file explicitly permits SWC's native-binding installation check
 alongside esbuild, so a fresh pnpm install completes without an ignored-build error.
@@ -251,33 +253,44 @@ The font package is excluded from Vite's development dependency optimizer: its
 `import.meta.url` assets must resolve beside the installed package, rather than
 under `.vite/assets` where missing fonts can return the HTML fallback with status 200.
 The development regression verifies actual font bytes, not the response status alone.
-The editor's exact-font origin reuses native `system_fonts`/fontdb and the existing
-application font-pack caches. It supplies static standalone TTF/OTF bytes through
-FontResolver, requiring the requested family, weight and style. TTC, variable fonts
-and oblique faces are currently unavailable through this origin. Do not substitute
-another family or nearest face to satisfy a journal font requirement. The host sets
-the public shaping ceiling to 64 MiB, matching the per-face admission ceiling.
+The editor's exact-font origin reuses native `system_fonts`,
+[fontdb](https://github.com/RazrFalcon/fontdb) and the existing application font-pack
+caches. It supplies static standalone TTF/OTF bytes through FontResolver, requiring
+the requested family, weight and style. The word font inventory returns family
+status without copying font bytes to the webview or writing renderer caches.
+Both paths recognize localized family names. They exclude the derived `resolved-fonts`
+directory as an installation source. A known family without a supported static
+regular face, such as a TTC or variable-only family, is not reported as absent.
+The host sets the public shaping ceiling to 64 MiB, matching the per-face admission
+ceiling. The probe is family-level, not a guarantee of glyph or face coverage.
 
 Confirmed journal body-font requirements carry exact family names and source evidence
 through the existing world/review/version contract. Settings downloads and the Word
 panel share catalog, progress and revision state through `useFontPacksStore`.
 Concurrent catalog loads are shared; installations and removals run serially.
-The DOCX editor automatically acquires an exact catalog family through the
-existing font-pack service and refreshes its FontResolver with public `setFonts()`
-without reopening the document. A missing catalog source, failed download or
-unreadable face remains visible. Font availability does not establish manuscript
-compliance. Oleafly passes the application font-cache roots to Workbench,
+The existing bounded Core reader separates effective fonts in the live or saved
+working copy from unused declarations. A document family or journal requirement
+may match a verified OFL pack, but opens, checks and Agent preparation never
+start a download. After an explicit install, the store revision triggers a fresh
+native probe and public `setFonts()` without reopening the document. A missing
+catalog source, failed download or unreadable face remains visible. The preview
+maps a short list of Latin families, following
+[Fontconfig's metric aliases](https://github.com/fontconfig/fontconfig/blob/fbe1d59967aabb7b05e785c7a86704a1ece8fa6f/conf.d/30-metric-aliases.conf).
+The working editor keeps exact faces first. Preview mappings are never written
+to DOCX or added to the renderer's exact-face cache. The checker keeps its
+existing comparison rules. Oleafly passes the application font-cache roots to Workbench,
 which copies current TTF/OTF bytes into each conversion's private `profile/user/fonts` directory.
 Native exact face resolution also retains those original bytes and metadata in
 `assets/resolved-fonts`, including system-only Latin fonts. Rendering waits for editor
 initialization and settled font resolution before snapshotting those caches. Multiple
 versions of the same face still require inspecting the actual PDF font evidence.
-An editor font refresh also regenerates the saved PDF; explicit PDF refresh forces conversion,
+An exact-font refresh can regenerate the saved PDF when that panel is enabled;
+changing a working preview mapping does not invalidate the saved render. Explicit PDF refresh forces conversion,
 while an ordinary reopen recovers the latest compatible retained render. Native download/font/round-trip acceptance uses the isolated runner
 in [E2E](../e2e/README.md#native-docx-fonts-and-layout). Do not install substitute fonts
 as an acceptance prerequisite. Existing Noto installations remain valid when that exact
 family is requested.
-The exact Microsoft SimSun, SimHei and KaiTi sources reuse the Fontist-pinned Office for Mac
+The exact Microsoft SimSun, SimHei and KaiTi sources in Settings reuse the Fontist-pinned Office for Mac
 15.11.1 package. DengXian uses Microsoft's standalone East Asian package. Package extraction
 requires `7zz` or `7z` and `tar`; on this Mac use `brew install sevenzip` and the existing tar.
 The application checks for 7-Zip before downloading a package. These are local setup prerequisites,

@@ -1,30 +1,6 @@
-import { hasExactDocxFont } from "@/lib/docx-fonts";
+import { docxFontFamilyKey, probeDocxFontFamilies } from "@/lib/docx-fonts";
 import type { JournalWorld } from "@/lib/journal-workbench";
-import { useFontPacksStore } from "@/store/font-packs";
-
-export type DocxFontAcquisition =
-  | "checking"
-  | "available"
-  | "downloading"
-  | "noSource"
-  | "failed"
-  | "stillMissing";
-
-export interface DocxFontAcquisitionResult {
-  families: {
-    family: string;
-    state: DocxFontAcquisition;
-    packId?: string;
-  }[];
-}
-
-export interface EnsureDocxFontsOptions {
-  attemptedPacks?: Set<string>;
-  isActive?: () => boolean;
-  onState?: (family: string, state: DocxFontAcquisition) => void;
-}
-
-const familyKey = (family: string) => family.trim().toLocaleLowerCase("en-US");
+import type { ComponentInfo } from "@/lib/tauri";
 
 export function requiredDocxFontFamilies(world: JournalWorld | null): string[] {
   if (!world) return [];
@@ -32,7 +8,7 @@ export function requiredDocxFontFamilies(world: JournalWorld | null): string[] {
   const seen = new Set<string>();
   const add = (value: string) => {
     const family = value.trim();
-    const key = familyKey(family);
+    const key = docxFontFamilyKey(family);
     if (!family || seen.has(key)) return;
     seen.add(key);
     families.push(family);
@@ -54,62 +30,24 @@ export function requiredDocxFontFamilies(world: JournalWorld | null): string[] {
   return families;
 }
 
-export async function ensureDocxFonts(
-  world: JournalWorld | null,
-  {
-    attemptedPacks = new Set<string>(),
-    isActive = () => true,
-    onState,
-  }: EnsureDocxFontsOptions = {},
-): Promise<DocxFontAcquisitionResult> {
-  const results = new Map<string, DocxFontAcquisitionResult["families"][number]>();
-  const families = requiredDocxFontFamilies(world);
-  const update = (family: string, state: DocxFontAcquisition, packId?: string) => {
-    results.set(familyKey(family), { family, state, ...(packId ? { packId } : {}) });
-    onState?.(family, state);
-  };
-  const snapshot = () => ({ families: [...results.values()] });
-  if (!families.length || !isActive()) return snapshot();
-  await useFontPacksStore.getState().load();
-  if (!isActive()) return snapshot();
+export async function inspectRequiredDocxFonts(world: JournalWorld | null) {
+  const result = await probeDocxFontFamilies(requiredDocxFontFamilies(world));
+  return { families: result.map(({ family, status }) => ({ family, state: status })) };
+}
 
-  for (const family of families) {
-    if (!isActive()) return snapshot();
-    update(family, "checking");
-    if (await hasExactDocxFont(family)) {
-      if (!isActive()) return snapshot();
-      update(family, "available");
-      continue;
-    }
-    if (!isActive()) return snapshot();
+export function findDocxFontPack(packs: readonly ComponentInfo[], family: string): ComponentInfo | undefined {
+  return packs.find((pack) => pack.kind === "font" && pack.license?.spdx === "OFL-1.1"
+    && pack.families?.some((name) => docxFontFamilyKey(name) === docxFontFamilyKey(family)));
+}
 
-    const catalog = useFontPacksStore.getState();
-    if (catalog.status !== "ready") {
-      update(family, "failed");
-      continue;
-    }
-    const pack = catalog.packs.find((candidate) =>
-      candidate.families?.some((catalogFamily) => familyKey(catalogFamily) === familyKey(family)));
-    if (!pack) {
-      update(family, "noSource");
-      continue;
-    }
-    if (attemptedPacks.has(pack.id)) {
-      update(family, "stillMissing", pack.id);
-      continue;
-    }
+const previewFonts = new Map<string, { family: string; metric: boolean }>([
+  ["arial", { family: "Liberation Sans", metric: true }],
+  ["times new roman", { family: "Liberation Serif", metric: true }],
+  ["courier new", { family: "Liberation Mono", metric: true }],
+  ["calibri", { family: "Carlito", metric: true }],
+  ["cambria", { family: "Caladea", metric: true }],
+]);
 
-    attemptedPacks.add(pack.id);
-    update(family, "downloading", pack.id);
-    if (!await catalog.install(pack.id)) {
-      if (!isActive()) return snapshot();
-      update(family, "failed", pack.id);
-      continue;
-    }
-    if (!isActive()) return snapshot();
-    const available = await hasExactDocxFont(family);
-    if (!isActive()) return snapshot();
-    update(family, available ? "available" : "stillMissing", pack.id);
-  }
-  return snapshot();
+export function docxPreviewFont(family: string) {
+  return previewFonts.get(docxFontFamilyKey(family.normalize("NFKC")));
 }

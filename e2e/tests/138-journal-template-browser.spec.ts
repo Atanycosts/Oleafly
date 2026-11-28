@@ -588,6 +588,10 @@ test("template DOCX drives the live editor, saved baseline and explicit recheck"
             if (command === "resolve_system_font_faces") {
               return { faces: [], missing: args.requests ?? [] };
             }
+            if (command === "probe_docx_font_families") {
+              return (args.families as string[]).map((family) => ({ family, status: "missing" }));
+            }
+            if (command === "list_font_components") return [];
             if (command.startsWith("plugin:")) return 1;
             throw new Error(`Unexpected journal-template acceptance IPC: ${command}`);
           },

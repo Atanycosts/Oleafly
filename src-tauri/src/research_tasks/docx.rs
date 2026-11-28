@@ -540,7 +540,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "prepare_docx_fonts",
-                "Prepare exact fonts for this task's bound working copy using the application's existing font download and refresh services. Returns actual availability and measurement state.",
+                "Refresh local fonts for the bound Word working copy and report availability and measurement. Does not download fonts, change font declarations, or check journal compliance.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(

@@ -2055,7 +2055,7 @@ export function createDocxTools(
       },
     },
     prepare_docx_fonts: {
-      description: "Refresh the bound Word session through the product's existing font service and return actual font resolution and measurement status. An available family or completed refresh does not by itself mean every face is ready or journal requirements pass.",
+      description: "Refresh local fonts for the Word working copy and report availability and measurement. Does not download fonts, change font declarations, or check journal compliance.",
       inputSchema: { type: "object" as const, properties: { session_id: DOCX_SESSION_SCHEMA }, required: [], additionalProperties: false },
       execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.prepareFonts) return { unavailable: true, error: "Word font preparation is unavailable." };

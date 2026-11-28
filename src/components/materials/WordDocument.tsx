@@ -1,7 +1,11 @@
 import { forwardRef, useImperativeHandle, type ComponentProps, type ReactNode } from "react";
+import harfBuzzWasmUrl from "@docx-editor.dev/core/harfbuzz.wasm?url";
+import { setHarfBuzzWasmUrl } from "@docx-editor.dev/core/layout";
 import { DocxEditor, useDocxEditor, type DocxEditorRef } from "@docx-editor.dev/react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+
+setHarfBuzzWasmUrl(harfBuzzWasmUrl);
 
 export type WordDocumentRef = Pick<DocxEditorRef, "getEditor" | "save">;
 type Props = Omit<ComponentProps<typeof DocxEditor.Root>, "children"> & {

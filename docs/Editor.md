@@ -215,12 +215,19 @@ Oleafly; no external Word or WPS round trip is required. The author file is
 never overwritten. Without a selected template, **Continue with Agent** instead
 prepares an editable request for the right-hand chat.
 
-Word's Document tools panel shows missing font families, acquisition status,
-source and license information, installed versions and task activity. Installing
-or removing a font from Settings refreshes the same open Word session. Internal
-IDs, hashes, raw JSON, XML and developer diagnostics are absent from these
-product views. Coverage messages explain which content still needs review,
-such as an unknown text role or the visual layout of an embedded object.
+Word checks fonts used in the draft; Journal checks also looks at the selected
+template and saved version. **Fix fonts** installs matching open-source packs or
+uses a known substitute for display. The result updates automatically. Open the
+missing-font count or **More → Fonts** to see the names, fix one at a time, or
+undo a display change. **Details** shows sources, licenses and unused declarations.
+
+Display changes stay in the open Word draft and do not change the saved DOCX,
+the PDF or check findings. Oleafly font packs are separate from system fonts
+used by Word or WPS. Installing or removing a pack from Settings refreshes the
+same Word session.
+
+The Document tools panel also shows task activity and coverage gaps that still
+need review, such as unknown text roles or embedded-object layout.
 The equation panel inserts one LaTeX equation at the current paragraph position or
 replaces a selected native Word equation. It retains the equation source and explicit
 math macros inside the DOCX, and reports a stale association if the generated equation
@@ -237,9 +244,8 @@ through the source viewer; saved feedback keeps its exact original reference.
 Source compile and export controls return when a source tab is
 active. **More → Open PDF** opens the saved Word PDF inside the same central
 workspace, with a **Back to document** action that preserves the editor session.
-PDF conversion and loading start when Open PDF or Document tools is opened; opening Word alone does not
-start a background conversion. Closing those views retains the completed PDF
-without requesting a new one.
+PDF conversion starts from **Open PDF**. Opening fonts or other document tools
+does not start a conversion.
 
 **More → Versions** switches between the working copy, the version opened at the
 start of the session, and a comparison on the same paper surface. The version

@@ -300,61 +300,70 @@ OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
 
 ### Native DOCX fonts and layout
 
-Add `OLEAFLY_DOCX_FONT_LAYOUT=1` to the isolated runner command above to run
-`131-docx-font-layout.spec.ts` in one launch. It requires installed Times New Roman
-regular, bold, italic and bold italic faces and network access to the existing PT Serif font-pack URLs. The
-isolated application cache must start without a standalone PT Serif face; a system TTC
-with that family does not satisfy the editor's current supported-source boundary.
-The test checks native font bytes/hash/metadata and observes the actual browser FontFace
-binary inputs, load state and membership in `document.fonts`. It opens the authorized
-manuscript, verifies settled shaping, truthful missing Chinese font faces, absence of
-host family substitution, no-change export and authored font/style/frame/section retention.
-It then imports a controlled guide requiring PT Serif through the real Workbench world
-service. The DOCX panel downloads the exact catalog font, rechecks actual native faces,
-and refreshes after an edit while preserving the active session, revision, dirty text and undo.
-It also minimizes the edited workspace, selects another retained journal world and resumes the
-same session with the updated font context before exercising refresh and undo.
-This controlled guide verifies the acquisition pipeline, not the author's actual journal rules.
+`131-docx-font-layout.spec.ts` has two independent macOS-native scenarios. The
+synthetic scenario needs network access to the PT Serif mirror and no private
+manuscript or proprietary font package. On the acceptance Mac, macOS supplies PT
+Serif only as a TTC unsupported by the editor, while Calibri is absent and Carlito
+is available as a standalone face. The test asserts those host facts instead of
+silently substituting another family.
 
-Font binaries are not copied into acceptance evidence. The save-path hook chooses the
-export path. The runner retains local evidence under ignored `.private/docx-font-layout/run-*`,
-restores E2E WebKit storage and checks the author hash before and after. No model is called.
-Missing fonts prevent full coverage. This test does not establish Office-equivalent layout,
-per-run font compliance.
-For Microsoft package acceptance, also set `OLEAFLY_FONT_SOURCE_EVIDENCE` to the ignored
-directory holding the complete, previously verified `office-preview.pkg` and
-`eadengfontpack.exe`. The runner checks their catalog hashes and seeds only the isolated
-archive cache. It leaves the font cache empty, then uses four controlled exact-family
-guidelines on the real manuscript to exercise native extraction, source receipts and
-same-session font refresh. This is archive reuse evidence, separate from the real network
-PT Serif download. Cache modification times and native progress events verify no new package
-download. Local `7zz`/`7z` and tar are required; use Homebrew `sevenzip` on this Mac.
-The test reads back the retained real-manuscript PDF, checks supplied cache hashes and actual
-PDF font names separately, and inspects the embedded SimSun subset's version record.
-It also checks that all four exact Times New Roman sources reach the render profile,
-that both manuscripts' regular/bold subsets and the English manuscript's italic subset
-retain the resolved versions.
-Formula runs declaring unavailable Cambria Math can still use LibreOffice substitutes.
-Unused-face embedding is covered by the controlled four-face probe; supplied faces
-need not be embedded when the manuscript does not use them.
-The subset hash identifies the PDF subset, not the complete cached font. It also repeats
-the structural export check after font preparation and verifies reopen reuses a completed
-render. It then applies one permitted text edit through the existing Agent host, saves a new
-baseline with the workspace button and checks the saved DOCX structure and regenerated PDF.
-For the authorized English fixture, it checks the actual editor title/author widths and
-source order, both columns clearing the frame group, and retained layout after reopen and save.
-These checks do not change LibreOffice's separate title-frame importer limitations.
-System fonts are checked before acquisition, so this acceptance requires no existing
-standalone SimSun, SimHei, KaiTi or DengXian faces. It cannot establish same-version behavior
-when a machine has another version of the same family installed.
-The earlier 2026-11-13 Noto-substitution runs are retained historical evidence and do not
-validate this exact-font policy.
+Run the isolated one-launch synthetic acceptance without an author DOCX:
 
-Font-mode results and recovery material stay in ignored `.private/docx-font-layout/run-*`.
-Normal exit and catchable failures restore the previous E2E WebKit storage. If the
-runner itself is killed or the machine stops, use that run's `runner.json` and
-`webkit-before/` to restore its recorded storage paths. This acceptance does not
-exercise a model provider, Word/WPS fidelity or Windows.
+```bash
+OLEAFLY_E2E_APP_BINARY="$PWD/src-tauri/target/debug/bundle/macos/Oleafly.app/Contents/MacOS/oleafly" \
+OLEAFLY_WORKBENCH_PYTHON="$PWD/services/research-workbench/.venv/bin/python" \
+OLEAFLY_DOCX_FONT_LAYOUT=1 node e2e/run-docx-recovery.mjs
+```
+
+The runner creates a fresh application library and font cache, then opens two
+synthetic DOCX packages through the real Workbench import and Word working-copy
+UI. With the first document open, the test verifies automatic family detection
+and that no font is downloaded before the user acts. One toolbar click on
+**Fix fonts** installs PT Serif and displays Calibri text in Carlito. The test
+verifies automatic refresh, the isolated cache hashes, the actual editor FontFace
+bytes, and unchanged session, revision, clean state and source bytes. It exports a
+no-change copy with the display change active. Calibri must remain in the XML;
+Carlito must not be written into the document. It then undoes the display change,
+records the rendered font alias and registered face hashes, and reapplies the change
+before closing. A second document with the same declared fonts must open without the
+mapping. The font alias and face hashes after undo must match this unmapped session
+with the same installed fonts. Both input files remain byte-identical.
+
+The real-manuscript scenario retains Times New Roman face/version, editor FontFace,
+title-frame, no-change package, reopen, saved PDF and actual edit/save checks.
+It is enabled only when `OLEAFLY_REAL_DOCX` and its exact SHA-256 are supplied.
+The Microsoft cache sub-scenario is enabled separately with
+`OLEAFLY_DOCX_MICROSOFT_FONT_CACHE=1` and a local directory containing the exact
+`office-preview.pkg` and `eadengfontpack.exe` catalog archives. The runner verifies
+their hashes and seeds only the isolated archive cache. The test installs all four
+Microsoft families through Settings, Downloads, then checks that the Word surface
+does not download proprietary fonts, cache archives do not change, extraction
+receipts and native faces match, the same editor session refreshes, and the saved
+PDF carries the exact SimSun and Times New Roman versions. A bare
+`OLEAFLY_FONT_SOURCE_EVIDENCE` value is rejected in font mode unless that explicit
+cache flag is set.
+
+Run the real-manuscript and Microsoft cache scenarios with:
+
+```bash
+OLEAFLY_E2E_APP_BINARY="$PWD/src-tauri/target/debug/bundle/macos/Oleafly.app/Contents/MacOS/oleafly" \
+OLEAFLY_WORKBENCH_PYTHON="$PWD/services/research-workbench/.venv/bin/python" \
+OLEAFLY_DOCX_FONT_LAYOUT=1 \
+OLEAFLY_REAL_DOCX="/absolute/path/to/authorized-manuscript.docx" \
+OLEAFLY_REAL_DOCX_SHA256="<exact-lowercase-sha256>" \
+OLEAFLY_DOCX_MICROSOFT_FONT_CACHE=1 \
+OLEAFLY_FONT_SOURCE_EVIDENCE="$PWD/.private/docx-layout-investigation/exact-font-research" \
+node e2e/run-docx-recovery.mjs
+```
+
+Without `OLEAFLY_REAL_DOCX`, the real scenario is reported as skipped and the
+synthetic scenario still runs. The earlier 2026-11-13 Noto-substitution runs
+remain historical evidence and do not validate the current exact-font policy.
+
+The runner retains local evidence under ignored `.private/docx-font-layout/run-*`
+and restores E2E WebKit storage on exit. If interrupted before cleanup, use the
+run's `runner.json` and `webkit-before/` to restore its recorded storage paths.
+This acceptance does not exercise a model provider, Word/WPS fidelity or Windows.
 
 ### Native material workspace
 

@@ -106,6 +106,12 @@ async function installBrowserBridge(
             return true;
           }
           if (command === "resolve_system_font_faces") return (window as any).docxSystemFontFaces(args.requests);
+          if (command === "probe_docx_font_families") {
+            return (args.families as string[]).map((family) => ({
+              family, status: family === "Liberation Serif" ? "available" : "missing",
+            }));
+          }
+          if (command === "list_font_components") return [];
           if (command === "research_task_list") return [];
           if (command === "research_docx_activities") return { activities: [], nextCursor: 0, hasMore: false };
           if (command === "agent_cancel") { control.canceled++; control.finish?.(); return; }
