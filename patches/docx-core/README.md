@@ -55,6 +55,14 @@ not consume positions. The callback runs after the canonical id is assigned and 
 child repair, so it reports the original XML element rather than a repaired tree.
 Omitting the hook leaves the existing read path and output unchanged.
 
+`accent-native-omml.source.patch` adds bounded reading, layout, painting and clipboard
+MathML for native `m:acc`. The source `m:chr/@m:val` remains the accent mark, with
+OMML's default circumflex when the property is absent. Layout and painting substitute
+the matching spacing glyph without changing the expression or OMML. Unsupported
+properties and multi-character marks retain a located fallback. Compact linear editing
+declines an accent rather than dropping its mark. Apply it after
+`source-element-address.source.patch`.
+
 The supported subset is an explicit-width page/margin horizontal frame wider than
 every section column with `none` or `notBeside` wrap. Each intersected column gets an
 existing exclusion zone. Adjacent text-relative frame groups stack in source order.
@@ -77,6 +85,7 @@ git apply /absolute/path/to/Oleafly/patches/docx-core/raw-entry-reuse.source.pat
 git apply /absolute/path/to/Oleafly/patches/docx-core/omml-recognition.source.patch
 git apply /absolute/path/to/Oleafly/patches/docx-core/equation-source-editing.source.patch
 git apply /absolute/path/to/Oleafly/patches/docx-core/source-element-address.source.patch
+git apply /absolute/path/to/Oleafly/patches/docx-core/accent-native-omml.source.patch
 ```
 
 In each checkout, empty only its generated `packages/core/dist` directory and run
@@ -85,6 +94,8 @@ The upstream `tsup` 9.0.0 configuration builds both runtime formats. Retain the
 published declarations, CSS, WASM and notices. The formatting extension adds the `setSectionProperties.columns` declaration and `planImportStyles`/`StyleImportResult` exports. Retain the published declaration paths and add those source-owned declarations to the same installed patch. It adds no third-party dependency. Build `i18n` declarations before checking the core types.
 The source-address extension adds `OoxmlElementSource`, `onElementSource` metadata and
 optional hook parameters to the matching published declarations.
+The accent extension adds the accent kind and its source mark to the public
+`EquationExpression` declarations.
 
 From the patched checkout root, rebuild the declaration chunks named by the package:
 
@@ -92,8 +103,14 @@ From the patched checkout root, rebuild the declaration chunks named by the pack
 node scripts/build-core-declarations.mjs
 ```
 
-The build's shared declaration chunks carry content hashes. Use the pristine npm 2.36.0
-package as `npm-original`; `pnpm patch` supplies one. Its declarations retain the paths
+The build's shared declaration chunks carry content hashes. From the Oleafly root,
+use its pinned pnpm version to extract a pristine package into an empty edit directory:
+
+```bash
+corepack pnpm patch @docx-editor.dev/core@2.36.0 --ignore-existing --edit-dir /scratch/npm-original
+```
+
+The pristine declarations retain the paths
 published by the package, so it is also the stable filename inventory for the patched
 build. For the pinned version both inventories contain the same 43 declaration paths.
 Map the source build onto those names:
@@ -132,6 +149,7 @@ bun test packages/core/src/layout/__tests__/paragraph-frame*.test.ts \
   packages/core/src/layout/__tests__/equation-math-script.test.ts \
   packages/core/src/layout/__tests__/equation-matrix-delimiter.test.ts \
   packages/core/src/layout/__tests__/equation-nary-limits.test.ts \
+  packages/core/src/layout/__tests__/equation-accent.test.ts \
   packages/core/src/output/__tests__/semantic-paint-equation.test.ts \
   packages/core/src/store/package/__tests__/source-element-address.test.ts
 ```
@@ -148,10 +166,20 @@ The mapper uses output input sets and checks that the baseline matches the npm
 runtime after path normalization. New source modules may join an existing chunk;
 its original input members must still identify exactly one output. Remove obsolete
 generated runtime chunks before mapping when reusing a build directory, retaining
-the current metafile outputs and published static assets. Review its changed-file list. Copy those mapped
-files into the package edit directory and run `pnpm patch-commit`. Never edit
-minified runtime expressions by hand. Verify a frozen install, the installed public
-layout APIs and native real-manuscript acceptance after rebuilding.
+the current metafile outputs and published static assets. Review the changed-file list.
+Copy the mapped contents to the existing `dist/`, then regenerate the distribution
+patch and lockfile from the Oleafly root:
+
+```bash
+cp -R /scratch/mapped/dist/. /scratch/npm-original/dist/
+cp -R /scratch/mapped-declarations/. /scratch/npm-original/dist/
+corepack pnpm patch-commit /scratch/npm-original
+corepack pnpm install --frozen-lockfile
+```
+
+Never edit minified runtime expressions by hand. Check the installed public APIs
+and run [native Word equation insertion](../../e2e/README.md#native-word-equation-insertion)
+after rebuilding. This does not replace real-manuscript rendering acceptance.
 
 Keep the source and installed patches together when upgrading. Remove both when
 an upstream version implements this behavior and passes the regressions.

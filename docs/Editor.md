@@ -228,14 +228,16 @@ same Word session.
 
 The Document tools panel also shows task activity and coverage gaps that still
 need review, such as unknown text roles or embedded-object layout.
-The equation panel inserts one LaTeX equation at the current paragraph position or
-replaces a selected native Word equation. It retains the equation source and explicit
+Choose **Equations** (`Σ`) in the Word formatting toolbar to open the LaTeX input
+at the current caret. Insert an equation there or replace a selected native
+Word equation. The editor retains the equation source and explicit
 math macros inside the DOCX, and reports a stale association if the generated equation
 changes outside that source workflow. Insertion uses the collapsed caret, or the paragraph
 end when no caret offset is available; display equations require an empty paragraph.
 Replacing imported or stale math requires adopting the supplied source. A changed document
-keeps the user's source draft and requires an explicit refresh before writing. The optional
-LaTeX preview includes the supplied macros and does not reproduce Word's page rendering.
+keeps the user's source draft and requires a refresh before writing. The LaTeX
+preview updates as you type; **Macros** is collapsed by default. A formula such
+as `\hat{x}` saves as native Word math, not as an image or plain text.
 The change is undoable and saving is a separate action. Conversion
 losses are reported; algorithm figures, arbitrary TeX projects and tracked equation
 replacement are outside this entry point.

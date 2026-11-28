@@ -28,18 +28,30 @@ interface ParagraphEquations {
 
 interface PanelResult {
   ok: boolean;
+  changed?: boolean;
   message?: string;
   warnings: readonly string[];
 }
 
 interface RefreshTarget {
-  objectRef?: string;
+  objectRef?: string | null;
   offset?: number;
   sourceHash?: string;
 }
 
-export function DocxEquationPanel({ active, session, selection, sessionId }: {
+interface EquationDraft {
+  latex: string;
+  macros: string;
+  display: boolean;
+  adoptSource: boolean;
+}
+
+const PREVIEW_DELAY_MS = 250;
+
+export function DocxEquationPanel({ active, blocked = false, focusRequest, session, selection, sessionId }: {
   active: boolean;
+  blocked?: boolean;
+  focusRequest?: number;
   session: DocxSession;
   sessionId: string;
   selection: {
@@ -59,10 +71,13 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
   const [adoptSource, setAdoptSource] = useState(false);
   const [result, setResult] = useState<PanelResult | null>(null);
   const [writing, setWriting] = useState(false);
-  const [preview, setPreview] = useState<{ svg: string } | { error: string } | null>(null);
-  const [previewPending, setPreviewPending] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
   const [sessionRevision, setSessionRevision] = useState(session.revision());
+  const latexRef = useRef<HTMLTextAreaElement>(null);
   const draft = useRef(false);
+  const drafts = useRef(new Map<string, EquationDraft>());
+  const pendingFocus = useRef(false);
+  const lastFocusRequest = useRef(focusRequest);
   const pendingWrite = useRef(false);
   const loadedKey = useRef<string | null>(null);
   const targetRef = useRef<string | null>(null);
@@ -70,31 +85,39 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
   const paraId = selection?.paraId;
   const paragraphRef = selection?.paragraphRef;
   const selectionKey = paraId ? `id:${paraId}` : paragraphRef ? `ref:${paragraphRef}` : null;
+  const targetKey = selectionKey ? `${sessionId}\0${selectionKey}` : null;
 
   const clearPreview = useCallback(() => {
     previewRequest.current += 1;
     setPreview(null);
-    setPreviewPending(false);
   }, []);
 
-  const editTarget = useCallback((next: SelectedEquation | null) => {
+  const editTarget = useCallback((next: SelectedEquation | null, kept?: EquationDraft) => {
     targetRef.current = next?.objectRef ?? null;
     setSelectedObjectRef(targetRef.current);
-    setLatex(next?.latex ?? "");
-    setMacros(next?.macros ?? "");
-    setDisplay(next?.display ?? false);
-    setAdoptSource(false);
-    draft.current = false;
+    setLatex(kept?.latex ?? next?.latex ?? "");
+    setMacros(kept?.macros ?? next?.macros ?? "");
+    setDisplay(kept?.display ?? next?.display ?? false);
+    setAdoptSource(kept?.adoptSource ?? false);
+    draft.current = Boolean(kept);
     clearPreview();
   }, [clearPreview]);
 
   // Choosing insertion or editing a draft must not reload the paragraph.
   const refresh = useCallback((preferred?: RefreshTarget, keepResult = false) => {
-    if (!active || !selectionKey) return;
+    if (!active || !targetKey) return;
     const handle = paraId
       ? session.paragraphHandleForId?.(paraId)
       : session.listParagraphHandles().find((item) => item.ref === paragraphRef);
-    if (!handle) { setParagraph(null); return; }
+    if (!handle) {
+      drafts.current.clear();
+      draft.current = false;
+      loadedKey.current = null;
+      targetRef.current = null;
+      setSelectedObjectRef(null);
+      setParagraph(null);
+      return;
+    }
     const semantics = session.readParagraph(handle);
     const equations = semantics.atoms.flatMap((atom): SelectedEquation[] => {
       if (atom.kind !== "math") return [];
@@ -108,38 +131,62 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
         latex: payload.source.latex ?? "", macros: payload.source.macros ?? "",
         sourceHash: payload.source.sourceHash, display: payload.source.display ?? false }];
     });
+    for (const key of drafts.current.keys()) {
+      if (key && !equations.some((item) => item.objectRef === key)) drafts.current.delete(key);
+    }
     let next: SelectedEquation | null;
     if (preferred) {
-      next = equations.find((item) => preferred.objectRef ? item.objectRef === preferred.objectRef
-        : item.offset === preferred.offset && item.sourceHash === preferred.sourceHash) ?? null;
-    } else if (loadedKey.current === selectionKey && targetRef.current === null) {
+      next = preferred.objectRef === null ? null
+        : equations.find((item) => preferred.objectRef ? item.objectRef === preferred.objectRef
+          : item.offset === preferred.offset && item.sourceHash === preferred.sourceHash) ?? null;
+    } else if (loadedKey.current === targetKey && targetRef.current === null) {
       next = null;
     } else {
       next = equations.find((item) => item.objectRef === targetRef.current) ?? equations[0] ?? null;
     }
-    loadedKey.current = selectionKey;
-    setParagraph({ key: selectionKey, paragraphRef: semantics.paragraphRef,
+    loadedKey.current = targetKey;
+    setParagraph({ key: targetKey, paragraphRef: semantics.paragraphRef,
       revision: semantics.revision, modelText: semantics.modelText, equations });
     setSessionRevision(semantics.revision);
     editTarget(next);
     if (!keepResult) setResult(null);
-  }, [active, editTarget, paraId, paragraphRef, selectionKey, session]);
+  }, [active, editTarget, paraId, paragraphRef, session, targetKey]);
 
   useEffect(() => {
     setSessionRevision(session.revision());
     return session.subscribe(setSessionRevision);
   }, [session]);
   useEffect(() => {
-    if (!draft.current && !pendingWrite.current) refresh();
+    if (!draft.current && drafts.current.size === 0 && !pendingWrite.current) refresh();
   }, [refresh]);
   useEffect(() => {
-    if (paragraph && paragraph.revision !== sessionRevision && !draft.current && !pendingWrite.current) refresh();
+    if (paragraph && paragraph.revision !== sessionRevision && !draft.current &&
+      drafts.current.size === 0 && !pendingWrite.current) refresh();
   }, [paragraph, refresh, sessionRevision]);
+  useEffect(() => {
+    if (focusRequest !== undefined && focusRequest !== lastFocusRequest.current) {
+      lastFocusRequest.current = focusRequest;
+      pendingFocus.current = active;
+    }
+    if (!active) {
+      pendingFocus.current = false;
+      return;
+    }
+    if (!pendingFocus.current || !paragraph || !targetKey || writing) return;
+    pendingFocus.current = false;
+    latexRef.current?.focus();
+  }, [active, focusRequest, paragraph, targetKey, writing]);
 
   const selected = paragraph?.equations.find((item) => item.objectRef === selectedObjectRef) ?? null;
-  const stale = Boolean(paragraph && (paragraph.key !== selectionKey || paragraph.revision !== sessionRevision));
+  const revisionChanged = Boolean(paragraph && paragraph.revision !== sessionRevision);
+  const stale = Boolean(paragraph && (paragraph.key !== targetKey || revisionChanged));
+  const reloadRequired = stale;
+  const reload = () => {
+    drafts.current.clear();
+    refresh();
+  };
   const displayInsertAvailable = paragraph?.modelText.length === 0;
-  const canWrite = Boolean(active && selectionKey && paragraph && !stale && latex.trim() && !writing &&
+  const canWrite = Boolean(active && !blocked && targetKey && paragraph && !reloadRequired && latex.trim() && !writing &&
     (selected ? selected.status === "bound" || adoptSource : !display || displayInsertAvailable));
   const insertionPoint = useMemo(() => {
     if (!paragraph || selected) return null;
@@ -154,23 +201,29 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
     clearPreview();
     setResult(null);
   };
-  const previewSource = async () => {
-    if (!latex.trim()) return;
+  useEffect(() => {
     const request = ++previewRequest.current;
-    setPreviewPending(true);
-    try {
-      const source = `{\n${macros}\n${latex}\n}`;
-      const svg = DOMPurify.sanitize(await equationToSvgDocument(source, display), {
-        USE_PROFILES: { svg: true, svgFilters: true },
-        ADD_TAGS: ["use"],
-      });
-      if (request === previewRequest.current) setPreview({ svg });
-    } catch (cause) {
-      if (request === previewRequest.current) setPreview({ error: String(cause) });
-    } finally {
-      if (request === previewRequest.current) setPreviewPending(false);
-    }
-  };
+    setPreview(null);
+    if (!active || !targetKey || !paragraph || !latex.trim()) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const source = `{\n${macros}\n${latex}\n}`;
+          const svg = DOMPurify.sanitize(await equationToSvgDocument(source, display), {
+            USE_PROFILES: { svg: true, svgFilters: true },
+            ADD_TAGS: ["use"],
+          });
+          if (request === previewRequest.current) setPreview(svg);
+        } catch {
+          if (request === previewRequest.current) setPreview(null);
+        }
+      })();
+    }, PREVIEW_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      if (previewRequest.current === request) previewRequest.current += 1;
+    };
+  }, [active, display, latex, macros, paragraph, targetKey]);
   const write = async () => {
     if (!paragraph || !canWrite) return;
     pendingWrite.current = true;
@@ -186,7 +239,7 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
       }, undefined);
       if (response.ok) refresh(selected ? { objectRef: selected.objectRef }
         : { offset: insertionPoint!.offset, sourceHash: response.sourceHash }, true);
-      setResult({ ok: response.ok, message: response.message, warnings: response.warnings });
+      setResult({ ok: response.ok, changed: response.changed, message: response.message, warnings: response.warnings });
     } catch (cause) {
       setResult({ ok: false, message: String(cause), warnings: [] });
     } finally {
@@ -195,75 +248,77 @@ export function DocxEquationPanel({ active, session, selection, sessionId }: {
     }
   };
 
-  const statusText = selected
-    ? selected.status === "bound" ? text.bound : selected.status === "stale" ? text.stale : text.unbound
-    : insertionPoint?.label ?? text.noEquation;
-
   return <section className="space-y-2 rounded border p-3 text-xs" aria-label={text.title} data-testid="docx-equation-panel" data-docx-history="field">
     <h3 className="text-sm font-semibold">{text.title}</h3>
-    {!active || !selectionKey || !paragraph ? <p className="text-muted-foreground">{text.noSelection}</p> : <>
-      <div className="space-y-1">
+    {!active || !targetKey || !paragraph ? <p className="text-muted-foreground">{text.noSelection}</p> : <>
+      {paragraph.equations.length > 0 ? <div className="space-y-1">
         <label className="block font-medium" htmlFor="docx-equation-target">{text.target}</label>
-        <select id="docx-equation-target" className="w-full rounded border p-1" value={selectedObjectRef ?? ""}
-          disabled={writing || stale} onChange={(event) => {
-            editTarget(paragraph.equations.find((item) => item.objectRef === event.target.value) ?? null);
+        <select id="docx-equation-target" className="w-full rounded border p-1"
+          value={selectedObjectRef ?? ""} disabled={writing || stale} onChange={(event) => {
+            const value = event.target.value;
+            const next = paragraph.equations.find((item) => item.objectRef === value) ?? null;
+            if (draft.current) {
+              drafts.current.set(targetRef.current ?? "", { latex, macros, display, adoptSource });
+            }
+            const kept = drafts.current.get(value);
+            if (kept) drafts.current.delete(value);
+            editTarget(next, kept);
             setResult(null);
           }}>
           <option value="">{insertionPoint?.label ?? text.insertAtStart}</option>
           {paragraph.equations.map((item, index) => <option key={item.objectRef} value={item.objectRef}>
-            {text.equations} {index + 1} · {item.status === "bound" ? text.bound : item.status === "stale" ? text.stale : text.unbound}
+            {text.target} {index + 1}{item.status === "bound" ? "" : ` · ${item.status === "stale" ? text.stale : text.unbound}`}
           </option>)}
         </select>
-        <p className="text-muted-foreground">{statusText}</p>
-      </div>
+      </div> : <p className="text-muted-foreground" data-testid="docx-equation-position">{insertionPoint?.label}</p>}
       <div className="space-y-1">
         <label className="block font-medium" htmlFor="docx-equation-latex">{text.source}</label>
-        <textarea id="docx-equation-latex" className="h-24 w-full rounded border p-1 font-mono" value={latex} disabled={writing}
+        <textarea ref={latexRef} id="docx-equation-latex" className="h-24 w-full rounded border p-1 font-mono"
+          value={latex} disabled={writing}
           onChange={(event) => { setLatex(event.target.value); markDraft(); }} />
       </div>
-      <div className="space-y-1">
-        <label className="block font-medium" htmlFor="docx-equation-macros">{text.macros}</label>
-        <textarea id="docx-equation-macros" className="h-16 w-full rounded border p-1 font-mono" value={macros} disabled={writing}
+      <details className="space-y-1">
+        <summary className="cursor-pointer font-medium">{text.macros}</summary>
+        <textarea id="docx-equation-macros" aria-label={text.macros} className="mt-1 h-16 w-full rounded border p-1 font-mono"
+          value={macros} disabled={writing}
           onChange={(event) => { setMacros(event.target.value); markDraft(); }} />
-      </div>
-      <Button size="sm" variant="outline" disabled={!latex.trim() || previewPending || writing} onClick={() => void previewSource()}>{text.preview}</Button>
-      {preview && <div className="overflow-x-auto rounded border p-2" data-testid="docx-equation-preview">
-        {"svg" in preview ? <EquationPreview svg={preview.svg} /> : <p className="break-words text-destructive">{preview.error}</p>}
-      </div>}
-      <p className="text-muted-foreground">{text.previewHelp}</p>
-      <div className="flex items-center gap-3">
+      </details>
+      {!selected && displayInsertAvailable && <div className="flex items-center gap-3">
         <label className="flex items-center gap-1">
-          <input type="radio" name="docx-equation-placement" checked={!display} disabled={!!selected || writing}
+          <input type="radio" name="docx-equation-placement" checked={!display} disabled={writing}
             onChange={() => { setDisplay(false); markDraft(); }} />{text.inline}
         </label>
         <label className="flex items-center gap-1">
-          <input type="radio" name="docx-equation-placement" checked={display} disabled={!!selected || writing || !displayInsertAvailable}
+          <input type="radio" name="docx-equation-placement" checked={display} disabled={writing}
             onChange={() => { setDisplay(true); markDraft(); }} />{text.display}
         </label>
-      </div>
-      {!selected && !displayInsertAvailable && <p className="text-muted-foreground">{text.displayRequiresEmptyParagraph}</p>}
+      </div>}
       {selected && selected.status !== "bound" && <>
         <label className="flex items-center gap-1" htmlFor="docx-equation-adopt">
           <input id="docx-equation-adopt" type="checkbox" checked={adoptSource} disabled={writing}
             onChange={(event) => { setAdoptSource(event.target.checked); markDraft(); }} />
           <span>{text.adopt}</span>
         </label>
-        <p className="text-muted-foreground">{text.adoptHelp}</p>
       </>}
-      <Button size="sm" onClick={() => void write()} disabled={!canWrite}>
+      <Button size="sm" onClick={() => void write()} disabled={!canWrite} data-testid="docx-equation-write">
         {writing ? <Spinner size="sm" className="mr-1" /> : null}{selected ? text.replace : text.insert}
       </Button>
-      {stale && <>
-        <p role="status" className="text-amber-700 dark:text-amber-400">{text.fingerprintMismatch}</p>
-        <Button size="sm" variant="outline" disabled={writing} onClick={() => refresh()}>{text.refresh}</Button>
+      {reloadRequired && <>
+        <p role="status" className="text-amber-700 dark:text-amber-400">
+          {revisionChanged ? text.revisionChanged : text.fingerprintMismatch}
+        </p>
+        <Button size="sm" variant="outline" disabled={writing} onClick={reload}>{text.refresh}</Button>
       </>}
       {result && <div className="space-y-1 rounded border p-2" data-testid="docx-equation-result">
-        <p className={result.ok ? "text-muted-foreground" : "text-destructive"}>
-          {result.ok ? text.results : text.writeFailed}{result.message ? `: ${result.message}` : ""}
+        <p role={result.ok ? "status" : "alert"} className={result.ok ? "text-muted-foreground" : "text-destructive"}>
+          {result.ok ? result.changed ? text.results : text.unchanged : result.message ?? text.writeFailed}
         </p>
         {result.warnings.length > 0 && <ul className="list-disc pl-4 text-muted-foreground">
           {result.warnings.map((warning) => <li key={warning}>{warning}</li>)}
         </ul>}
+      </div>}
+      {preview && <div className="overflow-x-auto rounded border p-2" data-testid="docx-equation-preview">
+        <EquationPreview svg={preview} />
       </div>}
     </>}
   </section>;

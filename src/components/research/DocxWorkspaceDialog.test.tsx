@@ -587,6 +587,7 @@ it("publishes the viewed revision and live selection separately from original re
   expect(current()).toMatchObject({ role: "working", revision: "0", sessionRevision: 0, dirty: false,
     selection: { revision: "0", paraId: "para-first", quote: "Selected text" } });
   expect(current().selection?.paragraphRef).toBeUndefined();
+  expect(screen.getByTestId("docx-open-equation")).toBeEnabled();
   act(() => harness.edit("first", "New working text"));
   expect(current()).toMatchObject({ role: "working", revision: "1", dirty: true,
     selection: { revision: "1", paraId: "para-first" } });
@@ -599,6 +600,7 @@ it("publishes the viewed revision and live selection separately from original re
   expect(current().selection?.paragraphRef).toBeUndefined();
   expect(screen.getAllByTestId("word-formatting-toolbar")).toHaveLength(1);
   expect(screen.getByRole("button", { name: enEditor.toolbar.bold })).toBeDisabled();
+  expect(screen.queryByTestId("docx-open-equation")).not.toBeInTheDocument();
 
   const evidence = { projectId: "app-project", documentId: "evidence", kind: "pdf" as const,
     title: "Evidence", role: "evidence" as const, revision: "exact-evidence" };

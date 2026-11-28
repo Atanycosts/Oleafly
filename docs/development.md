@@ -187,7 +187,7 @@ paragraph-frame, format-execution, unchanged-entry preservation and OMML
 recognition patches. Format execution adds frame/column edits, disjoint font spans
 and selected style dependency imports through the existing transaction and fragment
 machinery. The OMML patches give the bounded reader and painter matrix, delimiter,
-equation-array, function and mathematical alphabet models. Compact editing still refuses
+equation-array, function, mathematical alphabet and accent models. Compact editing still refuses
 source it cannot preserve; controlled LaTeX writes replace a validated complete formula
 through the same transaction and source binding. Unknown math retains a located fallback. Keep readable sources,
 installed ESM/CJS patch, declarations and public-API regressions together; see the

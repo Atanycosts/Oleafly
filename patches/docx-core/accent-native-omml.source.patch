@@ -1,0 +1,546 @@
+diff --git a/packages/core/src/editor/clipboard-html-write-equations.ts b/packages/core/src/editor/clipboard-html-write-equations.ts
+index bdd6b349b..eca6630be 100644
+--- a/packages/core/src/editor/clipboard-html-write-equations.ts
++++ b/packages/core/src/editor/clipboard-html-write-equations.ts
+@@ -19,6 +19,7 @@ import {
+ } from '../store/package/omml-display.ts';
+ import type { OoxmlNode } from '../store/package/ooxml-tree.ts';
+ import { WML_NAMESPACE_URI } from '../store/package/ooxml-shared.ts';
++import { equationAccentGlyph } from '../layout/equation-accents.ts';
+ 
+ /** The namespace Word's HTML uses for the `m` prefix. */
+ export const WORD_HTML_MATH_NAMESPACE = 'http://schemas.microsoft.com/office/2004/12/omml';
+@@ -143,6 +144,8 @@ function mathml(expression: EquationExpression, depth: number): string {
+       return expression.position === 'top'
+         ? `<mover accent="true">${row(expression.body)}<mo>¯</mo></mover>`
+         : `<munder accentunder="true">${row(expression.body)}<mo>¯</mo></munder>`;
++    case 'accent':
++      return `<mover accent="true">${row(expression.body)}<mo>${escapeXml(equationAccentGlyph(expression.mark))}</mo></mover>`;
+     case 'borderBox': {
+       const notation = [
+         expression.hidden.top ? '' : 'top',
+diff --git a/packages/core/src/editor/surface-equations.ts b/packages/core/src/editor/surface-equations.ts
+index 63b7db338..021ae75bb 100644
+--- a/packages/core/src/editor/surface-equations.ts
++++ b/packages/core/src/editor/surface-equations.ts
+@@ -110,6 +110,7 @@ function expressionNeedsSourcePreservation(expression: EquationExpression): bool
+   if (hasControlProperties(expression)) return true;
+   if ('preserveSource' in expression && expression.preserveSource) return true;
+   switch (expression.kind) {
++    case 'accent':
+     case 'bar':
+     case 'borderBox':
+       return true;
+@@ -159,6 +160,7 @@ function expressionIsSupported(expression: EquationExpression): boolean {
+   if ('preserveSource' in expression && expression.preserveSource) return false;
+   switch (expression.kind) {
+     case 'fallback':
++    case 'accent':
+     case 'bar':
+     case 'borderBox':
+     case 'matrix':
+diff --git a/packages/core/src/layout/__tests__/equation-accent.test.ts b/packages/core/src/layout/__tests__/equation-accent.test.ts
+new file mode 100644
+index 000000000..678ee1e06
+--- /dev/null
++++ b/packages/core/src/layout/__tests__/equation-accent.test.ts
+@@ -0,0 +1,122 @@
++import { expect, test } from 'bun:test';
++import {
++  OFFICE_MATH_NAMESPACE_URI,
++  WML_NAMESPACE_URI,
++  canonicalOoxmlFingerprint,
++  equationExpressionToLinearMath,
++  projectOmmlEquation,
++  readOoxmlPart,
++  type OoxmlGenericElementNode,
++  type OoxmlPart,
++} from '@docx-editor.dev/core/store';
++import { layoutEquation, type EquationGeometry } from '../equation-layout.ts';
++import { equationInk } from '../equation-ink.ts';
++import { createFixedMeasurer } from '../fixed-measurer.ts';
++import { resolveRunStyle } from '../run-style.ts';
++import type { TextMeasurer } from '../semantic-records.ts';
++
++const fixed = createFixedMeasurer(6, 14);
++const inked: TextMeasurer = {
++  ...fixed,
++  textOutline: (text, style) => ({
++    path: null,
++    ink: {
++      left: 0,
++      top: -style.fontSizePt * (/[0-9bdhkl]/u.test(text) ? 0.7 : 0.48),
++      right: fixed.measure(text, style),
++      bottom: style.fontSizePt * (/[gy]/u.test(text) ? 0.21 : 0),
++    },
++  }),
++};
++const run = (text: string) => `<m:r><m:t>${text}</m:t></m:r>`;
++const accent = (properties: string, body = run('y')) =>
++  `<m:acc>${properties ? `<m:accPr>${properties}</m:accPr>` : ''}<m:e>${body}</m:e></m:acc>`;
++
++function part(body: string): OoxmlPart {
++  const read = readOoxmlPart(
++    `<m:oMath xmlns:w="${WML_NAMESPACE_URI}" xmlns:m="${OFFICE_MATH_NAMESPACE_URI}">${body}</m:oMath>`,
++    { name: '/word/document.xml', contentType: 'app/xml' }
++  );
++  if (!read.ok) throw new Error(read.reason);
++  return read.part;
++}
++
++function project(body: string) {
++  const projection = projectOmmlEquation(part(body).root as OoxmlGenericElementNode);
++  if (!projection) throw new Error('missing projection');
++  return projection;
++}
++
++function geometry(body: string): EquationGeometry {
++  const style = Object.freeze({ ...resolveRunStyle([]), fontSizePt: 12 });
++  return layoutEquation(project(body), inked, style).geometry;
++}
++
++test('projects a native accent mark and keeps its source', () => {
++  const source = part(
++    `<m:acc><m:accPr><m:chr m:val="&#x302;"/></m:accPr><m:e>${run('y')}</m:e></m:acc>`
++  );
++  const before = canonicalOoxmlFingerprint(source);
++  const projection = projectOmmlEquation(source.root as OoxmlGenericElementNode)!;
++  expect(projection.expression).toMatchObject({
++    kind: 'accent',
++    mark: '\u0302',
++    preserveSource: true,
++    body: { kind: 'text', value: 'y' },
++  });
++  expect(projection.fallbackText).toBe('y');
++  expect(equationExpressionToLinearMath(projection.expression)).toBe('');
++  expect(canonicalOoxmlFingerprint(source)).toBe(before);
++});
++
++test('uses the OMML default mark and reads control formatting', () => {
++  expect(project(accent('')).expression).toMatchObject({
++    kind: 'accent',
++    mark: '\u0302',
++  });
++  const control =
++    '<m:chr m:val="&#x20d7;"/><m:ctrlPr><w:rPr>' +
++    '<w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/><w:sz w:val="48"/>' +
++    '</w:rPr></m:ctrlPr>';
++  expect(project(accent(control, `${run('x')}${run('y')}`)).expression).toMatchObject({
++    kind: 'accent',
++    mark: '\u20d7',
++    controlFontSizePt: 24,
++    body: { kind: 'row', items: [{ value: 'x' }, { value: 'y' }] },
++  });
++});
++
++test.each([
++  ['an unsupported property', '<m:chr m:val="&#x302;"/><m:alnScr/>'],
++  ['a multi-character mark', '<m:chr m:val="xy"/>'],
++])('rejects an accent with %s', (_name, properties) => {
++  const projection = project(
++    `<m:acc><m:accPr>${properties}</m:accPr><m:e>${run('y')}</m:e></m:acc>`
++  );
++  expect(projection.expression).toMatchObject({
++    kind: 'fallback',
++    reason: 'unsupported-omml-property',
++    sourcePath: '/m:oMath/m:acc[1]',
++  });
++});
++
++test('lays out the mark above the body and clears its ink', () => {
++  const result = geometry(
++    `<m:acc><m:accPr><m:chr m:val="&#x302;"/></m:accPr><m:e>${run('y')}</m:e></m:acc>`
++  );
++  if (result.kind !== 'accent') throw new Error(`expected an accent, got ${result.kind}`);
++  expect(result.body.kind).toBe('text');
++  expect(result.mark.text).toBe('\u02c6');
++  const bodyTop = result.body.box.y + result.body.baseline - equationInk(result.body, inked).ascent;
++  const markBottom =
++    result.mark.box.y + result.mark.baseline + equationInk(result.mark, inked).descent;
++  expect((bodyTop - markBottom) / 12).toBeCloseTo(80 / 2048, 6);
++  expect(result.mark.box.x + result.mark.box.width / 2).toBeCloseTo(
++    result.body.box.x + result.body.box.width / 2,
++    6
++  );
++  for (const value of [result.box.width, result.box.height, result.baseline]) {
++    expect(Number.isFinite(value)).toBe(true);
++    expect(value).toBeGreaterThanOrEqual(0);
++  }
++});
+diff --git a/packages/core/src/layout/equation-accents.ts b/packages/core/src/layout/equation-accents.ts
+new file mode 100644
+index 000000000..871fd6957
+--- /dev/null
++++ b/packages/core/src/layout/equation-accents.ts
+@@ -0,0 +1,23 @@
++// Native OMML accents store combining marks. A standalone combining mark has no advance,
++// so drawing uses the matching spacing accent while the source expression keeps the exact
++// `m:chr/@m:val` value.
++const DISPLAY_MARKS: ReadonlyMap<string, string> = new Map([
++  ['\u0300', '`'],
++  ['\u0301', '\u00b4'],
++  ['\u0302', '\u02c6'],
++  ['\u0303', '\u02dc'],
++  ['\u0305', '\u00af'],
++  ['\u0306', '\u02d8'],
++  ['\u0307', '\u02d9'],
++  ['\u0308', '\u00a8'],
++  ['\u030a', '\u02da'],
++  ['\u030c', '\u02c7'],
++  ['\u20d6', '\u2190'],
++  ['\u20d7', '\u2192'],
++  ['\u20e1', '\u2194'],
++]);
++
++/** The visible glyph for one OMML accent mark. Unknown single characters stay literal. */
++export function equationAccentGlyph(mark: string): string {
++  return DISPLAY_MARKS.get(mark) ?? mark;
++}
+diff --git a/packages/core/src/layout/equation-ink.ts b/packages/core/src/layout/equation-ink.ts
+index 92f01f19b..0fb03fcfd 100644
+--- a/packages/core/src/layout/equation-ink.ts
++++ b/packages/core/src/layout/equation-ink.ts
+@@ -32,6 +32,8 @@ function children(node: EquationGeometry): readonly EquationGeometry[] {
+     case 'bar':
+     case 'borderBox':
+       return [node.body];
++    case 'accent':
++      return [node.body, node.mark];
+     case 'script':
+       return [node.base, node.subscript, node.superscript].filter(
+         (child): child is EquationGeometry => child !== undefined
+@@ -192,11 +194,13 @@ export function equationLowercaseTop(node: EquationGeometry): number {
+   const parts =
+     node.kind === 'script'
+       ? [node.base, node.superscript]
+-      : node.kind === 'radical'
+-        ? [node.radicand]
+-        : node.kind === 'nary'
+-          ? [node.operator, node.body, node.upperLimit]
+-          : children(node);
++      : node.kind === 'accent'
++        ? [node.body]
++        : node.kind === 'radical'
++          ? [node.radicand]
++          : node.kind === 'nary'
++            ? [node.operator, node.body, node.upperLimit]
++            : children(node);
+   return parts.reduce(
+     (top: number, child) =>
+       child
+diff --git a/packages/core/src/layout/equation-layout.ts b/packages/core/src/layout/equation-layout.ts
+index ccb020162..961a2f52d 100644
+--- a/packages/core/src/layout/equation-layout.ts
++++ b/packages/core/src/layout/equation-layout.ts
+@@ -7,6 +7,7 @@ import { equationInk } from './equation-ink.ts';
+ import { fitEquationLineExtent, type EquationTextBand } from './equation-line-extent.ts';
+ import { attachScripts, box, naryLimitsBeside, shifted } from './equation-scripts.ts';
+ import { layoutBorderBox } from './equation-border-box.ts';
++import { equationAccentGlyph } from './equation-accents.ts';
+ import {
+   layoutText,
+   metricsAt,
+@@ -38,6 +39,8 @@ const BAR_RULE_THICKNESS = 133 / 2048;
+ const BAR_VERTICAL_GAP = 345 / 2048;
+ /** The space a bar reserves on its outer side. */
+ const BAR_EXTRA_SPACE = 133 / 2048;
++/** The least ink gap between an accent and its body. */
++const ACCENT_VERTICAL_GAP = 80 / 2048;
+ /** The height of the math axis, where fraction rules and operators centre. */
+ const MATH_AXIS_HEIGHT = 585 / 2048;
+ /** The stroke of a fraction rule. */
+@@ -116,6 +119,13 @@ export interface EquationBarGeometry extends EquationGeometryBase {
+   readonly bar: LayoutBox;
+ }
+ 
++export interface EquationAccentGeometry extends EquationGeometryBase {
++  readonly kind: 'accent';
++  readonly body: EquationGeometry;
++  /** The spacing glyph that draws the preserved source mark. */
++  readonly mark: EquationTextGeometry;
++}
++
+ /** A straight stroke between two points, relative to its node's box. */
+ export interface EquationDiagonal {
+   readonly x1: number;
+@@ -167,6 +177,7 @@ export type EquationGeometry =
+   | EquationFractionGeometry
+   | EquationRadicalGeometry
+   | EquationBarGeometry
++  | EquationAccentGeometry
+   | EquationBorderBoxGeometry
+   | EquationScriptGeometry
+   | EquationNaryGeometry
+@@ -566,6 +577,32 @@ function layoutExpression(
+         baseline: -top,
+       });
+     }
++    case 'accent': {
++      const body = layoutExpression(expression.body, measurer, style, scale, cache);
++      const mark = textGeometry(
++        'text',
++        equationAccentGlyph(expression.mark),
++        measurer,
++        style,
++        scale,
++        cache
++      );
++      const em = structureSizePt(expression, scale, cache);
++      const gap = ACCENT_VERTICAL_GAP * em;
++      const bodyInk = equationInk(body, measurer);
++      const markInk = equationInk(mark, measurer);
++      const width = Math.max(body.box.width, mark.box.width);
++      const markTop = -(bodyInk.ascent + gap + markInk.descent) - mark.baseline;
++      const top = Math.min(-body.baseline, markTop);
++      const bottom = body.box.height - body.baseline;
++      return Object.freeze({
++        kind: 'accent',
++        body: shifted(body, (width - body.box.width) / 2, -body.baseline - top),
++        mark: shifted(mark, (width - mark.box.width) / 2, markTop - top),
++        box: box(0, 0, width, bottom - top),
++        baseline: -top,
++      });
++    }
+     case 'borderBox':
+       return layoutBorderBox(
+         expression,
+diff --git a/packages/core/src/layout/equation-line-extent.ts b/packages/core/src/layout/equation-line-extent.ts
+index 992df00e3..09307410f 100644
+--- a/packages/core/src/layout/equation-line-extent.ts
++++ b/packages/core/src/layout/equation-line-extent.ts
+@@ -69,6 +69,10 @@ function collectClaimants(
+       if (node.rules.length > 0)
+         claimants.push({ node, offset: top + node.baseline - baseline, depth });
+       return;
++    case 'accent':
++      open(node.body, depth);
++      claimants.push({ node: node.mark, offset: offsetOf(node.mark), depth });
++      return;
+     case 'fraction':
+       if (display) break;
+       open(node.numerator, depth);
+@@ -136,6 +140,13 @@ function withExtent(node: EquationGeometry, baseline: number, height: number): E
+       });
+     case 'bar':
+       return Object.freeze({ ...node, ...extent, body: move(node.body), bar: rule(node.bar) });
++    case 'accent':
++      return Object.freeze({
++        ...node,
++        ...extent,
++        body: move(node.body),
++        mark: move(node.mark),
++      });
+     case 'borderBox':
+       return Object.freeze({
+         ...node,
+diff --git a/packages/core/src/layout/index.ts b/packages/core/src/layout/index.ts
+index 1dc72f0bc..ba59adb2a 100644
+--- a/packages/core/src/layout/index.ts
++++ b/packages/core/src/layout/index.ts
+@@ -423,6 +423,7 @@ export { createFixedMeasurer } from './fixed-measurer.ts';
+ export type { CjkTypographySettings } from './cjk-typography.ts';
+ export {
+   layoutEquation,
++  type EquationAccentGeometry,
+   type EquationBarGeometry,
+   type EquationBorderBoxGeometry,
+   type EquationDiagonal,
+diff --git a/packages/core/src/output/__tests__/semantic-paint-equation.test.ts b/packages/core/src/output/__tests__/semantic-paint-equation.test.ts
+index 4f286feab..3b0175f5e 100644
+--- a/packages/core/src/output/__tests__/semantic-paint-equation.test.ts
++++ b/packages/core/src/output/__tests__/semantic-paint-equation.test.ts
+@@ -70,6 +70,25 @@ describe('semantic equation paint', () => {
+     });
+   });
+ 
++  test('paints an accent body and its preserved native mark', () => {
++    const { container, layout } = layoutAndPaint(
++      '<w:p><m:oMath><m:acc><m:accPr><m:chr m:val="&#x302;"/></m:accPr>' +
++        '<m:e><m:r><m:t>y</m:t></m:r></m:e></m:acc></m:oMath></w:p>'
++    );
++    const equation = linesOf(layout)[0]!.spans.find((span) => span.equation)!.equation!;
++    expect(equation.geometry.kind).toBe('accent');
++    const host = container.querySelector<HTMLElement>('[data-docx-equation]');
++    expect(host?.querySelector('.docx-equation-accent')).not.toBeNull();
++    const parts = Array.from(
++      host!.querySelectorAll<HTMLElement>('.docx-equation-accent.docx-equation-text')
++    );
++    expect(parts.map((part) => part.textContent)).toEqual(['𝑦', '\u02c6']);
++    expect(Number.parseFloat(parts[1]!.style.top)).toBeLessThan(
++      Number.parseFloat(parts[0]!.style.top)
++    );
++    expect(container.querySelector('.docx-equation-fallback')).toBeNull();
++  });
++
+   test('paints nested layout records with activation metadata and pointer events', () => {
+     const { container, layout } = layoutAndPaint(
+       `<w:p><w:r><w:t>A</w:t></w:r>${supported}<w:r><w:t>Z</w:t></w:r></w:p>`
+diff --git a/packages/core/src/output/semantic-paint-equation.ts b/packages/core/src/output/semantic-paint-equation.ts
+index 42a33c49e..6680b0be0 100644
+--- a/packages/core/src/output/semantic-paint-equation.ts
++++ b/packages/core/src/output/semantic-paint-equation.ts
+@@ -404,6 +404,32 @@ function paintNode(
+         )
+       );
+       break;
++    case 'accent':
++      paintNode(
++        document,
++        host,
++        node.body,
++        equation,
++        scale,
++        x,
++        y,
++        classes,
++        `${path}.body`,
++        applyFace
++      );
++      paintNode(
++        document,
++        host,
++        node.mark,
++        equation,
++        scale,
++        x,
++        y,
++        classes,
++        `${path}.mark`,
++        applyFace
++      );
++      break;
+     case 'borderBox':
+       paintNode(
+         document,
+diff --git a/packages/core/src/store/package/linear-math-render.ts b/packages/core/src/store/package/linear-math-render.ts
+index 2f68acd3b..3e9781978 100644
+--- a/packages/core/src/store/package/linear-math-render.ts
++++ b/packages/core/src/store/package/linear-math-render.ts
+@@ -6,6 +6,7 @@ function reversible(value: EquationExpression): boolean {
+   if ('preserveSource' in value && value.preserveSource) return false;
+   switch (value.kind) {
+     case 'fallback':
++    case 'accent':
+     case 'bar':
+     case 'borderBox':
+     case 'matrix':
+@@ -47,6 +48,9 @@ function render(value: EquationExpression): string {
+       return value.value;
+     case 'fallback':
+       return value.text;
++    case 'accent':
++      // A compact rendering must not replace the native accent with its bare body.
++      return '';
+     case 'bar':
+     case 'borderBox':
+       return render(value.body);
+diff --git a/packages/core/src/store/package/omml-equation-expression.ts b/packages/core/src/store/package/omml-equation-expression.ts
+index 0623b325a..357fc2a3b 100644
+--- a/packages/core/src/store/package/omml-equation-expression.ts
++++ b/packages/core/src/store/package/omml-equation-expression.ts
+@@ -121,6 +121,16 @@ export type EquationExpression =
+       readonly position: 'top' | 'bottom';
+     } & EquationControlSource &
+       EquationSourcePreservation)
++  | ({
++      /**
++       * `m:acc`: an accent mark above its body. `mark` is the source `m:chr/@m:val`
++       * character, or the OMML default circumflex when the property is absent.
++       */
++      readonly kind: 'accent';
++      readonly body: EquationExpression;
++      readonly mark: string;
++    } & EquationControlSource &
++      EquationSourcePreservation)
+   | ({
+       readonly kind: 'fraction';
+       readonly numerator: EquationExpression;
+diff --git a/packages/core/src/store/package/omml-equation-structured-projection.ts b/packages/core/src/store/package/omml-equation-structured-projection.ts
+index b85ff88af..f884d7112 100644
+--- a/packages/core/src/store/package/omml-equation-structured-projection.ts
++++ b/packages/core/src/store/package/omml-equation-structured-projection.ts
+@@ -17,6 +17,8 @@ interface StructuredProjectionContext {
+   appendText(value: string): string;
+ }
+ 
++const DEFAULT_ACCENT_MARK = '\u0302';
++
+ /** The operator of one n-ary structure, including OMML's default integral. */
+ export function naryOperator(node: OoxmlGenericElementNode): string {
+   const property = namedChild(node, 'naryPr');
+@@ -134,6 +136,17 @@ export function projectStructuredExpression(
+       ...control('barPr'),
+     });
+   }
++  if (node.localName === 'acc') {
++    const property = namedChild(node, 'accPr');
++    const character = property ? namedChild(property, 'chr') : null;
++    return Object.freeze({
++      kind: 'accent',
++      body: context.projectContainer(namedChildren(node, 'e')[0]!, depth + 1, containerPath('e')),
++      mark: (character && mathVal(character)) ?? DEFAULT_ACCENT_MARK,
++      preserveSource: true,
++      ...control('accPr'),
++    });
++  }
+   if (node.localName === 'borderBox') {
+     const property = namedChild(node, 'borderBoxPr');
+     const flag = (name: string) => (property ? mathOnOff(namedChild(property, name)) : false);
+diff --git a/packages/core/src/store/package/omml-equation.ts b/packages/core/src/store/package/omml-equation.ts
+index f6344df94..e5be668b4 100644
+--- a/packages/core/src/store/package/omml-equation.ts
++++ b/packages/core/src/store/package/omml-equation.ts
+@@ -291,6 +291,7 @@ function controlSource(
+ const SUPPORTED_MATH_NODES: ReadonlySet<string> = new Set([
+   'r',
+   't',
++  'acc',
+   'bar',
+   'borderBox',
+   'f',
+@@ -807,6 +808,9 @@ function expressionNodes(
+         ),
+       ];
+     }
++    case 'accent':
++      // Compact syntax has no spelling for an accent that preserves its native OMML mark.
++      return [];
+     case 'borderBox': {
+       const on = (localName: string) =>
+         mathElement(localName, [], nextId, [mathAttribute('val', '1')]);
+diff --git a/packages/core/src/store/package/omml-structure-support.ts b/packages/core/src/store/package/omml-structure-support.ts
+index 81574d775..4c8ea9d53 100644
+--- a/packages/core/src/store/package/omml-structure-support.ts
++++ b/packages/core/src/store/package/omml-structure-support.ts
+@@ -208,6 +208,14 @@ function delimiterPropertiesSupported(property: OoxmlGenericElementNode | null):
+   );
+ }
+ 
++function accentCharacterSupported(node: OoxmlGenericElementNode): boolean {
++  if (node.children.length > 0) return false;
++  const value = mathVal(node);
++  return value === undefined
++    ? node.attributes.length === 0
++    : node.attributes.length === 1 && Array.from(value).length === 1;
++}
++
+ /** True when every node belongs to the projected Office Math subset. */
+ export function isSupportedExpressionNode(node: OoxmlNode): boolean {
+   if (node.kind === 'textValue') return true;
+@@ -224,6 +232,16 @@ export function isSupportedExpressionNode(node: OoxmlNode): boolean {
+       containersSupported(node, ['e'])
+     );
+   }
++  if (node.localName === 'acc') {
++    return (
++      hasOnlyMathChildren(node, { accPr: OPTIONAL, e: REQUIRED }) &&
++      propertyIsSupported(namedChild(node, 'accPr'), { chr: OPTIONAL }, (property) => {
++        const character = namedChild(property, 'chr');
++        return !character || accentCharacterSupported(character);
++      }) &&
++      containersSupported(node, ['e'])
++    );
++  }
+   if (node.localName === 'borderBox') {
+     const counts = Object.fromEntries(BORDER_BOX_FLAGS.map((flag) => [flag, OPTIONAL]));
+     return (

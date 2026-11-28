@@ -6,8 +6,9 @@ import { useDocxEditor, useEditorState, useFonts, useScopedChromeAnchor } from "
 import type { DocxEditorInstance, FontMeasurementState } from "@docx-editor.dev/core/editor";
 import type { EditorSnapshot } from "@docx-editor.dev/core/contracts/editor";
 import type { DocxFormatReadQuery, DocxFormatReadResult, DocxSaveResult, DocxTemplateCheckResult } from "@oleafly/ai-tools";
-import { Check, Download, PanelRight, Save, Sparkles, Square, Type, Undo2, X } from "lucide-react";
+import { Check, Download, PanelRight, Save, Sigma, Sparkles, Square, Type, Undo2, X } from "lucide-react";
 import "@docx-editor.dev/core/styles/editor.css";
+import { AuthoringToolbarIconButton } from "@/components/editor/AuthoringToolbar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
@@ -246,6 +247,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const [baselineId, setBaselineId] = useState(recovery?.baseBaselineId ?? project.baseline_id);
   const [error, setError] = useState<string | null>(null);
   const [toolsOpen, setToolsOpen] = useState(!!recovery?.taskState);
+  const [equationSession, setEquationSession] = useState<string | null>(null);
+  const [focusEquationRequest, setFocusEquationRequest] = useState(0);
   const [formatCandidate, setFormatCandidate] = useState<FormatCandidateState | null>(null);
   const [reviewLoaded, setReviewLoaded] = useState(false);
   const pendingCandidate = useRef<{
@@ -1556,6 +1559,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const originalInFront = materialView === "original" || (materialView === "compare" && stackForeground === "previous");
   const canPreviewFonts = editorReady && activeSurface === "word" && !originalInFront && !showPdf && !formatCandidate && !saving && !adopting && !checking && !discarding;
   fontPreviewAllowed.current = canPreviewFonts;
+  const equationAvailable = activeSurface === "word" && !originalInFront && !showPdf && !formatCandidate;
+  const equationOpen = equationSession === sessionId && equationAvailable;
+  const equationBlocked = saving || adopting || checking || discarding;
+  const canEditEquation = editorReady && !equationBlocked && !!(workingViewSelection?.paraId || workingViewSelection?.paragraphRef);
   const visibleMaterialSelection = originalInFront ? originalMaterialSelection : workingMaterialSelection;
   const pdfDocument = useMemo<MaterialDocument | null>(() => {
     if (!showPdf || !preview?.bytes || preview.error || !source) return null;
@@ -1649,12 +1656,15 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             }}>
               {text.render.open}
             </DropdownMenuItem>
-            <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => setToolsOpen(true)}>
+            <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => { setEquationSession(null); setToolsOpen(true); }}>
               <Type className="size-4" />{text.fonts.title}
             </DropdownMenuItem>
             {world && <DropdownMenuItem onSelect={() => openJournalForDocument(world.version_id)}>{t(($) => $.researchTools.journal.title)}</DropdownMenuItem>}
           </DocxMaterialTools>
-          {!formatCandidate && <Button size="sm" variant="ghost" aria-expanded={toolsOpen} onClick={() => setToolsOpen((value) => !value)}><PanelRight className="mr-1 size-3.5" />{t(($) => $.researchTools.workspace.documentTools)}</Button>}
+          {!formatCandidate && <Button size="sm" variant="ghost" aria-expanded={toolsOpen && !equationOpen} onClick={() => {
+            setEquationSession(null);
+            setToolsOpen((value) => equationOpen || !value);
+          }}><PanelRight className="mr-1 size-3.5" />{t(($) => $.researchTools.workspace.documentTools)}</Button>}
           <Button size="icon" variant="ghost" className="size-7" aria-label={t(($) => $.researchTools.workspace.closeDocument)} disabled={closeBlocked} onClick={close}><X className="size-3.5" /></Button>
         </div>
         {recovery && <p className="text-xs text-muted-foreground">{t(($) => $.researchTools.docx.recovery.restored, { time: new Date(recovery.updatedAt).toLocaleString(), revision: recovery.revision })}</p>}
@@ -1663,7 +1673,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           <Button size="sm" variant="outline" disabled={!editorReady} onClick={() => void download().catch(() => {})}><Download />{text.download}</Button>
         </div>}
         {error && !closePrompt && <p role="alert" className="break-words rounded border border-destructive/30 p-2 text-xs text-destructive">{error}</p>}
-        <div className={`grid min-h-0 flex-1 gap-3 ${formatCandidate ? "grid-cols-[minmax(0,1fr)_minmax(12rem,28%)]" : toolsOpen ? "grid-cols-[minmax(0,1fr)_16rem] max-lg:grid-cols-[minmax(0,1fr)_13rem]" : "grid-cols-1"}`}>
+        <div className={`grid min-h-0 flex-1 gap-3 ${formatCandidate ? "grid-cols-[minmax(0,1fr)_minmax(12rem,28%)]" : toolsOpen || equationOpen ? "grid-cols-[minmax(0,1fr)_16rem] max-lg:grid-cols-[minmax(0,1fr)_13rem]" : "grid-cols-1"}`}>
           <div hidden={showPdf || showCandidate} className={showPdf || showCandidate ? "hidden min-h-0" : "flex min-h-0 flex-col"}>
             <div ref={setToolbarTarget} className="shrink-0 border-b bg-background" data-testid="docx-formatting-tools" />
             <WordSurface
@@ -1694,7 +1704,13 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
                 mixed: tEditor(($) => $.editor.wordTools.mixed), alignLeft: tEditor(($) => $.editor.wordTools.alignLeft),
                 alignCenter: tEditor(($) => $.editor.wordTools.alignCenter), alignRight: tEditor(($) => $.editor.wordTools.alignRight),
                 moreTools: tEditor(($) => $.editor.toolbar.moreOptions), fewerTools: tEditor(($) => $.editor.wordTools.fewerTools),
-              }} /><SessionBridge onReady={ready} onMeasurement={setFontMeasurement} onSelection={captureWorkingSelection} /><SuggestionOverlay suggestion={suggestion} accept={accept} stop={stop} /></WordDocument> : <p className="p-6 text-sm">{text.loading}</p>}
+              }}>
+                {equationAvailable && <AuthoringToolbarIconButton label={text.equationTools.title} expanded={equationOpen} data-testid="docx-open-equation"
+                  disabled={!equationOpen && !canEditEquation} onClick={() => {
+                    setEquationSession(equationOpen ? null : sessionId);
+                    if (!equationOpen) setFocusEquationRequest((value) => value + 1);
+                  }}><Sigma /></AuthoringToolbarIconButton>}
+              </WordToolbarPortal><SessionBridge onReady={ready} onMeasurement={setFontMeasurement} onSelection={captureWorkingSelection} /><SuggestionOverlay suggestion={suggestion} accept={accept} stop={stop} /></WordDocument> : <p className="p-6 text-sm">{text.loading}</p>}
             </div>}
               original={originalKept && initialSourceRef.current ? <div className="h-full min-h-0 overflow-hidden rounded border bg-muted/20" data-testid="docx-original-surface" data-docx-history="readonly">
               <WordDocument
@@ -1729,18 +1745,25 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               if ("review" in formatCandidate) void downloadDocxCopy(formatCandidate.review.bytes, formatCandidate.review.filename)
                 .catch((cause) => setError(String(cause)));
             }} />}
-          <aside hidden={!toolsOpen || !!formatCandidate} className="min-h-0 space-y-3 overflow-y-auto" aria-label={t(($) => $.researchTools.workspace.documentTools)} data-docx-history="field">
-            {source && fontToolbar && <DocxFontsPanel world={world} declarations={declarations} report={fontReport} status={fontStatus}
-              loadFailed={!!fontLoadError} onRefresh={editorReady ? refreshFonts : undefined} onFixStart={beginFontFix}
-              open={toolsOpen && !showPdf && !formatCandidate}
-              toolbar={{ target: fontToolbar, enabled: !originalInFront && !formatCandidate && !showPdf, toggle: () => setToolsOpen((value) => !value) }}
-              preview={{ mappings: fontMappings, enabled: canPreviewFonts, documentKey: sessionId, update: refreshFonts }} />}
-            {sessionRef.current && <DocxEquationPanel
-              active={toolsOpen && !originalInFront && !showPdf}
+          <aside hidden={(!toolsOpen && !equationOpen) || !!formatCandidate} className="min-h-0 overflow-y-auto" aria-label={equationOpen ? text.equationTools.title : t(($) => $.researchTools.workspace.documentTools)} data-docx-history="field">
+            {sessionRef.current && <div hidden={!equationOpen}><DocxEquationPanel
+              key={sessionId}
+              active={equationOpen}
+              blocked={equationBlocked}
+              focusRequest={focusEquationRequest}
               sessionId={sessionId}
               session={sessionRef.current}
               selection={workingViewSelection}
-            />}
+            /></div>}
+            <div hidden={equationOpen} className="space-y-3">
+            {source && fontToolbar && <DocxFontsPanel world={world} declarations={declarations} report={fontReport} status={fontStatus}
+              loadFailed={!!fontLoadError} onRefresh={editorReady ? refreshFonts : undefined} onFixStart={beginFontFix}
+              open={toolsOpen && !equationOpen && !showPdf && !formatCandidate}
+              toolbar={{ target: fontToolbar, enabled: !originalInFront && !formatCandidate && !showPdf, toggle: () => {
+                setEquationSession(null);
+                setToolsOpen((value) => equationOpen || !value);
+              } }}
+              preview={{ mappings: fontMappings, enabled: canPreviewFonts, documentKey: sessionId, update: refreshFonts }} />}
             {recovery?.taskState && !taskReady && <Button size="sm" variant="outline" disabled={resuming} onClick={() => retryResume.current()}>{text.recovery.restore}</Button>}
             {recoveredActivities.map((activity) => <div key={activity.id} className="rounded border p-2 text-xs" data-testid="docx-recovered-source">
               <p>{text.taskActivity.events.recovered}</p><DocxActivitySource activity={activity} />
@@ -1764,6 +1787,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               {suggestion.phase === "applied" && <p className="flex items-center gap-1"><Undo2 className="size-3" />{text.undoHelp}</p>}
             </section>}
             <p className="text-[0.6875rem] text-muted-foreground">{text.previewHelp}</p>
+            </div>
             <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision} fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf} onPreview={setPreview} />
           </aside>
         </div>

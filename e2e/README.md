@@ -298,6 +298,15 @@ OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
 ./scripts/e2e.sh e2e/tests/149-word-manuscript-roundtrip.spec.ts --retries=0
 ```
 
+### Native Word equation insertion
+
+[150](tests/150-word-equation-insertion.spec.ts) opens the equation toolbar at an
+interior caret after a supplementary-plane character. It checks the UTF-16 offset,
+native `m:acc` and accent mark, the same retained bytes after reopening, and the
+unchanged project source SHA-256. This uses a synthetic DOCX with no font download.
+Run with the packaged E2E app, Workbench Python and
+`./scripts/e2e.sh e2e/tests/150-word-equation-insertion.spec.ts --retries=0`.
+
 ### Native DOCX fonts and layout
 
 `131-docx-font-layout.spec.ts` has two independent macOS-native scenarios. The

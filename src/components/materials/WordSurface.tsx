@@ -181,6 +181,7 @@ export interface WordFormattingToolbarProps {
   disabled?: boolean;
   compact?: boolean;
   className?: string;
+  children?: ReactNode;
 }
 
 const FONT_SIZES = [18, 20, 21, 22, 24, 28, 32, 36, 48] as const;
@@ -194,6 +195,7 @@ export function WordFormattingToolbar({
   disabled = false,
   compact = true,
   className,
+  children,
 }: WordFormattingToolbarProps) {
   const [expanded, setExpanded] = useState(false);
   const undo = useEditorCommand("history.undo");
@@ -234,6 +236,7 @@ export function WordFormattingToolbar({
       <AuthoringToolbarDivider />
       {button(labels.bold, <Bold />, bold)}
       {button(labels.italic, <Italic />, italic)}
+      {children}
       {compact && (
         <AuthoringToolbarIconButton
           label={expanded ? labels.fewerTools : labels.moreTools}
