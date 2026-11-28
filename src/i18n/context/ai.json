@@ -82,10 +82,24 @@
     "arguments": "Field label above the arguments sent to an external MCP tool",
     "line": "Line number badge next to a file, not a text line of prose",
     "firstChange": "Marks the first changed line in a diff; L is the abbreviation for line",
+    "wordTarget": "Document-type label on the approval card for a live Word working copy",
+    "locateInWord": "Button that opens the live Word working copy at the target shown on the approval card",
+    "locateInWordTitled": "Accessible label on a Word target button that includes the working copy name",
+    "locateFailed": "Shown inside the approval card when the requested Word target could not be opened",
+    "wordTurn": {
+      "grant": "Turns on automatic application of supported text and equation edits in this Word working copy for this turn only; does not cover saving, exporting or template checks",
+      "once": "Applies only the edit shown in this card",
+      "scopeShort": "Compact visible reminder that text and equation edits auto-apply this turn, while saving still asks",
+      "scope": "Explains which Word edits auto-apply, that saving, exporting and template checks still ask, and that stopping auto-apply affects later edits only",
+      "active": "Active Word auto-apply status, with the working copy name",
+      "revoke": "Stops Word auto-apply; later edits ask one by one again, and earlier edits stay"
+    },
     "confirm": {
+      "wordEdit": "Accessible name of the approval card when an assistant wants to apply one supported edit to a live Word working copy",
       "researchTask": "Accessible name of the approval card when an assistant wants to create a background research task"
     },
     "headline": {
+      "wordEdit": "Headline of the approval card when an assistant wants to apply one supported edit to a live Word working copy",
       "researchTask": "Headline of the approval card for creating a background research task"
     },
     "researchTask": {

@@ -24,6 +24,7 @@ import { createDocxSession, type DocxSession, type DocxTarget } from "@/lib/docx
 import {
   describeDocxFormatTemplate,
   registerDocxAgentSession,
+  revokeDocxTurnApproval,
   unregisterDocxAgentSession,
   updateDocxAgentSession,
   type DocxAgentRegistration,
@@ -696,6 +697,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         }
       },
       readFormat: (query) => liveFormatRef.current(query),
+      isContinuousEditBlocked: () => busySave.current || fixedSavePending.current || discardingRef.current,
       save: (request) => liveSaveRef.current(request),
       check: (request) => liveCheckRef.current(request),
       onTaskOperation: async (operation) => {
@@ -850,6 +852,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   }
 
   function changeMaterialView(view: DocxMaterialView) {
+    if (view === "original") revokeDocxTurnApproval(sessionId);
     setMaterialView(view);
     if (view !== "working") setOriginalKept(true);
     if (view === "working") setStackForeground("current");
@@ -911,6 +914,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     if (signal?.aborted) throw new Error("The DOCX save was cancelled before it started.");
     if (expectedRevision !== undefined && session.revision() !== expectedRevision) throw new Error("The DOCX session changed before saving.");
     busySave.current = true;
+    revokeDocxTurnApproval(sessionId);
     recoveryEpoch.current += 1;
     setSaving(true);
     setError(null);
@@ -1389,6 +1393,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   function jumpToCandidate(paraId: string) {
     setShowPdf(false);
     if (formatCandidate?.phase !== "adopted") {
+      revokeDocxTurnApproval(sessionId);
       setCandidateTarget({ paraId });
       setShowCandidate(true);
       return;
@@ -1427,6 +1432,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     if (!source || (!discardChanges && !proposal)) return closeDocument();
     const closingRevision = sessionRef.current?.revision();
     discardingRef.current = true;
+    revokeDocxTurnApproval(sessionId);
     recoveryEpoch.current += 1;
     setDiscarding(true);
     setError(null);
@@ -1565,7 +1571,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             <DropdownMenuItem data-testid="docx-download" disabled={!editorReady || saving || adopting} onSelect={() => void download().catch(() => {})}>
               <Download className="size-4" />{text.download}
             </DropdownMenuItem>
-            <DropdownMenuItem data-testid="docx-open-pdf" disabled={!source || adopting || showPdf} onSelect={() => setShowPdf(true)}>
+            <DropdownMenuItem data-testid="docx-open-pdf" disabled={!source || adopting || showPdf} onSelect={() => {
+              revokeDocxTurnApproval(sessionId);
+              setShowPdf(true);
+            }}>
               {text.render.open}
             </DropdownMenuItem>
             {world && <DropdownMenuItem onSelect={() => openJournalForDocument(world.version_id)}>{t(($) => $.researchTools.journal.title)}</DropdownMenuItem>}
@@ -1588,7 +1597,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               onViewChange={changeMaterialView}
               className="h-auto flex-1"
               foreground={stackForeground}
-              onForegroundChange={setStackForeground}
+              onForegroundChange={(side) => {
+                if (side === "previous") revokeDocxTurnApproval(sessionId);
+                setStackForeground(side);
+              }}
               originalLabel={tEditor(($) => $.editor.materials.docxOriginal)}
               workingLabel={tEditor(($) => $.editor.materials.docxWorking)}
               working={<div inert={adopting} className="h-full min-h-0 overflow-hidden rounded border bg-muted/20" data-testid="docx-editor-surface">

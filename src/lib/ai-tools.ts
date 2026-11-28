@@ -22,6 +22,7 @@ import {
   createOleaflyTools as createOleaflyToolsCore,
   createFigureTools as createFigureToolsCore,
   type AiToolsHost,
+  type DocxToolsOptions,
   type ProjectIndexView,
   type ConfirmFn,
   type TypstFigureRender,
@@ -479,6 +480,7 @@ export function initAiPdfCaptureFlag(): void {
 
 export function createOleaflyTools(opts?: {
   confirm?: ConfirmFn;
+  confirmDocx?: DocxToolsOptions["confirmDocx"];
   onImage?: (dataUrl: string) => void;
   imageSupported?: boolean;
   mutationAllowed?: () => boolean;

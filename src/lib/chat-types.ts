@@ -3,7 +3,7 @@ export type ToolSet = Record<
   {
     description?: string;
     inputSchema?: unknown;
-    execute?: (input: unknown) => Promise<unknown>;
+    execute?: (input: unknown, signal?: AbortSignal) => Promise<unknown>;
   }
 >;
 

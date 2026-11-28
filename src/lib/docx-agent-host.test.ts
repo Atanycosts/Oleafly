@@ -51,11 +51,24 @@ import {
   updateDocxAgentSession,
 } from "./docx-agent-host";
 import { useAgentWorkspaceStore } from "@/store/agent-workspace";
-import { beginChatRun, endChatRun } from "@/components/ai/chat-run-registry";
-import { docxReadForTool, type DocxReadQuery } from "@oleafly/ai-tools";
+import {
+  approveWordTurn,
+  beginChatRun,
+  endChatRun,
+  revokeWordTurnApproval,
+  wordTurnCommitGuard,
+} from "@/components/ai/chat-run-registry";
+import {
+  docxReadForTool,
+  type DocxApprovalScope,
+  type DocxReadQuery,
+  type DocxToolApprovalRequest,
+} from "@oleafly/ai-tools";
 import { DocxEquationConversionError, type CompiledDocxEquation } from "./docx-equation-conversion";
 import type { DocxActivity } from "./docx-task-activity";
 import { JournalWorkbenchError } from "./journal-workbench";
+import { useChatsStore } from "@/store/chats";
+import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
 
 type DocxFormatReadQuery = Parameters<NonNullable<typeof DOCX_AGENT_HOST.readFormat>>[1];
 type Exec = (input?: unknown) => Promise<unknown>;
@@ -218,6 +231,8 @@ beforeEach(() => {
   useFilesStore.setState({ projectId: "app-project" });
   mocks.runInlineCompletion.mockReset();
   mocks.compileDocxEquation.mockReset();
+  useChatsStore.setState({ projectId: null, activeId: null, chats: [] });
+  useWorkspaceSurfaceStore.setState({ active: "files" });
   useAgentWorkspaceStore.setState({ projectId: "app-project", views: {}, operations: [], following: null,
     navigation: null, latestTarget: null, paused: false, sequence: 0 });
 });
@@ -841,6 +856,7 @@ describe("Word workspace context and execution feedback", () => {
     const run = beginChatRun(controller, "app-project");
     const tools = createDocxAgentTools({ signal: controller.signal });
     const pending = tools.save_docx_document.execute({ expected_revision: 0 });
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(useAgentWorkspaceStore.getState().operations.at(-1)).toMatchObject({ operation: "save", phase: "started",
       origin: { kind: "chat", flowId: run.flowId } });
     useAgentWorkspaceStore.getState().pause();
@@ -853,6 +869,270 @@ describe("Word workspace context and execution feedback", () => {
     await tools.apply_docx_format.execute({ paragraph_ref: "p1", expected_revision: 0, font: { size: 19 } });
     expect(useAgentWorkspaceStore.getState().operations.at(-1)).toMatchObject({ phase: "failed", operation: "format", error: "Manual edit advanced revision" });
     endChatRun(run);
+  });
+
+  it("stops consecutive approved equation writes when approval is withdrawn or a request is cancelled", async () => {
+    const local = harness();
+    const writeEquation = vi.fn((): DocxApplyResult => {
+      local.edit("p1", "x^2");
+      return { ok: true, changed: true, revision: local.session.revision() };
+    });
+    Object.assign(local.session, { writeEquation, isEditing: () => true });
+    register(local.session);
+    useWorkspaceSurfaceStore.setState({ active: "word" });
+    useChatsStore.setState({ projectId: "app-project", activeId: "chat-1", chats: [] });
+    useAgentWorkspaceStore.getState().publishView({
+      projectId: "app-project",
+      documentId: "paper",
+      title: "Paper",
+      kind: "docx",
+      role: "working",
+      revision: "0",
+      sessionId: "session-1",
+      sessionRevision: 0,
+    });
+    mocks.compileDocxEquation.mockResolvedValue(compiledEquation());
+    const controller = new AbortController();
+    const run = beginChatRun(controller, "app-project");
+    run.chatId = "chat-1";
+    let allowContinuation = true;
+    let capturedGuard: (() => void) | undefined;
+    try {
+      const tools = createDocxAgentTools({
+        signal: controller.signal,
+        confirmDocx: async (request: DocxToolApprovalRequest, scope: DocxApprovalScope) => {
+          if (!allowContinuation) return false;
+          approveWordTurn(run, request, scope);
+          capturedGuard = wordTurnCommitGuard(run, request, scope);
+          return capturedGuard ?? false;
+        },
+      });
+
+      expect(await tools.write_docx_equation.execute({
+        paragraph_ref: "p1", expected_revision: 0, latex: "x^2", offset: 0,
+      })).toMatchObject({ ok: true, changed: true, revision: 1 });
+      expect(run.wordApproval).not.toBeNull();
+      const guard = capturedGuard;
+      if (!guard) throw new Error("Continuous Word approval was not established.");
+
+      revokeWordTurnApproval(run);
+      expect(run.wordApproval).toBeNull();
+      expect(() => guard()).toThrow("Continuous Word approval ended before this edit");
+      allowContinuation = false;
+      expect(await tools.write_docx_equation.execute({
+        paragraph_ref: "p1", expected_revision: 1, latex: "y^2", offset: 0,
+      })).toMatchObject({ declined: true });
+      expect(writeEquation).toHaveBeenCalledOnce();
+      expect(local.session.revision()).toBe(1);
+
+      const cancelled = new AbortController();
+      expect(await createDocxAgentTools({
+        signal: cancelled.signal,
+        confirmDocx: async () => {
+          cancelled.abort();
+          return true;
+        },
+      }).write_docx_equation.execute({
+        paragraph_ref: "p1", expected_revision: 1, latex: "z^2", offset: 0,
+      })).toMatchObject({ error: expect.stringContaining("cancelled before mutation") });
+      expect(writeEquation).toHaveBeenCalledOnce();
+    } finally {
+      endChatRun(run);
+    }
+  });
+
+  it("denies an approved equation write when the Word surface changes during conversion", async () => {
+    const local = harness();
+    const writeEquation = vi.fn((): DocxApplyResult => {
+      local.edit("p1", "x^2");
+      return { ok: true, changed: true, revision: local.session.revision() };
+    });
+    Object.assign(local.session, { writeEquation, isEditing: () => true });
+    register(local.session);
+    useWorkspaceSurfaceStore.setState({ active: "word" });
+    useChatsStore.setState({ projectId: "app-project", activeId: "chat-1", chats: [] });
+    useAgentWorkspaceStore.getState().publishView({
+      projectId: "app-project",
+      documentId: "paper",
+      title: "Paper",
+      kind: "docx",
+      role: "working",
+      revision: "0",
+      sessionId: "session-1",
+      sessionRevision: 0,
+    });
+    let resolveConversion!: (compiled: CompiledDocxEquation) => void;
+    mocks.compileDocxEquation.mockReturnValueOnce(
+      new Promise<CompiledDocxEquation>((resolve) => {
+        resolveConversion = resolve;
+      }),
+    );
+    const controller = new AbortController();
+    const run = beginChatRun(controller, "app-project");
+    run.chatId = "chat-1";
+    try {
+      const tools = createDocxAgentTools({
+        signal: controller.signal,
+        confirmDocx: async (request: DocxToolApprovalRequest, scope: DocxApprovalScope) => {
+          approveWordTurn(run, request, scope);
+          return wordTurnCommitGuard(run, request, scope) ?? false;
+        },
+      });
+      const pending = tools.write_docx_equation.execute({
+        paragraph_ref: "p1", expected_revision: 0, latex: "x^2", offset: 0,
+      });
+      await vi.waitFor(() => expect(mocks.compileDocxEquation).toHaveBeenCalledOnce());
+      expect(run.wordApproval).not.toBeNull();
+      expect(writeEquation).not.toHaveBeenCalled();
+
+      useWorkspaceSurfaceStore.setState({ active: "files" });
+      const approvalCleared = run.wordApproval === null;
+      resolveConversion(compiledEquation());
+      expect(await pending).toMatchObject({
+        error: expect.stringContaining("Continuous Word approval ended before this edit"),
+      });
+      expect(approvalCleared).toBe(true);
+      expect(writeEquation).not.toHaveBeenCalled();
+      expect(local.session.revision()).toBe(0);
+      expect(local.session.listParagraphs()[0].text).toBe("Original paragraph.");
+    } finally {
+      resolveConversion(compiledEquation());
+      endChatRun(run);
+    }
+  });
+
+  it.each([
+    ["the view becomes original", "view", true],
+    ["editing ends", "edit", true],
+    ["the active chat changes", "chat", false],
+    ["the project changes", "project", true],
+    ["the live session is replaced", "replacement", true],
+  ] as const)("invalidates direct Word approval when %s", async (_description, invalidation, scopeLosesContinuity) => {
+    const local = harness();
+    let editing = true;
+    const editingListeners = new Set<() => void>();
+    Object.assign(local.session, {
+      isEditing: () => editing,
+      subscribeEditingMode: (listener: () => void) => {
+        editingListeners.add(listener);
+        return () => {
+          editingListeners.delete(listener);
+        };
+      },
+    });
+    register(local.session);
+    useWorkspaceSurfaceStore.setState({ active: "word" });
+    useChatsStore.setState({ projectId: "app-project", activeId: "chat-1", chats: [] });
+    const view = {
+      projectId: "app-project",
+      documentId: "paper",
+      title: "Paper",
+      kind: "docx" as const,
+      role: "working" as const,
+      revision: "0",
+      sessionId: "session-1",
+      sessionRevision: 0,
+    };
+    useAgentWorkspaceStore.getState().publishView(view);
+    const controller = new AbortController();
+    const run = beginChatRun(controller, "app-project");
+    run.chatId = "chat-1";
+    try {
+      const scopeFor = DOCX_AGENT_HOST.approvalScope;
+      if (!scopeFor) throw new Error("The DOCX approval scope is unavailable.");
+      const scope = scopeFor("session-1");
+      const request: DocxToolApprovalRequest = {
+        tool: "write_docx_equation",
+        summary: "Approved Word edit",
+        docxTarget: {
+          projectId: "app-project",
+          sessionId: "session-1",
+          filename: "paper.docx",
+          paragraphRef: "p1",
+          revision: 0,
+        },
+        continuousEdit: true,
+      };
+      approveWordTurn(run, request, scope);
+      expect(run.wordApproval).not.toBeNull();
+
+      if (invalidation === "view") {
+        useAgentWorkspaceStore.getState().publishView({ ...view, role: "original" });
+      } else if (invalidation === "edit") {
+        editing = false;
+        for (const listener of editingListeners) listener();
+      } else if (invalidation === "chat") {
+        useChatsStore.setState({ activeId: "chat-2" });
+      } else if (invalidation === "project") {
+        useFilesStore.setState({ projectId: "other-project" });
+      } else {
+        unregisterDocxAgentSession("session-1");
+        register(harness().session);
+      }
+
+      expect(scope.canContinue()).toBe(!scopeLosesContinuity);
+      expect(run.wordApproval).toBeNull();
+      expect(wordTurnCommitGuard(run, request, scope)).toBeUndefined();
+    } finally {
+      endChatRun(run);
+    }
+  });
+
+  it("revokes Word auto-apply before a separately approved save, even if saving fails", async () => {
+    const local = harness();
+    Object.assign(local.session, { isEditing: () => true });
+    const controller = new AbortController();
+    const run = beginChatRun(controller, "app-project");
+    run.chatId = "chat-1";
+    useWorkspaceSurfaceStore.setState({ active: "word" });
+    useChatsStore.setState({ projectId: "app-project", activeId: "chat-1", chats: [] });
+    useAgentWorkspaceStore.getState().publishView({
+      projectId: "app-project",
+      documentId: "paper",
+      title: "Paper",
+      kind: "docx",
+      role: "working",
+      revision: "0",
+      sessionId: "session-1",
+      sessionRevision: 0,
+    });
+
+    let approvalAtSave: unknown = "not called";
+    const save = vi.fn<NonNullable<DocxAgentRegistration["save"]>>(async () => {
+      approvalAtSave = run.wordApproval;
+      throw new Error("DOCX save refused");
+    });
+    register(local.session, { save });
+    const confirmDocx = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    try {
+      const scopeFor = DOCX_AGENT_HOST.approvalScope;
+      if (!scopeFor) throw new Error("The DOCX approval scope is unavailable.");
+      approveWordTurn(run, {
+        tool: "write_docx_equation",
+        summary: "Approved Word edit",
+        docxTarget: {
+          projectId: "app-project",
+          sessionId: "session-1",
+          filename: "paper.docx",
+          paragraphRef: "p1",
+          revision: 0,
+        },
+        continuousEdit: true,
+      }, scopeFor("session-1"));
+      expect(run.wordApproval).not.toBeNull();
+
+      const tools = createDocxAgentTools({ signal: controller.signal, confirmDocx });
+      expect(await tools.save_docx_document.execute({ expected_revision: 0 }))
+        .toEqual({ error: "Error: DOCX save refused" });
+      expect(approvalAtSave).toBeNull();
+      expect(run.wordApproval).toBeNull();
+      expect(await tools.save_docx_document.execute({ expected_revision: 0 }))
+        .toMatchObject({ declined: true });
+      expect(save).toHaveBeenCalledOnce();
+      expect(confirmDocx).toHaveBeenCalledTimes(2);
+    } finally {
+      endChatRun(run);
+    }
   });
 
   it("queues reveal until the host consumes it and refuses changed revisions or projects", async () => {
@@ -870,7 +1150,7 @@ describe("Word workspace context and execution feedback", () => {
     await revealDocxWorkspaceTarget(target);
     expect(reveal).toHaveBeenCalledWith({ paragraphRef: "p1", paraId: "p1", expectedRevision: 0 });
     local.edit("p1", "changed");
-    await expect(revealDocxWorkspaceTarget(target)).rejects.toThrow("earlier revision");
+    await expect(revealDocxWorkspaceTarget(target)).rejects.toThrow("Read the current paragraph for a fresh reference and revision");
     await expect(revealDocxWorkspaceTarget({ ...target, projectId: "other" })).rejects.toThrow("another project");
     expect(reveal).toHaveBeenCalledOnce();
   });
@@ -882,6 +1162,7 @@ describe("Word workspace context and execution feedback", () => {
       finishCheck = () => resolve({ template: "world", check: { check_id: "retained-old-check" } });
     }) });
     const checking = createDocxAgentTools().check_docx_template.execute({ template: "world" });
+    await vi.waitFor(() => expect(finishCheck).toBeTypeOf("function"));
     local.edit("p1", "Manual edit during check");
     finishCheck();
     expect(await checking).toMatchObject({ error: expect.stringContaining("changed while its saved baseline") });
@@ -1811,9 +2092,11 @@ describe("live DOCX format, save and template tools", () => {
     expect(formatParagraph).toHaveBeenCalledOnce();
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       tool: "apply_docx_format",
-      path: "paper.docx#p1",
+      docxTarget: expect.objectContaining({
+        projectId: "app-project", sessionId: "session-1", filename: "paper.docx", paragraphRef: "p1", revision: 0,
+      }),
     }));
-    expect(mutationAllowed).toHaveBeenCalledTimes(2);
+    expect(mutationAllowed).toHaveBeenCalledTimes(3);
   });
 
   it("rejects blank runtime attribution before invoking a formatting mutation", async () => {

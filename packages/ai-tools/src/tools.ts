@@ -524,6 +524,7 @@ export interface DocxOperationContext {
   attribution?: DocxAgentAttribution;
   signal?: AbortSignal;
   onToken?: (full: string) => void;
+  assertApproved?: () => void;
 }
 
 export interface DocxSuggestionRequest {
@@ -540,6 +541,7 @@ export interface DocxSuggestionApplyRequest {
 }
 
 export interface DocxToolsHost {
+  approvalScope?(sessionId?: string): DocxApprovalScope;
   workspaceContext?(): Promise<DocxWorkspaceContext>;
   revealWorkingCopy?(input: DocxRevealRequest): Promise<{ document: DocxActivityDocument; navigation: "requested" }>;
   prepareFonts?(sessionId?: string): Promise<unknown>;
@@ -634,23 +636,56 @@ type RawToolDef = {
   execute: (input: Record<string, unknown>) => Promise<unknown>;
 };
 
-export interface ToolApprovalRequest {
+export interface DocxApprovalTarget {
+  sessionId?: string;
+  filename?: string;
+  title?: string;
+  paragraphRef?: string;
+  revision?: number;
+  projectId?: string;
+  templateVersionId?: string;
+}
+
+interface ToolApprovalRequestBase {
   tool: string;
   summary: string;
   projectId?: string;
   command?: string;
   cwd?: string;
-  path?: string;
-  diff?: { path: string; oldText: string; newText: string };
   image?: string;
 }
 
+interface FileToolApprovalRequest extends ToolApprovalRequestBase {
+  docxTarget?: never;
+  path?: string;
+  diff?: { path: string; oldText: string; newText: string };
+}
+
+export interface DocxToolApprovalRequest extends ToolApprovalRequestBase {
+  docxTarget: DocxApprovalTarget;
+  path?: never;
+  diff?: { path?: never; oldText: string; newText: string };
+  continuousEdit?: true;
+}
+
+export type ToolApprovalRequest = FileToolApprovalRequest | DocxToolApprovalRequest;
+
 export type ConfirmFn = (req: ToolApprovalRequest) => Promise<boolean>;
+
+export interface DocxApprovalScope {
+  target: Required<Pick<DocxApprovalTarget, "sessionId" | "projectId" | "filename" | "title">>;
+  key: object;
+  revision(): number;
+  isCurrent(): boolean;
+  canContinue(): boolean;
+  subscribe(listener: () => void): () => void;
+}
 
 export interface DocxToolsOptions {
   runId?: () => string | null;
   attribution?: DocxAgentAttribution;
   confirm?: ConfirmFn;
+  confirmDocx?: (req: DocxToolApprovalRequest, scope: DocxApprovalScope, signal?: AbortSignal) => Promise<boolean | (() => void)>;
   mutationAllowed?: () => boolean;
   /** Explicit ordinary-chat model capability. Omit for transports that carry images natively. */
   imageSupported?: boolean;
@@ -1953,6 +1988,35 @@ export function createDocxTools(
     const value = stringField(input, name);
     return value || undefined;
   };
+  const needsApproval = !!(opts?.confirm || opts?.confirmDocx);
+  const authorize = async (request: DocxToolApprovalRequest, signal?: AbortSignal) => {
+    if (signal?.aborted) return { approved: false as const };
+    const scope = needsApproval ? host.approvalScope?.(request.docxTarget.sessionId) : undefined;
+    const sessionId = scope?.target.sessionId ?? request.docxTarget.sessionId;
+    const req = { ...request, docxTarget: { ...request.docxTarget, ...scope?.target } };
+    const decision = opts?.confirmDocx && scope
+      ? await opts.confirmDocx(req, scope, signal)
+      : opts?.confirm ? await opts.confirm(req) : !opts?.confirmDocx;
+    if (!decision) return { approved: false as const };
+    const assertCurrent = () => {
+      if (signal?.aborted) throw new Error(cancelled().error);
+      if (scope && !scope.isCurrent()) throw new Error("The approved Word working copy closed or changed. Read the current working copy again.");
+      if (typeof decision === "function") decision();
+    };
+    assertCurrent();
+    return {
+      approved: true as const,
+      sessionId,
+      context: scope || signal || typeof decision === "function" ? {
+        ...context,
+        ...(signal ? { signal } : {}),
+        assertApproved: () => {
+          assertCurrent();
+          if (!mutationAllowed()) throw new Error(cancelled().error);
+        },
+      } : context,
+    };
+  };
 
   return {
     get_docx_workspace_context: {
@@ -1972,7 +2036,7 @@ export function createDocxTools(
       },
     },
     reveal_docx_working_copy: {
-      description: "Request that the product show the writable Word working copy and optionally locate a current paragraph. Uses the existing navigation/follow state; when following is paused the target is queued until the user resumes. This does not edit or save.",
+      description: "Show the Word working copy. To locate a paragraph, pass its paragraph_ref and expected_revision from a live read. If following is paused, navigation waits until it resumes.",
       inputSchema: { type: "object" as const, properties: {
         session_id: DOCX_SESSION_SCHEMA,
         paragraph_ref: { type: "string", minLength: 1 },
@@ -1984,7 +2048,7 @@ export function createDocxTools(
         try {
           const expectedRevision = input.expected_revision === undefined ? undefined : docxRevision(input.expected_revision);
           if (expectedRevision === null) throw new Error("expected_revision must be a non-negative session revision.");
-          if (input.paragraph_ref && expectedRevision === undefined) throw new Error("Locating a paragraph requires its expected_revision.");
+          if (input.paragraph_ref && expectedRevision === undefined) throw new Error("Use read_docx_document to get the paragraph_ref and expected_revision before locating it.");
           return await host.revealWorkingCopy({ sessionId: optionalString(input, "session_id"),
             paragraphRef: optionalString(input, "paragraph_ref"), ...(expectedRevision === undefined ? {} : { expectedRevision }) });
         } catch (error) { return { error: String(error) }; }
@@ -1993,20 +2057,15 @@ export function createDocxTools(
     prepare_docx_fonts: {
       description: "Refresh the bound Word session through the product's existing font service and return actual font resolution and measurement status. An available family or completed refresh does not by itself mean every face is ready or journal requirements pass.",
       inputSchema: { type: "object" as const, properties: { session_id: DOCX_SESSION_SCHEMA }, required: [], additionalProperties: false },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.prepareFonts) return { unavailable: true, error: "Word font preparation is unavailable." };
         if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-        const sessionId = optionalString(input, "session_id");
-        if (opts?.confirm && !(await opts.confirm({
-          tool: "prepare_docx_fonts",
-          summary: sessionId
-            ? `Refresh fonts for DOCX session ${sessionId}`
-            : "Refresh fonts for the active Word working copy",
-          ...(sessionId ? { path: `DOCX#${sessionId}` } : {}),
-        }))) return declined("prepare_docx_fonts");
-        if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
         try {
-          const result = await host.prepareFonts(sessionId);
+          const approval = await authorize({ tool: "prepare_docx_fonts", summary: "Refresh fonts for the Word working copy",
+            docxTarget: { sessionId: optionalString(input, "session_id") } }, signal);
+          if (!approval.approved) return declined("prepare_docx_fonts");
+          if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
+          const result = await host.prepareFonts(approval.sessionId);
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
           return result;
         } catch (error) { return unavailableOrError(error); }
@@ -2015,20 +2074,15 @@ export function createDocxTools(
     export_docx_document: {
       description: "Export the current live Word working copy through the same download operation as the user. Returns the exported session revision and output receipt. Export does not save a Workbench baseline or run a check.",
       inputSchema: { type: "object" as const, properties: { session_id: DOCX_SESSION_SCHEMA }, required: [], additionalProperties: false },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.exportDocument) return { unavailable: true, error: "Word export is unavailable." };
         if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-        const sessionId = optionalString(input, "session_id");
-        if (opts?.confirm && !(await opts.confirm({
-          tool: "export_docx_document",
-          summary: sessionId
-            ? `Export DOCX session ${sessionId}`
-            : "Export the active Word working copy",
-          ...(sessionId ? { path: `DOCX#${sessionId}` } : {}),
-        }))) return declined("export_docx_document");
-        if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
         try {
-          const result = await host.exportDocument(sessionId);
+          const approval = await authorize({ tool: "export_docx_document", summary: "Export the Word working copy",
+            docxTarget: { sessionId: optionalString(input, "session_id") } }, signal);
+          if (!approval.approved) return declined("export_docx_document");
+          if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
+          const result = await host.exportDocument(approval.sessionId);
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
           return result;
         } catch (error) { return unavailableOrError(error); }
@@ -2195,7 +2249,7 @@ export function createDocxTools(
         required: ["paragraph_ref", "expected_revision", "range", "expected_text", "replacement"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.replaceTextRange)
           return { unavailable: true, error: "Safe DOCX text-range editing is unavailable." };
         if (!mutationAllowed()) return cancelled();
@@ -2221,17 +2275,19 @@ export function createDocxTools(
             expectedText: input.expected_text,
             replacement: input.replacement,
           };
-          if (opts?.confirm && !(await opts.confirm({
+          const approval = await authorize({
             tool: "replace_docx_text_range",
             summary: `Replace text in DOCX paragraph ${paragraphRef}`,
-            path: `DOCX#${paragraphRef}`,
-            diff: { path: `DOCX#${paragraphRef}`, oldText: input.expected_text, newText: input.replacement },
-          }))) return {
+            docxTarget: { sessionId, paragraphRef, revision: expectedRevision },
+            diff: { oldText: input.expected_text, newText: input.replacement },
+            ...(input.replacement.trim() ? { continuousEdit: true } : {}),
+          }, signal);
+          if (!approval.approved) return {
             message: "The user declined this change.", declined: true as const,
             status: "declined" as const, tool: "replace_docx_text_range",
           };
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-          return await host.replaceTextRange(request, context);
+          return await host.replaceTextRange({ ...request, ...(approval.sessionId ? { sessionId: approval.sessionId } : {}) }, approval.context);
         } catch (error) {
           return { error: String(error) };
         }
@@ -2329,7 +2385,7 @@ export function createDocxTools(
         required: ["paragraph_ref", "expected_revision", "latex"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.writeEquation) return { unavailable: true, error: "DOCX equation writing is unavailable." };
         if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
         try {
@@ -2349,13 +2405,16 @@ export function createDocxTools(
             ...(objectRef ? { objectRef, expectedFingerprint, ...(input.adopt_source === undefined ? {} : { adoptSource: input.adopt_source as boolean }) } : { offset: Number(input.offset) }),
             ...(input.display === undefined ? {} : { display: input.display as boolean }),
           };
-          if (opts?.confirm && !(await opts.confirm({
+          const approval = await authorize({
             tool: "write_docx_equation",
             summary: `${objectRef ? "Replace" : "Insert"} an editable Word equation at ${paragraphRef}`,
-            diff: { path: paragraphRef, oldText: objectRef ? `Equation ${objectRef}, fingerprint ${expectedFingerprint}` : "", newText: JSON.stringify({ latex, macros: request.macros ?? "", display: request.display ?? (objectRef ? "retain existing placement" : false) }, null, 2) },
-          }))) return declined("write_docx_equation");
+            docxTarget: { sessionId: request.sessionId, paragraphRef, revision: expectedRevision },
+            diff: { oldText: objectRef ? `Equation ${objectRef}, fingerprint ${expectedFingerprint}` : "", newText: JSON.stringify({ latex, macros: request.macros ?? "", display: request.display ?? (objectRef ? "retain existing placement" : false) }, null, 2) },
+            ...(!request.adoptSource ? { continuousEdit: true } : {}),
+          }, signal);
+          if (!approval.approved) return declined("write_docx_equation");
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-          return await host.writeEquation(request, context);
+          return await host.writeEquation({ ...request, ...(approval.sessionId ? { sessionId: approval.sessionId } : {}) }, approval.context);
         } catch (error) { return unavailableOrError(error); }
       },
     },
@@ -2381,25 +2440,19 @@ export function createDocxTools(
         required: ["target_id", "expected_revision", "text"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!mutationAllowed()) return cancelled();
         try {
           const targetId = stringField(input, "target_id");
           const text = stringField(input, "text");
           const before = await host.inspectTarget(targetId);
-          if (
-            opts?.confirm &&
-            !(await opts.confirm({
-              tool: "apply_docx_suggestion",
-              summary: `Apply a DOCX suggestion to ${before.filename} at ${before.paragraphRef}`,
-              path: `${before.filename}#${before.paragraphRef}`,
-              diff: {
-                path: `${before.filename}#${before.paragraphRef}`,
-                oldText: before.text,
-                newText: text,
-              },
-            }))
-          ) {
+          const approval = await authorize({
+            tool: "apply_docx_suggestion",
+            summary: `Apply a DOCX suggestion to ${before.filename} at ${before.paragraphRef}`,
+            docxTarget: { sessionId: before.sessionId, filename: before.filename, paragraphRef: before.paragraphRef, revision: before.revision },
+            diff: { oldText: before.text, newText: text },
+          }, signal);
+          if (!approval.approved) {
             return {
               message: "The user declined this change.",
               declined: true as const,
@@ -2415,7 +2468,7 @@ export function createDocxTools(
               expectedRevision: Number(input.expected_revision),
               text,
             },
-            context,
+            approval.context,
           );
         } catch (error) {
           return { error: String(error) };
@@ -2499,7 +2552,7 @@ export function createDocxTools(
         required: ["paragraph_ref", "expected_revision"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!mutationAllowed()) return cancelled();
         if (context?.signal?.aborted) return cancelled();
         const expectedRevision = docxRevision(input.expected_revision);
@@ -2509,14 +2562,15 @@ export function createDocxTools(
         const font = input.font as DocxFontFormatWrite | undefined;
         const paragraph = input.paragraph as DocxParagraphFormatWrite | undefined;
         const paragraphRef = stringField(input, "paragraph_ref");
-        const sessionId = optionalString(input, "session_id");
+        let sessionId = optionalString(input, "session_id");
+        let writeContext = context;
         try {
           const item = docxFormatItem(input);
           const objectFormat = item.objectFormat;
           if (item.range ? !host.formatBatch : objectFormat ? !host.formatObject : !host.formatParagraph) {
             return { unavailable: true, error: "Live DOCX formatting is unavailable for the requested scope." };
           }
-          if (opts?.confirm) {
+          if (needsApproval) {
             if (!host.readFormat) {
               return {
                 unavailable: true,
@@ -2527,16 +2581,16 @@ export function createDocxTools(
             const oldFormat = objectFormat ? before.objects : before.paragraph
               ? { font: before.paragraph.font, paragraph: before.paragraph.paragraph }
               : {};
-            if (!(await opts.confirm({
+            const approval = await authorize({
               tool: "apply_docx_format",
               summary: `Format a DOCX ${objectFormat?.kind ?? "paragraph"} in ${before.document.filename} at ${paragraphRef}`,
-              path: `${before.document.filename}#${paragraphRef}`,
+              docxTarget: { sessionId: before.document.sessionId, filename: before.document.filename, paragraphRef, revision: expectedRevision },
               diff: {
-                path: `${before.document.filename}#${paragraphRef}`,
                 oldText: JSON.stringify(oldFormat, null, 2),
                 newText: JSON.stringify(item, null, 2),
               },
-            }))) {
+            }, signal);
+            if (!approval.approved) {
               return {
                 message: "The user declined this format change.",
                 declined: true as const,
@@ -2544,19 +2598,21 @@ export function createDocxTools(
                 tool: "apply_docx_format",
               };
             }
+            sessionId = approval.sessionId;
+            writeContext = approval.context;
           }
           if (!mutationAllowed()) return cancelled();
           if (context?.signal?.aborted) return cancelled();
-          if (item.range && host.formatBatch) return await host.formatBatch(sessionId, expectedRevision, [item], context);
+          if (item.range && host.formatBatch) return await host.formatBatch(sessionId, expectedRevision, [item], writeContext);
           if (objectFormat && host.formatObject) {
-            return await host.formatObject(sessionId, paragraphRef, expectedRevision, objectFormat, context);
+            return await host.formatObject(sessionId, paragraphRef, expectedRevision, objectFormat, writeContext);
           }
           return await host.formatParagraph!(
             sessionId,
             paragraphRef,
             expectedRevision,
             { ...(font ? { font } : {}), ...(paragraph ? { paragraph } : {}) },
-            context,
+            writeContext,
           );
         } catch (error) {
           return unavailableOrError(error);
@@ -2578,7 +2634,7 @@ export function createDocxTools(
           } },
         },
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.formatBatch) return { unavailable: true, error: "Atomic DOCX formatting is unavailable." };
         if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
         try {
@@ -2589,18 +2645,23 @@ export function createDocxTools(
             if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("A DOCX format operation must be an object.");
             return docxFormatItem(item as Record<string, unknown>);
           });
-          const sessionId = optionalString(input, "session_id");
-          if (opts?.confirm) {
+          let sessionId = optionalString(input, "session_id");
+          let writeContext = context;
+          if (needsApproval) {
             if (!host.readFormat) return { unavailable: true, error: "Format approval requires live DOCX formatting reads." };
             const before = await host.readFormat(sessionId, { kind: "overview" });
-            if (!(await opts.confirm({ tool: "apply_docx_format_batch",
+            const approval = await authorize({ tool: "apply_docx_format_batch",
               summary: `Apply ${operations.length} DOCX format operations in ${before.document.filename}`,
-              path: before.document.filename, diff: { path: before.document.filename,
+              docxTarget: { sessionId: before.document.sessionId, filename: before.document.filename, revision: expectedRevision },
+              diff: {
                 oldText: JSON.stringify(before, null, 2), newText: JSON.stringify(operations, null, 2) },
-            }))) return declined("apply_docx_format_batch");
+            }, signal);
+            if (!approval.approved) return declined("apply_docx_format_batch");
+            sessionId = approval.sessionId;
+            writeContext = approval.context;
           }
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-          return await host.formatBatch(sessionId, expectedRevision, operations, context);
+          return await host.formatBatch(sessionId, expectedRevision, operations, writeContext);
         } catch (error) { return unavailableOrError(error); }
       },
     },
@@ -2614,7 +2675,7 @@ export function createDocxTools(
           style_ids: { type: "array", minItems: 1, maxItems: 100, uniqueItems: true, items: { type: "string", minLength: 1 } },
         },
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.importTemplateStyles) return { unavailable: true, error: "DOCX template style import is unavailable." };
         if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
         try {
@@ -2627,12 +2688,14 @@ export function createDocxTools(
             throw new Error("Supply one to one hundred unique template style IDs.");
           }
           const styleIds = input.style_ids as string[];
-          if (opts?.confirm && !(await opts.confirm({ tool: "import_docx_template_styles",
+          const approval = await authorize({ tool: "import_docx_template_styles",
             summary: `Import ${styleIds.length} style definitions from template ${template}`,
-            diff: { path: template, oldText: "Existing manuscript styles", newText: JSON.stringify({ template, styleIds }, null, 2) },
-          }))) return declined("import_docx_template_styles");
+            docxTarget: { sessionId: optionalString(input, "session_id"), revision: expectedRevision },
+            diff: { oldText: "Existing manuscript styles", newText: JSON.stringify({ template, styleIds }, null, 2) },
+          }, signal);
+          if (!approval.approved) return declined("import_docx_template_styles");
           if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
-          return await host.importTemplateStyles(optionalString(input, "session_id"), template, styleIds, expectedRevision, context);
+          return await host.importTemplateStyles(approval.sessionId, template, styleIds, expectedRevision, approval.context);
         } catch (error) { return unavailableOrError(error); }
       },
     },
@@ -2789,7 +2852,7 @@ export function createDocxTools(
         required: ["expected_revision"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.saveDocument) {
           return { unavailable: true, error: "Live DOCX saving is unavailable." };
         }
@@ -2800,10 +2863,14 @@ export function createDocxTools(
           return { error: "expected_revision must be the non-negative session revision to save." };
         }
         try {
+          const approval = await authorize({ tool: "save_docx_document", summary: `Save working copy revision ${expectedRevision}`,
+            docxTarget: { sessionId: optionalString(input, "session_id"), revision: expectedRevision } }, signal);
+          if (!approval.approved) return declined("save_docx_document");
+          if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
           return await host.saveDocument(
-            optionalString(input, "session_id"),
+            approval.sessionId,
             expectedRevision,
-            context,
+            approval.context,
           );
         } catch (error) {
           return unavailableOrError(error);
@@ -2822,7 +2889,7 @@ export function createDocxTools(
         required: ["template"],
         additionalProperties: false,
       },
-      execute: async (input: Record<string, unknown>) => {
+      execute: async (input: Record<string, unknown>, signal?: AbortSignal) => {
         if (!host.checkTemplate) {
           return { unavailable: true, error: "Explicit DOCX template checking is unavailable." };
         }
@@ -2833,10 +2900,14 @@ export function createDocxTools(
           return { error: "template must be an explicit world version ID." };
         }
         try {
+          const approval = await authorize({ tool: "check_docx_template", summary: `Check the saved Word working copy against template ${template}`,
+            docxTarget: { sessionId: optionalString(input, "session_id"), templateVersionId: template } }, signal);
+          if (!approval.approved) return declined("check_docx_template");
+          if (!mutationAllowed() || context?.signal?.aborted) return cancelled();
           return await host.checkTemplate(
-            optionalString(input, "session_id"),
+            approval.sessionId,
             template,
-            context,
+            approval.context,
           );
         } catch (error) {
           return unavailableOrError(error);

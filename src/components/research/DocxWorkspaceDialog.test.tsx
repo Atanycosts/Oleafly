@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => ({
   findRenderer: vi.fn(),
   applySuggestion: vi.fn(),
   registerAgentSession: vi.fn(),
+  revokeWordApproval: vi.fn(),
   updateAgentSession: vi.fn(),
   unregisterAgentSession: vi.fn(),
   editorMounts: [] as { document: Uint8Array; mode: "edit" | "view" | "suggesting"; colorMode?: string }[],
@@ -146,6 +147,7 @@ vi.mock("@/lib/ai-inline", () => ({ runInlineCompletion: mocks.runInlineCompleti
 vi.mock("@/lib/docx-session", () => ({ createDocxSession: mocks.createSession }));
 vi.mock("@/lib/docx-agent-host", () => ({
   registerDocxAgentSession: mocks.registerAgentSession,
+  revokeDocxTurnApproval: mocks.revokeWordApproval,
   updateDocxAgentSession: mocks.updateAgentSession,
   unregisterDocxAgentSession: mocks.unregisterAgentSession,
 }));
@@ -560,6 +562,7 @@ it("publishes the viewed revision and live selection separately from original re
     selection: { revision: "1", paraId: "para-first" } });
 
   await chooseMaterialView(enEditor.materials.docxOriginal);
+  expect(mocks.revokeWordApproval).toHaveBeenCalledWith(mocks.registerAgentSession.mock.calls[0][0].sessionId);
   expect(current()).toMatchObject({ role: "original", revision: SOURCE.source_sha256,
     selection: { revision: SOURCE.source_sha256, paraId: "para-first" } });
   expect(current().sessionId).toBeUndefined();
@@ -1723,6 +1726,7 @@ describe("DocxWorkspaceDialog editing lifecycle", () => {
     act(() => harness.setRevision(1));
     fireEvent.click(screen.getByRole("button", { name: text.save }));
     const sessionId = mocks.registerAgentSession.mock.calls[0][0].sessionId;
+    expect(mocks.revokeWordApproval).toHaveBeenCalledWith(sessionId);
     await waitFor(() =>
       expect(mocks.updateAgentSession).toHaveBeenCalledWith(
         sessionId,

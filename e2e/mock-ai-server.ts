@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 
 type SequenceArgs = Record<string, unknown> | ((request: Record<string, unknown>) => Record<string, unknown>);
 type ScriptedReply = string | { name: string; args: Record<string, unknown> };
+type Responder = (request: Record<string, unknown>) => ScriptedReply | Promise<ScriptedReply>;
 
 export interface MockAiServer {
   url: string;
@@ -10,7 +11,7 @@ export interface MockAiServer {
   setStreamDelay: (milliseconds: number) => void;
   setToolCall: (call: { name: string; args: Record<string, unknown>; then: string } | null) => void;
   setToolSequence: (calls: Array<{ name: string; args: SequenceArgs }>, then: string) => void;
-  setResponder: (respond: (request: Record<string, unknown>) => ScriptedReply) => void;
+  setResponder: (respond: Responder) => void;
   requestCount: () => number;
   requestBodies: () => string[];
   resetRequests: () => void;
@@ -22,7 +23,7 @@ export async function startMockAiServer(): Promise<MockAiServer> {
   let toolCall: { name: string; args: Record<string, unknown>; then: string } | null = null;
   let sequence: Array<{ name: string; args: SequenceArgs }> | null = null;
   let sequenceReply = "";
-  let respond: ((request: Record<string, unknown>) => ScriptedReply) | null = null;
+  let respond: Responder | null = null;
   let requests = 0;
   let bodies: string[] = [];
 
@@ -145,7 +146,7 @@ export async function startMockAiServer(): Promise<MockAiServer> {
 
         const request = JSON.parse(body);
         const toolResults = (request.messages ?? []).filter((message: { role?: string }) => message.role === "tool").length;
-        const scripted = respond?.(request);
+        const scripted = await respond?.(request);
         const next = sequence?.[toolResults];
         const call = respond ? (typeof scripted === "string" ? null : scripted) : next ?? (hasToolResult ? null : toolCall);
         if (call) {

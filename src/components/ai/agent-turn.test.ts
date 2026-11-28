@@ -202,16 +202,24 @@ function harness(
   extra: Partial<Parameters<typeof runAgentHarness>[0]> = {},
 ) {
   const posted: { callId: string; output: unknown }[] = [];
+  const pending = new Set(events.filter((event) => event.kind === "toolRequest").map((event) => event.id));
+  let settleTools!: () => void;
+  const toolsDone = new Promise<void>((resolve) => { settleTools = resolve; });
   mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === "agent_tool_result") {
       posted.push({ callId: args.callId as string, output: args.output });
+      pending.delete(args.callId as string);
+      if (!pending.size) settleTools();
       return;
     }
     if (command !== "agent_run") return;
     const channel = args.onEvent as { onmessage: ((event: AgentEvent) => void) | null };
-    for (const event of events) channel.onmessage?.(event);
+    for (const event of events) {
+      channel.onmessage?.(event);
+      if (event.kind === "toolRequestExpired") pending.delete(event.id);
+    }
+    if (pending.size) await toolsDone;
     channel.onmessage?.({ kind: "runEnd" });
-    await new Promise((resolve) => setTimeout(resolve, 0));
     return { text: "", usage: { input: 0, output: 0 }, steps: 1, stopped_at_cap: false, error: null };
   });
 
@@ -291,7 +299,7 @@ describe("harness", () => {
     );
     await h.run();
 
-    expect(execute).toHaveBeenCalledWith({ path: "main.tex" });
+    expect(execute).toHaveBeenCalledWith({ path: "main.tex" }, expect.any(AbortSignal));
     expect(h.posted).toEqual([
       { callId: "c1", output: { output: '{"ok":true}', images: [] } },
     ]);
@@ -452,46 +460,30 @@ describe("harness", () => {
       t: { execute },
     } as unknown as ToolSet);
     await h.run();
-    expect(execute).toHaveBeenCalledWith({});
+    expect(execute).toHaveBeenCalledWith({}, expect.any(AbortSignal));
   });
 
   it("passes queued vision images along with the tool output", async () => {
-    const posted: unknown[] = [];
-    mocks.invoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
-      if (command === "agent_tool_result") {
-        posted.push(args.output);
-        return;
-      }
-      const channel = args.onEvent as { onmessage: ((event: AgentEvent) => void) | null };
-      channel.onmessage?.({ kind: "toolRequest", id: "c1", name: "verify", arguments: "{}" });
-      channel.onmessage?.({ kind: "runEnd" });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      return { text: "", usage: { input: 0, output: 0 }, steps: 1, stopped_at_cap: false, error: null };
-    });
+    const h = harness([{ kind: "toolRequest", id: "c1", name: "verify", arguments: "{}" }],
+      { verify: { execute: async () => "checked" } },
+      { takePendingImages: () => ["data:image/png;base64,AA"] });
+    await h.run();
+    expect(h.posted).toEqual([{ callId: "c1", output: { output: "checked", images: ["data:image/png;base64,AA"] } }]);
+  });
 
-    await runAgentHarness({
-      system: "sys",
-      messages: [{ role: "user", content: "hi" }],
-      tools: { verify: { execute: async () => "checked" } } as unknown as ToolSet,
-      signal: new AbortController().signal,
-      takePendingImages: () => ["data:image/png;base64,AA"],
-      handlers: {
-        onActivity: vi.fn(),
-        onThinking: vi.fn(),
-        onText: vi.fn(),
-        onReasoningStart: vi.fn(),
-        onReasoningDelta: vi.fn(),
-        onReasoningEnd: vi.fn(),
-        onToolCall: vi.fn(),
-        onToolResult: vi.fn(),
-        onUsage: vi.fn(),
-        onStep: vi.fn(),
-        onRetry: vi.fn(),
-        onSubagentUpdate: vi.fn(),
-      },
+  it("does not execute an expired request after pre-tool work, and runs its successor", async () => {
+    const execute = vi.fn(async () => ({ ok: true }));
+    const h = harness([
+      { kind: "toolRequest", id: "tool-1-0-a", name: "edit", arguments: '{"old":true}' },
+      { kind: "toolRequestExpired", id: "tool-1-0-a" },
+      { kind: "toolRequest", id: "tool-1-1-b", name: "edit", arguments: '{"old":false}' },
+    ], { edit: { execute } });
+    await h.run();
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ old: false }, expect.any(AbortSignal));
+    expect(h.posted.map((reply) => reply.callId)).toEqual(["tool-1-1-b"]);
+    expect(h.handlers.onToolResult).toHaveBeenCalledWith({
+      id: "tool-1-0-a", name: "edit", output: { error: expect.stringContaining("ended") },
     });
-
-    expect(posted).toEqual([{ output: "checked", images: ["data:image/png;base64,AA"] }]);
   });
 
   it("forwards step and retry progress for the thinking label", async () => {

@@ -246,6 +246,7 @@ export interface AgentToolRequest {
   id: string;
   name: string;
   arguments: string;
+  signal?: AbortSignal;
 }
 
 export interface AgentToolOutput {
@@ -271,18 +272,31 @@ export async function runViaBackend(
 ): Promise<AgentRunOutcome> {
   const channel = new Channel<AgentEvent>();
   const drain = channelDrain();
+  const pending = new Map<string, AbortController>();
+  const abortPending = () => {
+    for (const controller of pending.values()) controller.abort();
+    pending.clear();
+  };
   let replyTo = "";
   channel.onmessage = (event) => {
     if (event.kind === "runEnd") {
+      abortPending();
       drain.settle();
       return;
     }
     if (signal?.aborted) return;
+    if (event.kind === "toolRequestExpired") {
+      pending.get(event.id)?.abort();
+      pending.delete(event.id);
+    }
     if (event.kind === "toolRequest") {
+      const controller = new AbortController();
+      pending.set(event.id, controller);
       const call: AgentToolRequest = {
         id: event.id,
         name: event.name,
         arguments: event.arguments,
+        signal: controller.signal,
       };
       void handlers
         .onToolRequest(call)
@@ -290,18 +304,19 @@ export async function runViaBackend(
           output: JSON.stringify({ error: String(error) }),
         }))
         .then((output) => {
-          if (signal?.aborted) return;
+          if (controller.signal.aborted || signal?.aborted) return;
           return invoke("agent_tool_result", {
             requestId: replyTo,
             callId: call.id,
             output: { output: output.output, images: output.images ?? [] },
           }).catch(() => {});
-        });
+        }).finally(() => { pending.delete(call.id); });
       return;
     }
     handlers.onEvent(event);
   };
 
+  signal?.addEventListener("abort", abortPending, { once: true });
   try {
     return await invokeRun<AgentRunOutcome>("agent_run", {
       args: {
@@ -322,6 +337,8 @@ export async function runViaBackend(
     });
   } finally {
     channel.onmessage = () => {};
+    signal?.removeEventListener("abort", abortPending);
+    abortPending();
   }
 }
 

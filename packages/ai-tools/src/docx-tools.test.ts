@@ -611,9 +611,8 @@ describe("DOCX business tools", () => {
     expect(confirm).toHaveBeenCalledWith({
       tool: "apply_docx_suggestion",
       summary: "Apply a DOCX suggestion to paper.docx at para-1",
-      path: "paper.docx#para-1",
+      docxTarget: { sessionId: "s1", filename: "paper.docx", paragraphRef: "para-1", revision: 2 },
       diff: {
-        path: "paper.docx#para-1",
         oldText: "Text",
         newText: "Changed",
       },
@@ -771,8 +770,8 @@ describe("DOCX business tools", () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
       tool: "apply_docx_format",
       summary: "Format a DOCX paragraph in paper.docx at para-1",
+      docxTarget: { sessionId: "s1", filename: "paper.docx", paragraphRef: "para-1", revision: 2 },
       diff: expect.objectContaining({
-        path: "paper.docx#para-1",
         oldText: expect.stringContaining('"alignment": "Left"'),
         newText: expect.stringContaining('"name": "Arial"'),
       }),
@@ -860,7 +859,8 @@ describe("DOCX business tools", () => {
     }));
     const api = host({ saveDocument, checkTemplate });
     const controller = new AbortController();
-    const tools = createDocxTools(api, { signal: controller.signal });
+    const confirm = vi.fn(async () => true);
+    const tools = createDocxTools(api, { signal: controller.signal, confirm });
 
     expect(await tools.save_docx_document.execute({
       session_id: "s1", expected_revision: 3,
@@ -871,6 +871,10 @@ describe("DOCX business tools", () => {
       template: "world-v7",
       check: { project_id: "paper" },
     });
+    expect(confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      tool: "check_docx_template",
+      docxTarget: { sessionId: "s1", templateVersionId: "world-v7" },
+    }));
     expect(saveDocument).toHaveBeenCalledWith(
       "s1",
       3,

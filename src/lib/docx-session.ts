@@ -159,6 +159,8 @@ export type DocxApplyResult =
 
 export interface DocxSession {
   revision(): number;
+  isEditing?(): boolean;
+  subscribeEditingMode?(listener: () => void): AutomationUnsubscribe;
   readVersion?(): string;
   /** Body paragraph handles in reading order, without reading paragraph content. */
   listParagraphHandles(): readonly AutomationHandle<"paragraph">[];
@@ -2594,6 +2596,16 @@ export function createDocxSession(editor: DocxEditorInstance): DocxSession {
   const { host, session } = bindDocxFormatSession(editor);
   return {
     ...session,
+    isEditing: () => editor.surface?.editingMode() === "edit",
+    subscribeEditingMode(listener) {
+      let mode = editor.getEditingMode();
+      return editor.on("selectionChange", () => {
+        const next = editor.getEditingMode();
+        if (next === mode) return;
+        mode = next;
+        listener();
+      });
+    },
     writeEquation(input, compiled) {
       const surface = editor.surface;
       if (!surface) return { ok: false, code: "unsupported-target", changed: false,

@@ -149,6 +149,15 @@ working copy. To bring in a separate file, import it or export to a new filename
 This protects product write paths; it does not lock files against external apps
 or shell commands.
 
+In ordinary chat, choose **Apply** for one edit or **Auto-apply this turn** to
+allow text replacements and native equation edits in the visible draft.
+**Stop auto-apply** returns that turn to individual approvals and keeps the
+edits already applied. Leaving the working copy, switching chats or editing
+modes, starting a save, or stopping the turn ends the authorization. Clearing
+text, adopting an equation's source, formatting, saving, exporting and checking
+a template are outside this grant. To locate an edit, click the draft name on
+its approval card.
+
 After saving, the Agent can list fields, cross-references and captions to review
 in Word or WPS. The list describes stored results where available; it does not
 recalculate fields or numbering.

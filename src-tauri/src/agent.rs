@@ -1255,8 +1255,10 @@ fn webview_tool_runner(
             }
             let _guard = PendingToolGuard {
                 handle: handle.clone(),
-                key: key.clone(),
+                key,
                 generation,
+                reply_id: reply_id.clone(),
+                tool_sink: tool_sink.clone(),
             };
             if tool_sink
                 .send(AgentEvent::ToolRequest {
@@ -1400,12 +1402,18 @@ struct PendingToolGuard {
     handle: tauri::AppHandle,
     key: String,
     generation: u64,
+    reply_id: String,
+    tool_sink: tauri::ipc::Channel<AgentEvent>,
 }
 
 impl Drop for PendingToolGuard {
     fn drop(&mut self) {
         let state = self.handle.state::<AgentState>();
-        remove_pending_tool(state.inner(), &self.key, self.generation);
+        if remove_pending_tool(state.inner(), &self.key, self.generation) {
+            let _ = self.tool_sink.send(AgentEvent::ToolRequestExpired {
+                id: self.reply_id.clone(),
+            });
+        }
     }
 }
 
@@ -1447,7 +1455,7 @@ fn tool_reply_id(generation: u64, sequence: u64, provider_call_id: &str) -> Stri
     format!("tool-{generation}-{sequence}-{provider_call_id}")
 }
 
-fn remove_pending_tool(state: &AgentState, key: &str, generation: u64) {
+fn remove_pending_tool(state: &AgentState, key: &str, generation: u64) -> bool {
     let mut pending = lock_or_recover(&state.pending_tools);
     let owned = pending
         .get(key)
@@ -1456,6 +1464,7 @@ fn remove_pending_tool(state: &AgentState, key: &str, generation: u64) {
     if owned {
         pending.remove(key);
     }
+    owned
 }
 
 fn drop_pending_tools(state: &AgentState, request_id: &str, generation: Option<u64>) {

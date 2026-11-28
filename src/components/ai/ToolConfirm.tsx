@@ -1,7 +1,8 @@
-import { useEffect } from "react";
-import { CheckCircle2, FileText, Wrench, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { CheckCircle2, FileText, LocateFixed, ShieldCheck, Wrench, XCircle } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { Tooltip } from "@/components/ui/tooltip";
 import { InlineDiffPreview } from "@/components/editor/diff/InlineDiffPreview";
 import type { ToolApprovalRequest } from "@/lib/ai-tools";
 import { AiChrome, AiMark } from "@/components/ai/AiChrome";
@@ -44,6 +45,18 @@ function researchTaskDetails(req: ToolApprovalRequest): ResearchTaskApprovalDeta
   const details = task as Partial<ResearchTaskApprovalDetails>;
   if (typeof details.title !== "string" || typeof details.prompt !== "string") return null;
   return details as ResearchTaskApprovalDetails;
+}
+
+const WORD_ACTION_TOOLS = {
+  save_docx_document: "save",
+  check_docx_template: "check",
+  export_docx_document: "export",
+} as const;
+
+type WordAction = (typeof WORD_ACTION_TOOLS)[keyof typeof WORD_ACTION_TOOLS];
+
+function wordActionForTool(tool: string): WordAction | undefined {
+  return WORD_ACTION_TOOLS[tool as keyof typeof WORD_ACTION_TOOLS];
 }
 
 function ResearchTaskDetails({ task }: Readonly<{ task: ResearchTaskApprovalDetails }>) {
@@ -102,6 +115,7 @@ export function ToolConfirm({
   onReject,
   onApproveSession,
   onApproveProject,
+  onApproveWordTurn,
   sessionAutoApprove,
   embedded,
 }: Readonly<{
@@ -110,6 +124,7 @@ export function ToolConfirm({
   onReject: () => void;
   onApproveSession?: () => void;
   onApproveProject?: () => void;
+  onApproveWordTurn?: () => void;
   sessionAutoApprove?: boolean;
   embedded?: boolean;
 }>) {
@@ -121,6 +136,12 @@ export function ToolConfirm({
   const mcpApproval = mcpApprovalDetails(req);
   const researchTask = researchTaskDetails(req);
   const networkApproval = toolRisk(req.tool) === "network";
+  const wordEditApproval = !!req.docxTarget && !!req.diff;
+  const wordAction = req.docxTarget ? wordActionForTool(req.tool) : undefined;
+  const wordActionCopy = wordAction ? t(($) => $.ai.approval.wordActions, { returnObjects: true })[wordAction] : undefined;
+  const approveButtonLabel = onApproveWordTurn || wordEditApproval
+    ? t(($) => $.ai.approval.wordTurn.once)
+    : wordActionCopy?.confirm ?? t(($) => $.ai.approval.approve);
   let approvalLabel: string;
   if (commandApproval) {
     approvalLabel = t(($) => $.ai.approval.confirm.command);
@@ -130,11 +151,46 @@ export function ToolConfirm({
     approvalLabel = t(($) => $.ai.approval.confirm.researchTask);
   } else if (networkApproval) {
     approvalLabel = t(($) => $.ai.approval.confirm.internet);
+  } else if (wordActionCopy) {
+    approvalLabel = wordActionCopy.confirm;
+  } else if (wordEditApproval) {
+    approvalLabel = t(($) => $.ai.approval.confirm.wordEdit);
   } else {
     approvalLabel = t(($) => $.ai.approval.confirm.edit);
   }
-  const filePath = req.diff?.path ?? req.path;
-  const changeLine = req.diff ? firstChangedLine(req.diff.oldText, req.diff.newText) : null;
+  const docxTarget = req.docxTarget;
+  const docxLabel = docxTarget?.title ?? docxTarget?.filename;
+  const filePath = req.docxTarget ? undefined : req.diff?.path ?? req.path;
+  const changeLine = req.docxTarget
+    ? null
+    : req.diff
+      ? firstChangedLine(req.diff.oldText, req.diff.newText)
+      : null;
+  const diffPath = req.docxTarget ? req.docxTarget.filename ?? "word.docx" : req.diff?.path;
+  const canLocateInWord = Boolean(
+    docxTarget?.projectId && docxTarget.sessionId && docxTarget.revision !== undefined,
+  );
+  const [locatingInWord, setLocatingInWord] = useState(false);
+  const [locateError, setLocateError] = useState(false);
+
+  const locateInWord = async () => {
+    if (!docxTarget?.projectId || !docxTarget.sessionId || docxTarget.revision === undefined) return;
+    setLocatingInWord(true);
+    setLocateError(false);
+    try {
+      const { revealDocxWorkspaceTarget } = await import("@/lib/docx-agent-host");
+      await revealDocxWorkspaceTarget({
+        projectId: docxTarget.projectId,
+        sessionId: docxTarget.sessionId,
+        paragraphRef: docxTarget.paragraphRef,
+        sessionRevision: docxTarget.revision,
+      });
+    } catch {
+      setLocateError(true);
+    } finally {
+      setLocatingInWord(false);
+    }
+  };
 
   useEffect(() => {
     if (!filePath) return;
@@ -162,6 +218,10 @@ export function ToolConfirm({
     approvalHeadline = t(($) => $.ai.approval.headline.researchTask);
   } else if (networkApproval) {
     approvalHeadline = t(($) => $.ai.approval.headline.internet);
+  } else if (wordActionCopy) {
+    approvalHeadline = wordActionCopy.title;
+  } else if (wordEditApproval) {
+    approvalHeadline = t(($) => $.ai.approval.headline.wordEdit);
   } else {
     approvalHeadline = t(($) => $.ai.approval.headline.edit);
   }
@@ -185,10 +245,12 @@ export function ToolConfirm({
             </p>
           )}
           <div className="flex flex-wrap items-center gap-1.5">
-            <code className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium leading-none text-primary">
-              <Wrench className="size-3 shrink-0 opacity-70" aria-hidden />
-              {mcpApproval?.tool ?? req.tool}
-            </code>
+            {!docxTarget && (
+              <code className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium leading-none text-primary">
+                <Wrench className="size-3 shrink-0 opacity-70" aria-hidden />
+                {mcpApproval?.tool ?? req.tool}
+              </code>
+            )}
             {filePath && (
               <span className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/80 bg-muted/50 px-1.5 py-0.5 text-[0.6875rem] leading-none text-muted-foreground">
                 <FileText className="size-3 shrink-0 opacity-70" aria-hidden />
@@ -197,12 +259,78 @@ export function ToolConfirm({
                 </span>
               </span>
             )}
+            {docxTarget && (
+              canLocateInWord ? (
+                <Tooltip
+                  label={t(($) => $.ai.approval.locateInWordTitled, {
+                    name: docxLabel ?? t(($) => $.ai.approval.wordTarget),
+                  })}
+                  className="max-w-full min-w-0"
+                >
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-label={t(($) => $.ai.approval.locateInWordTitled, {
+                      name: docxLabel ?? t(($) => $.ai.approval.wordTarget),
+                    })}
+                    aria-busy={locatingInWord}
+                    data-testid="tool-confirm-locate-docx"
+                    disabled={locatingInWord}
+                    className="max-w-full min-w-0 px-1.5"
+                    onClick={() => void locateInWord()}
+                  >
+                    <FileText className="shrink-0 text-muted-foreground" aria-hidden />
+                    <span
+                      data-testid="tool-confirm-docx-target"
+                      className="truncate font-medium text-foreground/80"
+                    >
+                      {docxLabel ?? t(($) => $.ai.approval.wordTarget)}
+                    </span>
+                    <LocateFixed className="shrink-0 text-muted-foreground" aria-hidden />
+                  </Button>
+                </Tooltip>
+              ) : (
+                <span
+                  data-testid="tool-confirm-docx-target"
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-border/80 bg-muted/50 px-1.5 py-0.5 text-[0.6875rem] leading-none text-muted-foreground"
+                >
+                  <FileText className="size-3 shrink-0 opacity-70" aria-hidden />
+                  <span className="truncate font-medium text-foreground/80">
+                    {docxLabel ?? t(($) => $.ai.approval.wordTarget)}
+                  </span>
+                </span>
+              )
+            )}
+            {docxTarget?.paragraphRef && (
+              <span data-testid="tool-confirm-docx-paragraph" hidden>
+                {docxTarget.paragraphRef}
+              </span>
+            )}
             {changeLine != null && (
               <span className="rounded-md px-1 py-0.5 font-mono text-[0.625rem] text-muted-foreground">
                 {t(($) => $.ai.approval.line, { line: changeLine })}
               </span>
             )}
           </div>
+          {locateError && (
+            <p role="status" className="text-[0.6875rem] leading-snug text-destructive">
+              {t(($) => $.ai.approval.locateFailed)}
+            </p>
+          )}
+          {wordActionCopy && (
+            <p
+              data-testid="tool-confirm-docx-action"
+              className="select-text break-words text-xs text-muted-foreground"
+            >
+              {wordActionCopy.detail}
+            </p>
+          )}
+          {docxTarget && !wordEditApproval && !wordActionCopy && (
+            <p className="select-text break-words text-xs text-muted-foreground">
+              {req.summary}
+            </p>
+          )}
           {sessionAutoApprove && (
             <p className="text-[0.6875rem] leading-snug text-[#9B72CB] dark:text-[#c4a5e8]">
               {t(($) => $.ai.approval.sessionAutoApprove)}
@@ -265,22 +393,26 @@ export function ToolConfirm({
         </div>
       )}
 
-      {req.diff && (
+      {req.diff && diffPath && (
         <div className="overflow-hidden rounded-lg border border-border/80 bg-background shadow-inner">
-          <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-2.5 py-1.5">
-            <FileText className="size-3 text-muted-foreground" aria-hidden />
-            <span className="truncate font-mono text-[0.6875rem] text-muted-foreground" title={req.diff.path}>
-              {req.diff.path}
-            </span>
-            {changeLine != null && (
-              <span className="ml-auto shrink-0 text-[0.625rem] text-muted-foreground">
-                {t(($) => $.ai.approval.firstChange, { line: changeLine })}
+          {!docxTarget && (
+            <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-2.5 py-1.5">
+              <FileText className="size-3 text-muted-foreground" aria-hidden />
+              <span className="truncate font-mono text-[0.6875rem] text-muted-foreground" title={diffPath}>
+                {diffPath}
               </span>
-            )}
-          </div>
-          <div className="text-[0.75rem] leading-relaxed [&_.cm-editor]:bg-transparent [&_.cm-gutters]:bg-muted/30 [&_.cm-gutters]:border-border/50 [&_.cm-lineNumbers]:min-w-[2.25rem] [&_.cm-lineNumbers_.cm-gutterElement]:px-1.5 [&_.cm-lineNumbers_.cm-gutterElement]:text-[0.625rem] [&_.cm-lineNumbers_.cm-gutterElement]:text-muted-foreground/70">
+              {changeLine != null && (
+                <span className="ml-auto shrink-0 text-[0.625rem] text-muted-foreground">
+                  {t(($) => $.ai.approval.firstChange, { line: changeLine })}
+                </span>
+              )}
+            </div>
+          )}
+          <div
+            className={`text-[0.75rem] leading-relaxed [&_.cm-editor]:bg-transparent [&_.cm-gutters]:bg-muted/30 [&_.cm-gutters]:border-border/50 [&_.cm-lineNumbers]:min-w-[2.25rem] [&_.cm-lineNumbers_.cm-gutterElement]:px-1.5 [&_.cm-lineNumbers_.cm-gutterElement]:text-[0.625rem] [&_.cm-lineNumbers_.cm-gutterElement]:text-muted-foreground/70 ${docxTarget ? "[&_.cm-lineNumbers]:hidden" : ""}`}
+          >
             <InlineDiffPreview
-              path={req.diff.path}
+              path={diffPath}
               oldText={req.diff.oldText}
               newText={req.diff.newText}
               scrollToLine={changeLine ?? undefined}
@@ -289,7 +421,12 @@ export function ToolConfirm({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/50 pt-2.5">
+      {onApproveWordTurn && (
+        <p className="text-[0.6875rem] leading-snug text-muted-foreground">
+          {t(($) => $.ai.approval.wordTurn.scopeShort)}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
         <Button
           type="button"
           variant="ghost"
@@ -327,15 +464,35 @@ export function ToolConfirm({
             <CheckCircle2 className="size-3.5" /> {t(($) => $.ai.approval.alwaysAllow)}
           </Button>
         )}
-        <Button
-          type="button"
-          size="sm"
-          aria-label={t(($) => $.ai.approval.approve)}
-          data-testid="tool-confirm-approve"
-          onClick={onApprove}
-        >
-          <CheckCircle2 className="size-3.5" /> {t(($) => $.ai.approval.approve)}
-        </Button>
+        <div className="ml-auto flex items-center gap-2">
+          {onApproveWordTurn && (
+            <Tooltip
+              label={t(($) => $.ai.approval.wordTurn.scope)}
+              side="top"
+              wide
+              className="min-w-0"
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="tool-confirm-approve-word-turn"
+                onClick={onApproveWordTurn}
+              >
+                <ShieldCheck className="size-3.5" /> {t(($) => $.ai.approval.wordTurn.grant)}
+              </Button>
+            </Tooltip>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            aria-label={approveButtonLabel}
+            data-testid="tool-confirm-approve"
+            onClick={onApprove}
+          >
+            <CheckCircle2 className="size-3.5" /> {approveButtonLabel}
+          </Button>
+        </div>
       </div>
     </div>
   );

@@ -264,6 +264,15 @@ provides project fixture import, caret assertions, and retained-source SHA-256
 checks. Specs call the helpers for the UI and runtime paths they cover; the
 helpers are not standalone acceptance tests.
 
+### Word turn approval
+
+[147](tests/147-word-chat-continuous-approval.spec.ts) uses a scripted HTTP
+provider with the native chat, Word editor and local Workbench. The first edit
+asks, the second auto-applies, Save asks separately, and edits ask again after
+revocation. The test checks the live session, save receipt, retained DOCX bytes,
+and the unchanged project source hash. Run it with the packaged E2E app,
+Workbench Python and `./scripts/e2e.sh e2e/tests/147-word-chat-continuous-approval.spec.ts --retries=0`.
+
 ### Word save, check and roundtrip
 
 [148](tests/148-word-save-and-check.spec.ts) uses native WebView input and local

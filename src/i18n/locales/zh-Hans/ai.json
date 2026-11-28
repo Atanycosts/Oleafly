@@ -58,6 +58,7 @@
       "externalTool": "确认外部工具操作。",
       "internet": "确认互联网访问",
       "edit": "确认 AI 编辑",
+      "wordEdit": "确认 Word 编辑",
       "researchTask": "确认研究任务"
     },
     "headline": {
@@ -65,6 +66,7 @@
       "externalTool": "助手想要使用外部工具。",
       "internet": "助手想要访问互联网。",
       "edit": "助手想要修改你的文件。",
+      "wordEdit": "应用这处 Word 修改？",
       "researchTask": "助手想要创建研究任务。"
     },
     "mcpNote": "这会将以下参数发送到已配置的 MCP 服务器。",
@@ -77,6 +79,35 @@
     "arguments": "参数",
     "figureAlt": "图片预览",
     "firstChange": "第一处更改 · 第 {{line}} 行",
+    "wordTarget": "Word 工作稿",
+    "wordActions": {
+      "save": {
+        "title": "保存这份稿件？",
+        "confirm": "保存",
+        "detail": "在本项目中保存为新版本。"
+      },
+      "check": {
+        "title": "检查这份稿件的格式？",
+        "confirm": "检查格式",
+        "detail": "仅检查已保存的版本。"
+      },
+      "export": {
+        "title": "下载 DOCX 副本？",
+        "confirm": "下载 DOCX",
+        "detail": "副本包含未保存的修改，不会在项目中保存新版本。"
+      }
+    },
+    "locateInWord": "在工作稿中定位",
+    "locateInWordTitled": "在工作稿中定位 {{name}}",
+    "wordTurn": {
+      "grant": "本轮自动应用",
+      "once": "应用",
+      "scopeShort": "文字和公式 · 仅当前稿件",
+      "scope": "仅当前稿件的文字和公式。保存、导出和格式检查仍需确认。",
+      "active": "本轮已开启自动应用 · {{name}}",
+      "revoke": "停止自动应用"
+    },
+    "locateFailed": "无法在工作稿中定位这个位置。",
     "reject": "拒绝",
     "alwaysInProject": "在此项目中始终允许",
     "alwaysInProjectAriaLabel": "始终允许在此项目中使用",

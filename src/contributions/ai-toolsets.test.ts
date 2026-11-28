@@ -73,8 +73,9 @@ describe("AI toolset contributions", () => {
     expect(mocks.createDesktopApps).toHaveBeenCalledTimes(1);
   });
 
-  it("builds project tools with the chat options", () => {
-    const opts = { confirm: vi.fn(), onImage: vi.fn(), runId: () => "run-1" };
+  it("forwards Word approval and cancellation with the chat options", () => {
+    const opts = { confirm: vi.fn(), confirmDocx: vi.fn(), signal: new AbortController().signal,
+      onImage: vi.fn(), runId: () => "run-1" };
     expect(contribution("project-tools").create(opts)).toEqual({ project: true });
     expect(mocks.createOleafly).toHaveBeenCalledWith(opts);
   });

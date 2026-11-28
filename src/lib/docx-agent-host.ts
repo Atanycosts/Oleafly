@@ -5,6 +5,7 @@ import {
   docxReadForTool,
   DOCX_READ_MAX_CHARS,
   type DocxActivityDocument,
+  type DocxApprovalScope,
   type DocxDocumentRead,
   type DocxReadQuery,
   type DocxInlineAtom,
@@ -44,7 +45,9 @@ import type { CompiledDocxEquation } from "@/lib/docx-equation-conversion";
 import type { DocxApplyResult, DocxSession, DocxTarget } from "@/lib/docx-session";
 import type { DocxActivity, DocxDocumentIdentity } from "@/lib/docx-task-activity";
 import { useFilesStore } from "@/store/files";
-import { activeChatRun } from "@/components/ai/chat-run-registry";
+import { useDocxWorkspaceStore } from "@/store/docx-workspace";
+import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
+import { activeChatRun, revokeWordTurnApproval } from "@/components/ai/chat-run-registry";
 import { useAgentWorkspaceStore, type AgentExecutionOrigin, type AgentWorkspaceTarget } from "@/store/agent-workspace";
 
 export interface DocxAgentRegistration {
@@ -63,6 +66,7 @@ export interface DocxAgentRegistration {
   prepareFonts?(): Promise<unknown>;
   exportDocument?(): Promise<unknown>;
   readFormat?(query: DocxFormatReadQuery): Promise<DocxFormatReadResult>;
+  isContinuousEditBlocked?(): boolean;
   save?(request: {
     expectedRevision: number;
     signal?: AbortSignal;
@@ -97,6 +101,7 @@ export interface DocxAgentRegistration {
 }
 
 export interface RegisteredDocxSession extends DocxAgentRegistration {
+  readonly approvalKey: object;
   readonly baselineId: string;
   readonly savedRevision: number;
 }
@@ -301,7 +306,7 @@ export async function revealDocxWorkspaceTarget(target: AgentWorkspaceTarget, si
   if (target.projectId !== useFilesStore.getState().projectId) throw new Error("The Word navigation target belongs to another project.");
   const registration = registrationFor(target.sessionId);
   if (target.sessionRevision !== undefined && target.sessionRevision !== registration.session.revision()) {
-    throw new Error("The Word navigation target belongs to an earlier revision. Refresh the working copy context.");
+    throw new Error("The Word navigation target is stale. Read the current paragraph for a fresh reference and revision.");
   }
   if (!registration.reveal) throw new Error("Word navigation is unavailable for this working copy.");
   const paragraph = target.paragraphRef ? registration.session.listParagraphs().find((item) => item.handle.ref === target.paragraphRef) : undefined;
@@ -363,6 +368,45 @@ function registrationFor(sessionId?: string): RegisteredDocxSession {
     throw new Error(`DOCX session ${id} is not bound to the Agent for this project.`);
   }
   return registration;
+}
+
+function approvalScope(sessionId?: string): DocxApprovalScope {
+  const registration = registrationFor(sessionId);
+  const { appProjectId: projectId, sessionId: id, title, filename, session, approvalKey, baselineId } = registration;
+  const isCurrent = () => {
+    const current = sessions.get(id);
+    return useFilesStore.getState().projectId === projectId &&
+      current?.approvalKey === approvalKey && current.baselineId === baselineId;
+  };
+  return {
+    target: { projectId, sessionId: id, title, filename }, key: approvalKey, revision: () => session.revision(), isCurrent,
+    canContinue: () => {
+      const viewed = useAgentWorkspaceStore.getState().views[projectId];
+      return isCurrent() && useWorkspaceSurfaceStore.getState().active === "word" &&
+        viewed?.role === "working" && viewed.sessionId === id &&
+        !useDocxWorkspaceStore.getState().closingBlocked && !registration.isContinuousEditBlocked?.() &&
+        session.isEditing?.() === true;
+    },
+    subscribe(listener) {
+      const stops = [subscribeDocxAgentSessions(listener), useFilesStore.subscribe((next, previous) => {
+        if (next.projectId !== previous.projectId) listener();
+      }), useWorkspaceSurfaceStore.subscribe((next, previous) => {
+        if (next.active !== previous.active) listener();
+      }), useAgentWorkspaceStore.subscribe((next, previous) => {
+        const before = previous.views[projectId];
+        const after = next.views[projectId];
+        if (after?.role !== before?.role || after?.sessionId !== before?.sessionId) listener();
+      }), useDocxWorkspaceStore.subscribe((next, previous) => {
+        if (next.closingBlocked !== previous.closingBlocked) listener();
+      }), session.subscribeEditingMode?.(listener)];
+      return () => { for (const stop of stops) stop?.(); };
+    },
+  };
+}
+
+export function revokeDocxTurnApproval(sessionId: string): void {
+  const run = activeChatRun();
+  if (run?.wordApproval?.scope.target.sessionId === sessionId) revokeWordTurnApproval(run);
 }
 
 function targetView(
@@ -931,6 +975,7 @@ async function performEquationWrite(
   const write = registration.session.writeEquation;
   if (!write) throw new Error("LaTeX equation writing is unavailable for this working copy.");
   if (context?.signal?.aborted) throw new Error("The equation write was cancelled before conversion.");
+  context?.assertApproved?.();
   if (registration.session.revision() !== input.expectedRevision) return {
     ok: false, changed: false, code: "stale-target", message: "The equation revision changed. Read the current paragraph again.",
     revision: registration.session.revision(), document: state(registration), warnings: [],
@@ -957,16 +1002,18 @@ async function performEquationWrite(
   await beforeCommit?.();
   const latest = currentRegistration(registration);
   if (context?.signal?.aborted) throw new Error("The equation write was cancelled before mutation.");
+  context?.assertApproved?.();
   const result = write(input, compiled);
   return { ...result, document: state(latest), warnings: compiled.warnings,
     ...(result.ok ? { sourceHash: compiled.sourceHash } : {}) };
 }
 
 export const DOCX_AGENT_HOST: DocxToolsHost = {
+  approvalScope,
   workspaceContext: async () => getDocxWorkspaceContext(),
   revealWorkingCopy: async (input) => {
     const registration = registrationFor(input.sessionId);
-    if (input.expectedRevision !== undefined && registration.session.revision() !== input.expectedRevision) throw new Error("The Word navigation revision changed.");
+    if (input.expectedRevision !== undefined && registration.session.revision() !== input.expectedRevision) throw new Error("The Word navigation target is stale. Read the current paragraph for a fresh reference and revision.");
     if (input.paragraphRef) paragraphIndex(registration, input.paragraphRef);
     if (!registration.reveal) throw new Error("Word navigation is unavailable for this working copy.");
     return { document: document(registration), navigation: "requested" as const };
@@ -994,6 +1041,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     assertAttribution(context);
     if (context?.signal?.aborted)
       throw new Error("The DOCX text replacement was cancelled before mutation.");
+    context?.assertApproved?.();
     const registration = registrationFor(input.sessionId);
     const paragraph = registration.session.listParagraphHandles()
       .find((handle) => handle.ref === input.paragraphRef);
@@ -1113,6 +1161,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     if (context?.signal?.aborted) {
       throw new Error("The DOCX request was cancelled before mutation.");
     }
+    context?.assertApproved?.();
     const { registration, record } = targetFor(input.targetId);
     if (record.revision !== input.expectedRevision) {
       return {
@@ -1187,6 +1236,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const registration = registrationFor(sessionId);
     if (!registration.session.formatParagraph) throw new Error("Live DOCX formatting is unavailable for this working copy.");
     if (context?.signal?.aborted) throw new Error("The DOCX format request was cancelled before mutation.");
+    context?.assertApproved?.();
     const index = paragraphIndex(registration, paragraphRef);
     const paragraph = registration.session.listParagraphs()[index];
     const result = registration.session.formatParagraph(paragraph.handle, expectedRevision, format);
@@ -1197,6 +1247,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const registration = registrationFor(sessionId);
     if (!registration.session.formatObject) throw new Error("Live DOCX object formatting is unavailable for this working copy.");
     if (context?.signal?.aborted) throw new Error("The DOCX format request was cancelled before mutation.");
+    context?.assertApproved?.();
     const paragraph = registration.session.listParagraphs()[paragraphIndex(registration, paragraphRef)];
     const result = registration.session.formatObject(paragraph.handle, expectedRevision, format);
     return { ...result, document: state(registration) } satisfies DocxSuggestionApplyResult;
@@ -1206,6 +1257,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const registration = registrationFor(sessionId);
     if (!registration.session.formatBatch) throw new Error("Atomic DOCX formatting is unavailable for this working copy.");
     if (context?.signal?.aborted) throw new Error("The DOCX format request was cancelled before mutation.");
+    context?.assertApproved?.();
     const paragraphs = registration.session.listParagraphs();
     const resolved = operations.map(({ paragraphRef, ...format }) => {
       const paragraph = paragraphs.find((item) => item.handle.ref === paragraphRef);
@@ -1223,6 +1275,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const source = await loadTemplateSource(template);
     currentRegistration(registration);
     if (context?.signal?.aborted) throw new Error("The DOCX style import was cancelled before mutation.");
+    context?.assertApproved?.();
     const result = registration.session.importTemplateStyles(source.bytes, styleIds, expectedRevision);
     return { ...result, document: state(registration), template, templateSourceSha256: source.sourceSha256 } satisfies DocxTemplateStyleImportResult;
   },
@@ -1231,9 +1284,11 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const registration = registrationFor(sessionId);
     if (!registration.save) throw new Error("Live DOCX saving is unavailable for this working copy.");
     if (context?.signal?.aborted) throw new Error("The DOCX save request was cancelled before it started.");
+    context?.assertApproved?.();
     if (registration.session.revision() !== expectedRevision) {
       throw new Error(`DOCX save revision changed: expected ${expectedRevision}, current ${registration.session.revision()}.`);
     }
+    revokeDocxTurnApproval(registration.sessionId);
     const result = await registration.save({
       expectedRevision,
       ...(context?.signal ? { signal: context.signal } : {}),
@@ -1245,6 +1300,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
     const registration = registrationFor(sessionId);
     if (!registration.check) throw new Error("Explicit DOCX template checking is unavailable for this working copy.");
     if (context?.signal?.aborted) throw new Error("The DOCX template check was cancelled before it started.");
+    context?.assertApproved?.();
     const before = document(registration);
     assertSavedForCheck(registration);
     const result = await registration.check({
@@ -1570,6 +1626,7 @@ async function executeTaskDocxOperation(
       throw new Error(`DOCX save revision changed: expected ${input.expectedRevision}, current ${registration.session.revision()}.`);
     }
     const document = docxTaskDocument(scope, registration.sessionId);
+    revokeDocxTurnApproval(registration.sessionId);
     const receipt = applySaveReceipt(
       registration,
       input.expectedRevision,
@@ -1687,7 +1744,7 @@ export function registerDocxAgentSession(
   if (previous) {
     throw new Error(`DOCX session ${registration.sessionId} is already registered.`);
   }
-  const registered: RegisteredDocxSession = { ...registration };
+  const registered: RegisteredDocxSession = { ...registration, approvalKey: {} };
   sessions.set(registration.sessionId, registered);
   if (registration.appProjectId === useFilesStore.getState().projectId) {
     activeSessionId = registration.sessionId;

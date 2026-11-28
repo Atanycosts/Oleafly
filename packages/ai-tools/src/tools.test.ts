@@ -529,9 +529,8 @@ describe("DOCX host contracts", () => {
     expect(confirm).toHaveBeenCalledWith({
       tool: "apply_docx_format_batch",
       summary: "Apply 2 DOCX format operations in paper.docx",
-      path: "paper.docx",
+      docxTarget: { sessionId: "s1", filename: "paper.docx", revision: 2 },
       diff: {
-        path: "paper.docx",
         oldText: expect.stringContaining('"sourceSha256"'),
         newText: JSON.stringify([
           { paragraphRef: "p1", font: { bold: true } },
@@ -539,7 +538,7 @@ describe("DOCX host contracts", () => {
         ], null, 2),
       },
     });
-    expect(formatBatch).toHaveBeenCalledExactlyOnceWith(undefined, 2, [
+    expect(formatBatch).toHaveBeenCalledExactlyOnceWith("s1", 2, [
       { paragraphRef: "p1", font: { bold: true } },
       { paragraphRef: "p2", paragraph: { keepNext: true } },
     ], undefined);
