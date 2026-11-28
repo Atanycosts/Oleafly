@@ -796,6 +796,17 @@ describe("DOCX business tools", () => {
     expect(api.readFormat).not.toHaveBeenCalled();
   });
 
+  it("carries the review export hash to the reader and rejects an invalid pin", async () => {
+    const api = host({ readFormat: vi.fn() });
+    const { read_docx_format } = createDocxTools(api);
+    const hash = "a".repeat(64);
+    await read_docx_format.execute({ session_id: "s1", query: { kind: "review", expected_revision: 2, expected_source_sha256: hash } });
+    expect(api.readFormat).toHaveBeenCalledExactlyOnceWith("s1", { kind: "review", expectedRevision: 2, expectedSourceSha256: hash });
+    const invalid = await read_docx_format.execute({ query: { kind: "review", expected_source_sha256: "other" } });
+    expect(invalid).toHaveProperty("error", expect.stringContaining("expected_source_sha256"));
+    expect(api.readFormat).toHaveBeenCalledOnce();
+  });
+
   it("does not format after a declined approval or a cancellation", async () => {
     const readFormat = vi.fn(async () => ({
       document: { sessionId: "s1", baselineId: "b1", sessionRevision: 2,

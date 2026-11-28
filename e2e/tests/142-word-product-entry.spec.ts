@@ -5,7 +5,7 @@ import type { BrowserPageAdapter, TauriPage } from "@srsholmes/tauri-playwright"
 import type { DocxDocumentRead } from "../../packages/ai-tools/src/tools";
 import type { ResearchWorkspace } from "../../src/lib/research-workspace";
 import { expect, test } from "../fixtures";
-import { createBlankProject, openRailTab, openSettings } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, openSettings } from "../helpers";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
 
@@ -155,8 +155,7 @@ test("Word file tree opens, saves and reopens the same managed manuscript", asyn
     await webviewScreenshot(page, resolve(evidence, `word-file-${source.language}.png`));
     if (source.language === "en") {
       const pdfButton = '[data-testid="docx-workspace"] button';
-      await expect.poll(() => page.evaluate(`Array.from(document.querySelectorAll(${scriptValue(pdfButton)})).some(button => button.textContent.trim() === 'Open PDF' && !button.disabled)`), { timeout: 120_000 }).toBe(true);
-      await page.evaluate(`Array.from(document.querySelectorAll(${scriptValue(pdfButton)})).find(button => button.textContent.trim() === 'Open PDF').click()`);
+      await chooseDocxAction(page, "docx-open-pdf");
       await expect(page.getByTestId("docx-render-preview")).toBeVisible({ timeout: 120_000 });
       await expect.poll(() => page.evaluate(`(() => { const canvas = document.querySelector('[data-testid="docx-render-preview"] canvas'); return !!canvas && canvas.width > 0 && canvas.height > 0; })()`), { timeout: 120_000 }).toBe(true);
       expect(await page.evaluate(`document.querySelector('[data-testid="docx-render-preview"]').closest('[role="dialog"]') === null`)).toBe(true);

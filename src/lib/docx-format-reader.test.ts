@@ -11,14 +11,17 @@ import { openDocxFormatFacts } from "./docx-format";
 import { packToolOutput, TOOL_RESULT_MAX_CHARS } from "./ai-context-pack";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const W14 = "http://schemas.microsoft.com/office/word/2010/wordml";
 const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const O = "urn:schemas-microsoft-com:office:office";
-const p = (text: string, props = "", run = "") => `<w:p><w:pPr>${props}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+const p = (text: string, props = "", run = "", paraId = "") =>
+  `<w:p${paraId ? ` w14:paraId="${paraId}"` : ""}><w:pPr>${props}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
 interface FixtureOptions {
   relationships?: string;
   parts?: Record<string, Uint8Array>;
   contentTypes?: string;
+  styles?: string;
 }
 function nestedDocx(text: string) {
   return zipSync({
@@ -32,8 +35,8 @@ function fixture(body: string, options: FixtureOptions = {}) {
     "[Content_Types].xml": strToU8(`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${options.contentTypes ?? ""}<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`),
     "_rels/.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`),
     "word/_rels/document.xml.rels": strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="styles" Type="${R}/styles" Target="styles.xml"/><Relationship Id="header" Type="${R}/header" Target="header1.xml"/><Relationship Id="footnotes" Type="${R}/footnotes" Target="footnotes.xml"/>${options.relationships ?? ""}</Relationships>`),
-    "word/document.xml": strToU8(`<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr/></w:body></w:document>`),
-    "word/styles.xml": strToU8(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:keepNext/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Unused"><w:basedOn w:val="Base"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style><w:style w:type="character" w:styleId="Strong"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:tblPr><w:tblBorders/></w:tblPr></w:style></w:styles>`),
+    "word/document.xml": strToU8(`<w:document xmlns:w="${W}" xmlns:w14="${W14}"><w:body>${body}<w:sectPr/></w:body></w:document>`),
+    "word/styles.xml": strToU8(`<w:styles xmlns:w="${W}"><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:keepNext/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Unused"><w:basedOn w:val="Base"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style><w:style w:type="character" w:styleId="Strong"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:tblPr><w:tblBorders/></w:tblPr></w:style>${options.styles ?? ""}</w:styles>`),
     "word/header1.xml": strToU8(`<w:hdr xmlns:w="${W}">${p("Header text")}</w:hdr>`),
     "word/footnotes.xml": strToU8(`<w:footnotes xmlns:w="${W}"><w:footnote w:id="1">${p("Note text")}</w:footnote></w:footnotes>`),
     ...(options.parts ?? {}),
@@ -620,6 +623,329 @@ describe("live DOCX format reader", () => {
     expect(readOnly.paragraphs?.[0]).not.toHaveProperty("modelText");
   });
 
+  it("projects live field atoms and caption evidence without resolving targets or sequence indexes", async () => {
+    const field = (instruction: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>${instruction}</w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${result}</w:t></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    const simple = (instruction: string, result: string) =>
+      `<w:fldSimple w:instr="${instruction}"><w:r><w:t>${result}</w:t></w:r></w:fldSimple>`;
+    const caption = (id: string, name: string, text: string) =>
+      `<w:p w14:paraId="${id}"><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:bookmarkStart w:id="${name}" w:name="${name}"/><w:r><w:t>${text}</w:t></w:r>` +
+      `<w:bookmarkEnd w:id="${name}"/></w:p>`;
+    const header = `<w:hdr xmlns:w="${W}"><w:p>${simple("PAGE", "7")}</w:p></w:hdr>`;
+    const f = fixture(
+      caption("1A2B3C4D", "Figure_1", "Figure 1. Result") +
+      `<w:p w14:paraId="2B3C4D5E">${field("REF Figure_1 \\h", "1")}${field("PAGEREF Figure_1", "4")}` +
+      `${field("NOTEREF Figure_1 \\f", "1")}${field('STYLEREF "Heading 1" \\s', "Intro")}</w:p>` +
+      `<w:p w14:paraId="3C4D5E6F"><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Figure </w:t></w:r>` +
+      `${simple("SEQ Figure \\* ARABIC", "2")}<w:r><w:t xml:space="preserve">. Second</w:t></w:r></w:p>` +
+      `<w:p>${simple("TOC \\o &quot;1-3&quot;", "Contents")}</w:p>` +
+      `<w:p>${field("REF Missing_Bookmark", "?")}</w:p>`,
+      {
+        styles: '<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/></w:style>',
+        parts: { "word/header1.xml": strToU8(header) },
+      },
+    );
+
+    const first = await f.read({ kind: "review", limit: 50 });
+    expect(first.sourceSha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.review).toEqual(expect.any(Array));
+    expect(JSON.stringify(first).length).toBeLessThanOrEqual(10_000);
+    const records: Record<string, unknown>[] = [];
+    let page = first;
+    while (page) {
+      records.push(...(page.review as Record<string, unknown>[]));
+      if (!page.nextQuery) break;
+      page = await f.read(page.nextQuery as DocxFormatReadQuery);
+    }
+    const fields = records.filter((record) => record.kind === "field");
+    const byKind = (kind: string) => fields.find((record) => record.field_kind === kind);
+    expect(byKind("REF")).toMatchObject({
+      category: "reference",
+      support: "supported",
+      target: { name: "Figure_1", status: "cannot_determine" },
+      result: { status: "cached_not_recalculated", text_preview: "1" },
+      paragraph_ref: expect.any(String),
+      atom_object_ref: expect.any(String),
+      model_range: { start: 0, end: 1 },
+      live_addressing: "paragraphRef",
+      paragraph_read: { kind: "paragraphs", expected_revision: first.revision },
+      read: { expected_revision: first.revision, node_address: { source_sha256: first.sourceSha256 } },
+      review: { status: "not_performed", applications: ["Microsoft Word", "WPS Office"],
+        detail: expect.stringContaining("Update fields") },
+    });
+    expect(byKind("PAGEREF")).toMatchObject({ target: { name: "Figure_1", status: "cannot_determine" },
+      result: { status: "cached_not_recalculated" } });
+    expect(byKind("NOTEREF")).toMatchObject({ target: { name: "Figure_1", status: "cannot_determine" } });
+    const headingStyle = fields.find((record) => record.field_kind === "STYLEREF" &&
+      (record.target as Record<string, unknown>).name === "Heading 1");
+    expect(headingStyle).toMatchObject({ target: { kind: "style", status: "cannot_determine" } });
+    expect(headingStyle).not.toHaveProperty("target.read");
+    expect(fields.find((record) => record.target && (record.target as Record<string, unknown>).name === "Missing_Bookmark"))
+      .toMatchObject({ target: { status: "cannot_determine" } });
+    expect(byKind("SEQ")).toMatchObject({
+      category: "numbering",
+      target: { name: "Figure", status: "present" },
+      numbering: { status: "not_recalculated", evidence: "seq_field", cached_value: "2" },
+    });
+    expect(JSON.stringify(byKind("SEQ"))).not.toContain("observed_sequence_index");
+    expect(byKind("TOC")).toMatchObject({ category: "toc", target: { status: "not_applicable" } });
+    expect(byKind("PAGE")).toMatchObject({ category: "page", story: "header",
+      support: "unsupported", read_status: "export_simple_field_node",
+      live_addressing: "unavailable", target: { status: "not_applicable" },
+      result: { status: "cannot_determine" } });
+    expect(records.filter((record) => record.kind === "caption")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ caption: expect.objectContaining({ label: "figure", number_text: "1",
+          role_evidence_scope: "style_evidence_not_constraint",
+          role_evidence: expect.arrayContaining([
+            expect.objectContaining({ source: "style_id", value: "Caption", certainty: "uncertain" }),
+          ]) }),
+        numbering: expect.objectContaining({ evidence: "manual_text" }),
+        review: expect.objectContaining({ status: "not_performed", applications: ["Microsoft Word", "WPS Office"],
+          detail: expect.stringContaining("numbering, order and cross-references") }) }),
+      expect.objectContaining({ caption: expect.objectContaining({ label: "figure", number_text: "2" }),
+        numbering: expect.objectContaining({ evidence: "seq_field", cached_value: "2" }) }),
+    ]));
+    const captionOnly = await f.read({ kind: "review", objectKind: "caption", limit: 50 });
+    expect(captionOnly.review?.every((record) => record.kind === "caption")).toBe(true);
+    const firstPage = await f.read({ kind: "review", limit: 1 });
+    expect(firstPage.nextQuery).toMatchObject({ kind: "review", offset: 1, limit: 1,
+      expected_source_sha256: first.sourceSha256,
+      expected_revision: firstPage.revision });
+    const next = await f.read(firstPage.nextQuery as DocxFormatReadQuery);
+    expect(next.revision).toBe(firstPage.revision);
+    const pinnedPage = await f.read({ kind: "review", limit: 1, expectedSourceSha256: first.sourceSha256 });
+    expect(pinnedPage.nextQuery).toMatchObject({ expected_source_sha256: first.sourceSha256 });
+    await expect(f.read({ kind: "review", expectedSourceSha256: "0".repeat(64) }))
+      .rejects.toThrow("Start a fresh format query without the old nextQuery");
+    const route = records[0].read as Record<string, unknown>;
+    const source = await f.read(docxFormatQuery(route));
+    expect(source.nodes).toHaveLength(1);
+    expect(source.sourceSha256).toBe(first.sourceSha256);
+    expect(source.nodes?.[0]).toMatchObject({ node: { localName: "p" } });
+    const headerRoute = byKind("PAGE")?.read;
+    const headerSource = await f.read(docxFormatQuery(headerRoute));
+    expect(headerSource.nodes?.[0]).toMatchObject({
+      node_address: { part: "/word/header1.xml" },
+      node: { localName: "fldSimple" },
+    });
+  });
+
+  it("reports a textbox field once as an exact unsupported export location", async () => {
+    const field = (instruction: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>${instruction}</w:instrText>` +
+      `<w:fldChar w:fldCharType="separate"/><w:t>${result}</w:t><w:fldChar w:fldCharType="end"/></w:r>`;
+    const textbox =
+      `<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox>` +
+      `<w:txbxContent><w:p><w:bookmarkStart w:id="textbox-target" w:name="TextboxTarget"/>` +
+      `<w:r><w:t>Target</w:t></w:r><w:bookmarkEnd w:id="textbox-target"/>` +
+      `${field("REF TextboxTarget \\h", "1")}</w:p></w:txbxContent>` +
+      `</v:textbox></v:shape></w:pict></w:r></w:p>`;
+    const f = fixture(textbox);
+
+    const records: Record<string, unknown>[] = [];
+    let page = await f.read({ kind: "review", limit: 10 });
+    while (true) {
+      records.push(...(page.review as Record<string, unknown>[]));
+      if (!page.nextQuery) break;
+      page = await f.read(page.nextQuery as DocxFormatReadQuery);
+    }
+
+    const fields = records.filter((record) => record.kind === "field");
+    expect(fields).toHaveLength(1);
+    expect(fields[0]).toMatchObject({
+      story: "textbox",
+      field_kind: "UNKNOWN",
+      support: "unsupported",
+      read_status: "export_field_boundary",
+      target: { status: "cannot_determine" },
+      result: { status: "cannot_determine" },
+      live_addressing: "unavailable",
+      read: { kind: "nodes", node_address: { part: "/word/document.xml" } },
+    });
+    expect(fields[0]).not.toHaveProperty("paragraph_ref");
+    expect(fields[0]).not.toHaveProperty("paragraph_read");
+  });
+
+  it("filters review evidence by source, location, identity and text", async () => {
+    const field = (instruction: string, result = "1") =>
+      `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>${instruction}</w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r>` +
+      (result ? `<w:r><w:t>${result}</w:t></w:r>` : "") +
+      `<w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    const simple = (instruction: string | undefined, result: string) =>
+      `<w:fldSimple${instruction === undefined ? "" : ` w:instr="${instruction}"`}>` +
+      (result ? `<w:r><w:t>${result}</w:t></w:r>` : "") + `</w:fldSimple>`;
+    const caption = (id: string, name: string, text: string) =>
+      `<w:p w14:paraId="${id}"><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:bookmarkStart w:id="${name}" w:name="${name}"/><w:r><w:t>${text}</w:t></w:r>` +
+      `<w:bookmarkEnd w:id="${name}"/></w:p>`;
+    const textboxCaption = `<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox>` +
+      `<w:txbxContent><w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:r><w:t>Table 4. Textbox caption</w:t></w:r></w:p></w:txbxContent>` +
+      `</v:textbox></v:shape></w:pict></w:r></w:p>`;
+    const header = `<w:hdr xmlns:w="${W}"><w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:r><w:t>Table 2. Header caption</w:t></w:r></w:p>${simple("PAGE", "7")}` +
+      `${simple(undefined, "No header instruction")}</w:hdr>`;
+    const f = fixture(
+      caption("1A2B3C4D", "Figure_1", "Figure 1. Result") +
+      `<w:p w14:paraId="2B3C4D5E">${field("REF Figure_1 \\h")}${field("PAGEREF Figure_1", "4")}` +
+      `${field('STYLEREF "Heading 1" \\s', "Intro")}</w:p>` +
+      `<w:p w14:paraId="3C4D5E6F"><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:r><w:t>Table 3. Third</w:t></w:r>${simple("SEQ Table \\* ARABIC", "")}</w:p>` +
+      `<w:p w14:paraId="4D5E6F70"><w:pPr><w:pStyle w:val="Caption"/></w:pPr>` +
+      `<w:r><w:t>Preface without a caption number</w:t></w:r></w:p>` +
+      textboxCaption +
+      `<w:p>${simple(undefined, "No instruction")}${field("SEQ Empty", "")}</w:p>`,
+      {
+        styles: '<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/></w:style>',
+        parts: { "word/header1.xml": strToU8(header) },
+      },
+    );
+
+    const all = await f.read({ kind: "review", limit: 50 });
+    const records: Record<string, unknown>[] = [];
+    let page = all;
+    while (true) {
+      records.push(...((page.review ?? []) as Record<string, unknown>[]));
+      if (!page.nextQuery) break;
+      page = await f.read(page.nextQuery as DocxFormatReadQuery);
+    }
+    const fields = records.filter((record) => record.kind === "field");
+    const ref = fields.find((record) => record.field_kind === "REF");
+    if (!ref) throw new Error("Expected a REF field review record");
+    const refPath = ref.path as number[];
+    const refParagraph = ref.paragraph_ref as string;
+    const refId = ref.object_id as string;
+    const bodyFields = fields.filter((record) => record.story === "body");
+    const unknownFields = bodyFields.filter((record) => record.field_kind === "UNKNOWN");
+    expect(unknownFields).toHaveLength(1);
+    expect(unknownFields[0]).toMatchObject({ support: "unsupported", read_status: "live_field_atom", target: { status: "cannot_determine" } });
+    expect(unknownFields.every((record) => !("instruction_preview" in record))).toBe(true);
+    expect(bodyFields.find((record) => record.field_kind === "SEQ" &&
+      (record.result as Record<string, unknown> | undefined)?.status === "not_present")).toBeDefined();
+
+    const captions = records.filter((record) => record.kind === "caption");
+    const bodyCaption = captions.find((record) =>
+      (record.caption as Record<string, unknown> | undefined)?.number_text === "3");
+    expect(bodyCaption).toMatchObject({
+      numbering: { status: "not_recalculated", evidence: "seq_field" },
+      caption: { number_text: "3" },
+    });
+    expect(bodyCaption?.numbering).not.toHaveProperty("cached_value");
+    const textbox = captions.find((record) => record.story === "textbox");
+    expect(textbox).toMatchObject({
+      story: "textbox", read_status: "export_paragraph_fact",
+      live_addressing: "unavailable", numbering: { evidence: "manual_text" },
+    });
+    expect(textbox).not.toHaveProperty("paragraph_ref");
+    expect(textbox).not.toHaveProperty("live_read");
+    expect(captions.some((record) =>
+      (record.caption as Record<string, unknown> | undefined)?.text_preview === "Preface without a caption number")).toBe(false);
+
+    const headerOnly = await f.read({ kind: "review", part: "/word/header1.xml", limit: 50 });
+    expect(headerOnly.review?.every((record) => record.part === "/word/header1.xml")).toBe(true);
+    expect(headerOnly.review?.some((record) => record.field_kind === "PAGE")).toBe(true);
+    const headerUnknown = headerOnly.review?.find((record) => record.field_kind === "UNKNOWN");
+    expect(headerUnknown).toMatchObject({
+      story: "header", support: "unsupported", read_status: "export_simple_field_node",
+      target: { status: "cannot_determine" },
+    });
+    expect(headerUnknown).not.toHaveProperty("instruction_preview");
+
+    const byPath = await f.read({ kind: "review", path: refPath, limit: 50 });
+    expect(byPath.review?.every((record) => {
+      const path = record.path as number[] | undefined;
+      return path !== undefined && refPath.every((value, index) => path[index] === value);
+    })).toBe(true);
+
+    const byRole = await f.read({ kind: "review", role: "unknown", limit: 50 });
+    expect(byRole.review?.length).toBeGreaterThan(0);
+    expect(byRole.review?.every((record) => record.role === "unknown")).toBe(true);
+    expect(byRole.review?.some((record) => record.kind === "caption")).toBe(false);
+
+    const byParagraph = await f.read({ kind: "review", paragraphRef: refParagraph, limit: 50 });
+    expect(byParagraph.review?.every((record) => record.paragraph_ref === refParagraph)).toBe(true);
+    expect(byParagraph.review).toHaveLength(3);
+
+    const byText = await f.read({ kind: "review", text: "Heading 1", limit: 50 });
+    expect(byText.review).toHaveLength(1);
+    expect(byText.review?.[0]).toMatchObject({ field_kind: "STYLEREF" });
+    expect((await f.read({ kind: "review", text: "no matching review evidence" })).review).toEqual([]);
+
+    const byObject = await f.read({ kind: "review", objectId: refId, limit: 50 });
+    expect(byObject.review).toHaveLength(1);
+    expect(byObject.review?.[0]).toMatchObject({ object_id: refId });
+    const byObjectKind = await f.read({ kind: "review", objectKind: "caption", limit: 50 });
+    expect(byObjectKind.review?.every((record) => record.kind === "caption")).toBe(true);
+
+    const first = await f.read({
+      kind: "review", part: "/word/document.xml", path: refPath, role: "unknown",
+      objectKind: "field", paragraphRef: refParagraph, text: "Figure_1", limit: 1,
+    });
+    expect(first.review).toHaveLength(1);
+    expect(first.nextQuery).toMatchObject({
+      kind: "review", part: "/word/document.xml", path: refPath, role: "unknown",
+      object_kind: "field", paragraph_ref: refParagraph, text: "Figure_1",
+      expected_source_sha256: all.sourceSha256, offset: 1, limit: 1,
+      expected_revision: first.revision,
+    });
+    const second = await f.read(first.nextQuery as DocxFormatReadQuery);
+    expect(second.review).toHaveLength(1);
+    expect(second.nextQuery).toBeNull();
+  });
+
+  it("continues a bounded review record without losing its source identity", async () => {
+    const field = (instruction: string, result: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>${instruction}</w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/><w:t>${result}</w:t><w:fldChar w:fldCharType="end"/></w:r>`;
+    const target = `bookmark-${"x".repeat(7000)}`;
+    const f = fixture(`<w:p>${field(`REF ${target}`, "1")}</w:p>`);
+    const page = await f.read({ kind: "review", limit: 50 });
+    const first = page.review?.[0] as Record<string, unknown> | undefined;
+    if (!first) throw new Error("Expected a bounded review record");
+    expect(first).toMatchObject({
+      object_id: expect.stringMatching(/^field:/),
+      recordJson: expect.any(String), recordJsonOffset: 0,
+      recordJsonLength: expect.any(Number), recordJsonContinuation: {
+        kind: "review", object_id: first.object_id, expected_source_sha256: page.sourceSha256,
+        expected_revision: page.revision,
+      },
+    });
+    let json = String(first.recordJson);
+    let next = first.recordJsonContinuation as Record<string, unknown> | null;
+    await expect(f.read(docxFormatQuery({ ...next, expected_source_sha256: "0".repeat(64) })))
+      .rejects.toThrow("expected source hash does not match");
+    while (next) {
+      const result = await f.read(docxFormatQuery(next));
+      const part = result.review?.[0] as Record<string, unknown> | undefined;
+      if (!part) throw new Error("Expected the bounded review continuation");
+      json += String(part.recordJson);
+      next = part.recordJsonContinuation as Record<string, unknown> | null;
+    }
+    const record = JSON.parse(json) as { field_kind: string; target: { name: string } };
+    expect(json.length).toBeGreaterThan(6000);
+    expect(record).toMatchObject({ field_kind: "REF", target: { name: target } });
+  });
+
+  it("keeps live field review addresses distinct when the export cannot identify their paragraph", async () => {
+    const field = (name: string) => `<w:fldSimple w:instr="REF ${name}"><w:r><w:t>1</w:t></w:r></w:fldSimple>`;
+    const fixtureDoc = fixture(`<w:p>${field("FirstBookmark")}${field("SecondBookmark")}</w:p>`);
+    fixtureDoc.session.paragraphLocator = () => null;
+
+    const page = await fixtureDoc.read({ kind: "review" });
+    expect(page.review).toHaveLength(2);
+    const [first, second] = page.review ?? [];
+    expect(first).toMatchObject({ object_id: expect.any(String), target: { name: "FirstBookmark" } });
+    expect(second).toMatchObject({ object_id: expect.any(String), target: { name: "SecondBookmark" } });
+    expect(first.object_id).not.toBe(second.object_id);
+    expect(first).not.toHaveProperty("read");
+    const selected = await fixtureDoc.read(docxFormatQuery({ kind: "review", object_id: second.object_id }));
+    expect(selected.review).toEqual([second]);
+  });
+
   it("recomputes live export after mutation and rejects in-flight stale revisions", async () => {
     const f = fixture(p("Before"));
     await Promise.all([f.read({ kind: "overview" }), f.read({ kind: "styles" })]);
@@ -662,7 +988,7 @@ describe("live DOCX format reader", () => {
       limit: 1,
       expectedRevision: Number(first.nextQuery?.expected_revision),
     } satisfies DocxFormatReadQuery;
-    await expect(f.read(continuation)).rejects.toThrow("continuation");
+    await expect(f.read(continuation)).rejects.toThrow("Start a fresh format query without the old nextQuery");
     expect(f.exportBytes).toHaveBeenCalledTimes(exportsBeforeRejection);
     const current = await f.read({ kind: "paragraphs", limit: 1, expectedRevision: 1 });
     expect(current.revision).toBe(1);

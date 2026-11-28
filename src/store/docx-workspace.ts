@@ -13,9 +13,16 @@ export interface DocxWorkspaceRequest {
   onSaved(): Promise<void>;
 }
 
+export interface DocxDraftCheck {
+  dirty: boolean;
+  disabled: boolean;
+  run(world: JournalWorld): Promise<void>;
+}
+
 export const useDocxWorkspaceStore = create<{
   request: DocxWorkspaceRequest | null;
   context: Pick<DocxWorkspaceRequest, "world" | "onSaved"> | null;
+  draftCheck: DocxDraftCheck | null;
   minimized: boolean;
   recoveryOpen: boolean;
   savedVersion: number;
@@ -33,6 +40,7 @@ export const useDocxWorkspaceStore = create<{
 }>((set, get) => ({
   request: null,
   context: null,
+  draftCheck: null,
   minimized: false,
   recoveryOpen: false,
   savedVersion: 0,
@@ -65,6 +73,6 @@ export const useDocxWorkspaceStore = create<{
       useFilesStore.getState().closeTab(request.sourcePath);
     }
     if (useWorkspaceSurfaceStore.getState().active === "word") useWorkspaceSurfaceStore.getState().showFiles();
-    set({ request: null, context: null, minimized: false, closingBlocked: false });
+    set({ request: null, context: null, draftCheck: null, minimized: false, closingBlocked: false });
   },
 }));

@@ -1,7 +1,7 @@
 import type { TauriPage } from "@srsholmes/tauri-playwright";
 import { strToU8, zipSync } from "fflate";
 import { test, expect, reloadNativePage } from "../fixtures";
-import { evaluateLong, expectJournalPanelReady, openRailTab } from "../helpers";
+import { evaluateLong, expectJournalPanelReady, JOURNAL_TEXT, openRailTab } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 import type { JournalComponent, JournalWorld } from "../../src/lib/journal-workbench";
@@ -111,9 +111,8 @@ async function expectVerdictCount(
   count: number,
 ) {
   await expect.poll(() => page.evaluate<string | null>(`(() => {
-    const cards = Array.from(document.querySelectorAll('[aria-label="Check results"] div.grid > div'));
-    const card = cards.find((item) => item.children[0]?.textContent === ${scriptValue(verdict)});
-    return card?.children[1]?.textContent ?? null;
+    const counts = Array.from(document.querySelectorAll('[aria-label="Check results"] span + strong'));
+    return counts.find((item) => item.previousElementSibling?.textContent === ${scriptValue(verdict)})?.textContent ?? null;
   })()`)).toBe(String(count));
 }
 
@@ -198,16 +197,18 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
     geometrySources,
   );
   await refreshAndSelectWorld(tauriPage, initialWorld.version_id);
-  await expect(workspace.getByText("Use this version", { exact: true })).toBeEnabled();
-  await workspace.getByText("Use this version", { exact: true }).click();
-  await expect(workspace.getByText("Version bound", { exact: true })).toBeVisible();
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled();
-  await panel.getByText("Run check", { exact: true }).click();
+  await expect(workspace.getByText("Use this version", { exact: true })).toHaveCount(0);
+  await expect(workspace.getByText("Version bound", { exact: true })).toHaveCount(0);
+  const runCheck = panel.getByTestId("journal-sidebar-check");
+  await expect(runCheck).toBeEnabled();
+  await runCheck.click();
   const results = workspace.locator('[aria-label="Check results"]');
   await expect(results).toBeVisible();
-  await expectVerdictCount(tauriPage, "Violation", 3);
+  await expectVerdictCount(tauriPage, "Confirmed violation", 3);
+  await expect(runCheck).toHaveCount(0);
   await workspace.getByText("Page width", { exact: true }).click();
   const ruleDialog = tauriPage.locator('[role="dialog"]');
+  await ruleDialog.getByText("Journal source evidence", { exact: true }).click();
   await expect(ruleDialog.getByText("All manuscript pages must use A4 paper.", { exact: true })).toBeVisible();
   await ruleDialog.getByText("Read retained section", { exact: true }).click();
   await expect(ruleDialog.getByText("Retained section data", { exact: true })).toBeVisible();
@@ -224,14 +225,11 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
   await tauriPage.click('[role="dialog"] button[type="submit"]');
   await expect(tauriPage.locator('[role="dialog"]')).toHaveCount(0);
   await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
-  await expect(workspace.getByText("The manuscript has changed.", { exact: false })).toBeVisible();
-  await expect(results.getByText("Historical · rerun needed", { exact: true })).toBeVisible();
-  await expect(panel.getByText("Run check", { exact: true })).toBeDisabled();
-  await expect(workspace.getByText("Use this version", { exact: true })).toBeEnabled();
-  await workspace.getByText("Use this version", { exact: true }).click();
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled();
-  await panel.getByText("Run check", { exact: true }).click();
+  await expect(results.getByText(JOURNAL_TEXT.staleDocument, { exact: true })).toBeVisible();
+  await expect(runCheck).toBeEnabled();
+  await runCheck.click();
   await expectVerdictCount(tauriPage, "Compliant", 7);
+  await expect(runCheck).toHaveCount(0);
   const saved = await evaluateLong<{
     workspace: { journalProjectId: string | null };
     checks: { id: string; baseline: string; validity: string; summary: Record<string, number> }[];
@@ -263,6 +261,7 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
   await tauriPage.evaluate(`import("/src/store/files.ts").then(({ useFilesStore }) => useFilesStore.getState().openProject(${scriptValue(projectId)}))`);
   await openRailTab(tauriPage, "Journal checks");
   await expect(tauriPage.getByTestId("journal-workspace").locator('[aria-label="Check results"]')).toContainText("Compliant");
+  await expect(runCheck).toHaveCount(0);
 
   await workspace.getByText("Page width", { exact: true }).click();
   await fillText('[aria-label="Handling note"]', "Keep the original finding; review the next guide version.");
@@ -276,10 +275,9 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
   await tauriPage.getByText("Save requirement version", { exact: true }).click();
   await expect(tauriPage.locator('[role="dialog"]')).toHaveCount(0);
   await tauriPage.evaluate(`import("/src/store/settings.ts").then(({ useSettingsStore }) => useSettingsStore.getState().setUiLocalePreference("zh-Hans"))`);
-  await expect(workspace.getByText("已保存新期刊版本。审阅后可选择“使用此版本”，再重新检查。", { exact: true })).toBeVisible();
+  await expect(workspace.getByText("已保存新期刊版本。", { exact: true })).toBeVisible();
   await tauriPage.evaluate(`import("/src/store/settings.ts").then(({ useSettingsStore }) => useSettingsStore.getState().setUiLocalePreference("en"))`);
-  await expect(workspace.getByText("Use this version", { exact: true })).toBeEnabled();
-  await expect(panel.getByText("Run check", { exact: true })).toBeDisabled();
+  await expect(runCheck).toBeEnabled();
   await workspace.getByText("Compare versions", { exact: true }).click();
   await expect(tauriPage.getByText("210.01 mm · Confirmed requirement → 215.9 mm · Confirmed requirement", { exact: true })).toBeVisible();
   await tauriPage.press('[role="dialog"]', "Escape");
@@ -304,7 +302,7 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
   const candidateWorld = await addCandidateComponent(tauriPage, revisedVersionId, typography);
   await refreshAndSelectWorld(tauriPage, candidateWorld.version_id);
   await workspace.getByText("Body font size", { exact: true }).click();
-  await expect(tauriPage.getByText("Candidate observation · 9.5 pt · Not checked", { exact: true })).toBeVisible();
+  await expect(tauriPage.getByText("Unconfirmed observation · 9.5 pt · Not checked", { exact: true })).toBeVisible();
   await tauriPage.getByText("Confirm or revise this requirement", { exact: true }).click();
   await expect(tauriPage.getByLabel("Expected (pt)", { exact: true })).toHaveValue("9.5");
   await fillText('[role="dialog"] textarea[id$="-reason"]', "Confirmed against supplied typography guide.");
@@ -350,12 +348,11 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
     expected: 19,
     basis: "confirmed",
   });
-  await expect(workspace.getByText("Use this version", { exact: true })).toBeEnabled();
-  await workspace.getByText("Use this version", { exact: true }).click();
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled();
-  await panel.getByText("Run check", { exact: true }).click();
-  await expectVerdictCount(tauriPage, "Violation", 1);
+  await expect(runCheck).toBeEnabled();
+  await runCheck.click();
+  await expectVerdictCount(tauriPage, "Confirmed violation", 1);
   await expectVerdictCount(tauriPage, "Cannot determine", 1);
+  await expect(runCheck).toHaveCount(0);
 });
 
 test("analyze with agent prepares a bounded review from the current journal check", async ({ tauriPage }) => {

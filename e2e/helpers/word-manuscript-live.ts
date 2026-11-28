@@ -340,10 +340,11 @@ export async function runJournalCheck(
   await expect.poll(() => worldSelect.inputValue()).toBe(worldVersionId);
   const previous = (await journalRequest<JournalState>(page, "/api/state"))
     .projects.find((item) => item.project_id === projectId)?.latest_check?.check_id;
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled({
+  const runCheck = panel.getByTestId("journal-sidebar-check");
+  await expect(runCheck).toBeEnabled({
     timeout: 90_000,
   });
-  await panel.getByText("Run check", { exact: true }).click();
+  await runCheck.click();
   let checkId: string | undefined;
   await expect.poll(async () => {
     const current = (await journalRequest<JournalState>(page, "/api/state"))
@@ -360,6 +361,7 @@ export async function runJournalCheck(
     return false;
   }, { timeout: 300_000 }).toBe(true);
   await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
+  await expect(runCheck).toHaveCount(0);
   return journalRequest<JournalCheck>(
     page,
     `/api/check?check_id=${encodeURIComponent(checkId!)}`,

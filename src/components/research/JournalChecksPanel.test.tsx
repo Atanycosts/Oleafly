@@ -124,6 +124,7 @@ beforeEach(() => {
   useWorkspaceSurfaceStore.setState({
     active: "files",
     journalOpen: false,
+    journalDocument: null,
     journalSidebarTarget: null,
     journalBusy: false,
   });
@@ -158,6 +159,47 @@ function JournalWorkspaceHarness() {
 }
 
 const sidebar = () => within(screen.getByTestId("journal-checks-panel"));
+
+async function openHistory(scope = screen.getByTestId("journal-workspace")) {
+  const summary = await within(scope).findByText(
+    (content, element) => element?.tagName === "SUMMARY" && content.startsWith(text.history),
+  );
+  fireEvent.click(summary);
+}
+
+function manuscriptProject(): JournalProject {
+  return {
+    project_id: "manuscript",
+    name: "Retained manuscript",
+    baseline_id: "baseline",
+    binding: {
+      binding_id: "binding",
+      baseline_id: "baseline",
+      world_version_id: world.version_id,
+    },
+    latest_check: checked("world-current", "check-current"),
+  };
+}
+
+function openWord(project = manuscriptProject(), selectedWorld: JournalWorld | null = world) {
+  act(() => useDocxWorkspaceStore.getState().open({
+    appProjectId: "paper",
+    project,
+    world: selectedWorld,
+    onSaved: async () => {},
+  }));
+}
+
+function registerDraftCheck(
+  run = vi.fn(async () => {}),
+  dirty = false,
+  disabled = false,
+) {
+  act(() => useDocxWorkspaceStore.setState({
+    draftCheck: { dirty, disabled, run },
+  }));
+  return run;
+}
 
 function templateWithoutManuscript() {
   const templateWorld: JournalWorld = { ...world, template: {
@@ -198,16 +240,330 @@ it("puts the three setup steps in the sidebar and readable results in the center
   await waitFor(() => expect(panel).toHaveAttribute("aria-busy", "false"));
   expect(sidebar().getByText(text.steps.manuscript)).toBeInTheDocument();
   expect(sidebar().getByText(text.steps.template)).toBeInTheDocument();
-  expect(sidebar().getByText(text.steps.check)).toBeInTheDocument();
+  expect(sidebar().queryByText(text.steps.check)).not.toBeInTheDocument();
   expect(sidebar().getByRole("button", { name: text.importTemplate })).toBeInTheDocument();
-  expect(sidebar().getByRole("button", { name: text.runCheck })).toBeInTheDocument();
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
   expect(sidebar().queryByText(text.importCandidates)).not.toBeInTheDocument();
   expect(screen.queryByText("journal-research.json")).not.toBeInTheDocument();
 
   const workspace = screen.getByTestId("journal-workspace");
   expect(within(workspace).getByRole("heading", { name: "Example Journal" })).toBeInTheDocument();
   expect(within(workspace).getByLabelText(text.results)).toBeInTheDocument();
+  expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.current);
   expect(within(workspace).queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+  expect(within(workspace).queryByTestId("journal-rerun-check")).not.toBeInTheDocument();
+  expect(within(workspace).queryByTestId("journal-run-check-empty")).not.toBeInTheDocument();
+});
+
+it.each(["saved manuscript", "open draft"])("opens the current check for a %s without running it again", async (source) => {
+  if (source === "open draft") openWord();
+  const draftRun = registerDraftCheck();
+  render(<JournalWorkspaceHarness />);
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
+  act(() => useWorkspaceSurfaceStore.getState().showFiles());
+  const run = await sidebar().findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+
+  expect(useWorkspaceSurfaceStore.getState()).toMatchObject({
+    active: "journal",
+    journalDocument: { appProjectId: "paper", manuscriptId: "manuscript", versionId: world.version_id, checkId: "check-current" },
+  });
+  await waitFor(() => expect(useWorkspaceSurfaceStore.getState().journalDocument).toBeNull());
+  expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current);
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+  expect(draftRun).not.toHaveBeenCalled();
+  expect(api.request).not.toHaveBeenCalledWith("/api/check", expect.anything());
+  expect(api.templateCheck).not.toHaveBeenCalled();
+});
+
+it("removes the duplicate sidebar action when the current check is visible", async () => {
+  render(<JournalWorkspaceHarness />);
+  await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
+
+  expect(sidebar().queryByText(text.steps.check)).not.toBeInTheDocument();
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+  expect(useWorkspaceSurfaceStore.getState().journalDocument).toBeNull();
+});
+
+it("keeps the sidebar action out after current check details close", async () => {
+  render(<JournalWorkspaceHarness />);
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
+  fireEvent.click(await screen.findByRole("button", { name: /Columns.*2/ }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+  expect(useWorkspaceSurfaceStore.getState().journalDocument).toBeNull();
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+});
+
+it("returns from an earlier visible result to the exact current check", async () => {
+  const earlier = { ...checked("world-current", "check-earlier"), created_at: "2026-11-08T00:00:00Z" };
+  const latest = { ...checked("world-current", "check-latest"), created_at: "2026-11-09T00:00:00Z" };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") {
+      return { worlds: [world], projects: [{ ...manuscriptProject(), latest_check: latest }] };
+    }
+    if (url.pathname === "/api/history") return { checks: [earlier, latest] };
+    return originalRequest(path, payload);
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
+  await openHistory(workspace);
+  const historyButtons = within(workspace).getAllByRole("button", { name: /Example Journal · v2/ });
+  fireEvent.click(historyButtons[historyButtons.length - 1]);
+  await waitFor(() => expect(within(workspace).getByTestId("journal-object-entry"))
+    .toHaveTextContent("check:world-current:check-earlier"));
+  const run = await sidebar().findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(run).toBeEnabled());
+
+  fireEvent.click(run);
+
+  expect(useWorkspaceSurfaceStore.getState().journalDocument).toMatchObject({
+    manuscriptId: "manuscript",
+    versionId: "world-current",
+    checkId: "check-latest",
+  });
+  await waitFor(() => expect(within(workspace).getByTestId("journal-object-entry"))
+    .toHaveTextContent("check:world-current:check-latest"));
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+});
+
+it("distinguishes a saved check for another journal version from no check", async () => {
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const select = await screen.findByTestId("journal-world-select");
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.change(select, { target: { value: "world-old" } });
+  await waitFor(() => expect(select).toHaveValue("world-old"));
+
+  expect(screen.queryByText(text.workspace.notChecked)).not.toBeInTheDocument();
+  expect(within(workspace).queryByLabelText(text.results)).not.toBeInTheDocument();
+  expect(within(workspace).getByTestId("journal-run-check-empty")).toBeInTheDocument();
+  await openHistory(workspace);
+  expect(within(workspace).getByRole("button", { name: /Example Journal · v1/ })).toBeInTheDocument();
+  expect(within(workspace).getByRole("button", { name: /Example Journal · v2/ })).toBeInTheDocument();
+});
+
+it("opens an explicit manuscript and its stored historical check without linking or checking again", async () => {
+  const requestedWorld: JournalWorld = {
+    ...world,
+    version_id: "second-history",
+    version_ordinal: 1,
+    journal_name: "Second journal",
+  };
+  const latestWorld: JournalWorld = {
+    ...requestedWorld,
+    version_id: "second-current",
+    version_ordinal: 2,
+  };
+  const requestedCheck: JournalCheck = {
+    ...checked(requestedWorld.version_id, "second-history-check"),
+    project_id: "second-manuscript",
+    baseline_id: "second-baseline",
+    world: requestedWorld,
+  };
+  const latestCheck: JournalCheck = {
+    ...checked(latestWorld.version_id, "second-latest-check"),
+    project_id: "second-manuscript",
+    baseline_id: "second-baseline",
+    world: latestWorld,
+  };
+  const requestedProject: JournalProject = {
+    project_id: "second-manuscript",
+    name: "Second manuscript",
+    baseline_id: "second-baseline",
+    binding: {
+      binding_id: "second-binding",
+      baseline_id: "second-baseline",
+      world_version_id: latestWorld.version_id,
+    },
+    latest_check: latestCheck,
+  };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") {
+      return {
+        worlds: [world, { ...world, version_id: "world-old", version_ordinal: 1 }, requestedWorld, latestWorld],
+        projects: [manuscriptProject(), requestedProject],
+      };
+    }
+    if (url.pathname === "/api/world" && url.searchParams.get("version_id") === requestedWorld.version_id) {
+      return requestedWorld;
+    }
+    if (url.pathname === "/api/world" && url.searchParams.get("version_id") === latestWorld.version_id) {
+      return latestWorld;
+    }
+    if (url.pathname === "/api/history" && url.searchParams.get("project_id") === requestedProject.project_id) {
+      return { checks: [requestedCheck, latestCheck] };
+    }
+    return originalRequest(path, payload);
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const manuscriptSelect = await sidebar().findByRole("combobox", { name: text.manuscript });
+  await waitFor(() => expect(manuscriptSelect).toHaveValue("manuscript"));
+  expect(await within(workspace).findByText("check:world-current:check-current")).toBeInTheDocument();
+
+  act(() => useWorkspaceSurfaceStore.getState().openJournal({
+    appProjectId: "paper",
+    manuscriptId: requestedProject.project_id,
+    versionId: requestedWorld.version_id,
+    checkId: requestedCheck.check_id,
+  }));
+
+  await waitFor(() => expect(manuscriptSelect).toHaveValue(requestedProject.project_id));
+  await waitFor(() => expect(screen.getByTestId("journal-world-select")).toHaveValue(requestedWorld.version_id));
+  await waitFor(() => expect(
+    within(workspace).getByText(`check:${requestedWorld.version_id}:${requestedCheck.check_id}`),
+  ).toBeInTheDocument());
+  expect(api.request).not.toHaveBeenCalledWith("/api/check", expect.anything());
+  expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+  expect(api.invoke).not.toHaveBeenCalledWith("journal_workbench_link", expect.anything());
+  expect(api.templateCheck).not.toHaveBeenCalled();
+});
+
+it("opens an explicit earlier version with its exact stored check", async () => {
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const manuscriptSelect = await sidebar().findByRole("combobox", { name: text.manuscript });
+  await waitFor(() => expect(manuscriptSelect).toHaveValue("manuscript"));
+  expect(await within(workspace).findByText("check:world-current:check-current")).toBeInTheDocument();
+
+  act(() => useWorkspaceSurfaceStore.getState().openJournal({
+    appProjectId: "paper",
+    manuscriptId: "manuscript",
+    versionId: "world-old",
+    checkId: "check-old",
+  }));
+
+  await waitFor(() => expect(screen.getByTestId("journal-world-select")).toHaveValue("world-old"));
+  await waitFor(() => expect(within(workspace).getByText("check:world-old:check-old")).toBeInTheDocument());
+  expect(api.request).not.toHaveBeenCalledWith("/api/check", expect.anything());
+  expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+  expect(api.invoke).not.toHaveBeenCalledWith("journal_workbench_link", expect.anything());
+  expect(api.templateCheck).not.toHaveBeenCalled();
+});
+
+it("runs a check from the empty results state and returns to the same results surface", async () => {
+  let current: JournalCheck | null = null;
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    if (path === "/api/check") {
+      current = checked("world-current", "check-new");
+      return current;
+    }
+    const response = await originalRequest(path, payload);
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => ({
+          ...project,
+          latest_check: current,
+        })),
+      };
+    }
+    if (url.pathname === "/api/history") return { checks: current ? [current] : [] };
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const run = await within(workspace).findByTestId("journal-run-check-empty");
+  await waitFor(() => expect(run).toBeEnabled());
+  expect(run).toHaveTextContent(text.runCheck);
+  fireEvent.click(run);
+
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", { project_id: "manuscript" }));
+  await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
+  expect(await within(workspace).findByLabelText(text.results)).toBeInTheDocument();
+  expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.current);
+});
+
+it("does not reopen the Journal when a standalone check resolves after switching surfaces", async () => {
+  const pending = deferred<JournalCheck>();
+  let current: JournalCheck | null = null;
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    if (path === "/api/check") {
+      current = await pending.promise;
+      return current;
+    }
+    const response = await originalRequest(path, payload);
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => ({
+          ...project,
+          latest_check: current,
+        })),
+      };
+    }
+    if (url.pathname === "/api/history") return { checks: current ? [current] : [] };
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const run = await within(workspace).findByTestId("journal-run-check-empty");
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", { project_id: "manuscript" }));
+  act(() => useWorkspaceSurfaceStore.getState().showFiles());
+  expect(useWorkspaceSurfaceStore.getState().active).toBe("files");
+
+  await act(async () => {
+    pending.resolve(checked("world-current", "check-complete"));
+  });
+  await waitFor(() => expect(within(workspace).getByLabelText(text.results)).toBeInTheDocument());
+  expect(useWorkspaceSurfaceStore.getState().active).toBe("files");
+});
+
+it("reruns a historical result from the results header", async () => {
+  let current: JournalCheck = { ...checked("world-current", "check-current"), validity: "STALE" };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    if (path === "/api/check") {
+      current = checked("world-current", "check-rerun");
+      return current;
+    }
+    const response = await originalRequest(path, payload);
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") {
+      return {
+        ...response,
+        projects: response.projects.map((project: JournalProject) => ({ ...project, latest_check: current })),
+      };
+    }
+    if (url.pathname === "/api/history") return { checks: [current] };
+    return response;
+  });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  const rerun = await within(workspace).findByTestId("journal-rerun-check");
+  await waitFor(() => expect(rerun).toBeEnabled());
+  expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.stale);
+  fireEvent.click(rerun);
+
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", { project_id: "manuscript" }));
+  await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
+  await waitFor(() => expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.current));
 });
 
 it("reopens the Journal rail from the center when the sidebar is not mounted", async () => {
@@ -252,14 +608,28 @@ it("does not read Journal state when the rail closes before startup finishes", a
   expect(useWorkspaceSurfaceStore.getState().journalBusy).toBe(false);
 });
 
-it("retries the bundled Journal runtime without asking for a Python path", async () => {
-  api.connect.mockRejectedValueOnce(new Error("Journal runtime is unavailable"));
+it("opens checks without a setup step and offers retry only after startup fails", async () => {
+  const connecting = deferred<{ python: string; libraryRoot: string }>();
+  api.connect.mockReturnValueOnce(connecting.promise);
   render(<JournalWorkspaceHarness />);
 
+  expect(await screen.findByRole("status", { name: text.working })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: text.connect })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: text.retry })).not.toBeInTheDocument();
+  expect(sidebar().queryByRole("button", { name: text.workspace.openWorkspace })).not.toBeInTheDocument();
+  await act(async () => connecting.reject(new Error("Journal runtime is unavailable")));
   expect(await screen.findByRole("alert")).toHaveTextContent("Journal runtime is unavailable");
+  expect(screen.getByRole("heading", { name: text.connect })).toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  const loadingState = deferred<JournalState>();
+  api.request.mockReturnValueOnce(loadingState.promise);
   fireEvent.click(screen.getByRole("button", { name: text.retry }));
 
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/state"));
+  expect(screen.getByRole("status", { name: text.working })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: text.workspace.startTitle })).not.toBeInTheDocument();
+  await act(async () => loadingState.resolve({ worlds: [world], projects: [manuscriptProject()] }));
   expect(await screen.findByRole("heading", { name: "Example Journal" })).toBeInTheDocument();
   expect(api.connect).toHaveBeenLastCalledWith();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -399,6 +769,7 @@ it("opens grouped comparison details and jumps to the manuscript retained by the
   });
   render(<JournalWorkspaceHarness />);
   const workspace = screen.getByTestId("journal-workspace");
+  await openHistory(workspace);
   fireEvent.click(await within(workspace).findByRole("button", { name: /Example Journal · v1/ }));
   const group = await within(workspace).findByTestId("docx-finding-group-body-size");
   const target = { check_id: "template-check" };
@@ -576,7 +947,7 @@ it("keeps an existing DOCX workspace and disables starting another template draf
   expect(useDocxWorkspaceStore.getState().request).toBe(existing);
 });
 
-it("does not replace another open Word manuscript from the Journal sidebar", async () => {
+it("returns to the open draft without replacing it with the selected manuscript", async () => {
   const other: JournalProject = {
     project_id: "other-manuscript",
     name: "Other manuscript",
@@ -612,8 +983,11 @@ it("does not replace another open Word manuscript from the Journal sidebar", asy
     target: { value: selected.project_id },
   });
   const button = await sidebar().findByRole("button", { name: text.returnToOtherWorkingCopy });
+  act(() => useDocxWorkspaceStore.getState().minimize());
   fireEvent.click(button);
   expect(useDocxWorkspaceStore.getState().request).toBe(existing);
+  expect(useWorkspaceSurfaceStore.getState().active).toBe("word");
+  expect(useDocxWorkspaceStore.getState().minimized).toBe(false);
   expect(sidebar().getByText(new RegExp(other.name))).toBeInTheDocument();
 });
 
@@ -752,6 +1126,8 @@ it("shows a template body rule by its readable role", async () => {
   render(<JournalWorkspaceHarness />);
   const workspace = screen.getByTestId("journal-workspace");
   const button = await within(workspace).findByRole("button", { name: /Body text/ });
+  expect(button).toHaveTextContent(text.template.observationBasis);
+  expect(button).not.toHaveTextContent(text.bases.confirmed);
   expect(within(workspace).queryByText("body (paragraph)")).not.toBeInTheDocument();
   fireEvent.click(button);
   const dialog = await screen.findByRole("dialog");
@@ -954,7 +1330,7 @@ it("keeps an explicitly selected journal world when opening an unbound manuscrip
     "second-manuscript",
   ));
   expect(worldSelect).toHaveValue("world-old");
-  expect(screen.getByRole("button", { name: text.runCheck })).toBeEnabled();
+  expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled();
 });
 
 it("starts on an already-open file tree manuscript without loading the workspace selection twice", async () => {
@@ -995,7 +1371,7 @@ it("starts on an already-open file tree manuscript without loading the workspace
 
 it("refreshes the selected manuscript after a working copy save without another initial load", async () => {
   render(<JournalWorkspaceHarness />);
-  await screen.findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
   const stateReads = () => api.request.mock.calls.filter(([path]) => path === "/api/state").length;
   expect(stateReads()).toBe(1);
   act(() => {
@@ -1129,7 +1505,7 @@ it("reloads the selected manuscript when a working copy from another app project
   expect(api.request).not.toHaveBeenCalledWith(`/api/history?project_id=${other.project_id}`);
 });
 
-it("binds an unbound manuscript without asserting a previous binding", async () => {
+it("checks an unbound manuscript without a separate binding step", async () => {
   const unbound: JournalProject = {
     project_id: "manuscript",
     name: "Retained manuscript",
@@ -1141,18 +1517,25 @@ it("binds an unbound manuscript without asserting a previous binding", async () 
     ...unbound,
     binding: { binding_id: "new-binding", baseline_id: "baseline", world_version_id: world.version_id },
   };
+  const result = checked(world.version_id, "first-check");
+  let latest: JournalCheck | null = null;
   let isBound = false;
   const originalRequest = api.request.getMockImplementation();
   if (!originalRequest) throw new Error("Expected the journal request fixture");
   api.request.mockImplementation(async (path: string, payload?: unknown) => {
     if (path === "/api/bind") {
       isBound = true;
-      return {};
+      return bound.binding;
+    }
+    if (path === "/api/check") {
+      if (!isBound) throw new Error("Expected the version to be pinned before checking");
+      latest = result;
+      return result;
     }
     const url = new URL(path, "http://workbench");
-    if (url.pathname === "/api/state") return { worlds: [world], projects: [isBound ? bound : unbound] };
+    if (url.pathname === "/api/state") return { worlds: [world], projects: [isBound ? { ...bound, latest_check: latest } : unbound] };
     if (url.pathname === "/api/world") return world;
-    if (url.pathname === "/api/history") return { checks: [] };
+    if (url.pathname === "/api/history") return { checks: latest ? [latest] : [] };
     return originalRequest(path, payload);
   });
   render(<JournalWorkspaceHarness />);
@@ -1161,16 +1544,17 @@ it("binds an unbound manuscript without asserting a previous binding", async () 
   expect(manuscript).toBeEnabled();
   fireEvent.change(screen.getByTestId("journal-world-select"), { target: { value: world.version_id } });
   await waitFor(() => expect(screen.getByTestId("journal-world-select")).toHaveValue(world.version_id));
-  const bind = await screen.findByRole("button", { name: text.bind });
-  fireEvent.click(bind);
+  expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+  const run = sidebar().getByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(run).toBeEnabled());
+  fireEvent.click(run);
 
   await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/bind", {
     project_id: "manuscript",
     world_version_id: world.version_id,
     expected_binding_id: null,
   }));
-  await waitFor(() => expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled());
-  expect(screen.getByText(text.bound)).toBeInTheDocument();
+  expect(await screen.findByTestId("journal-check-state")).toHaveTextContent(text.current);
 });
 
 it("keeps a pending journal world choice when the current working copy saves", async () => {
@@ -1211,7 +1595,12 @@ it("keeps a pending journal world choice when the current working copy saves", a
 
 it("anchors a historical check entry to its original library, manuscript and world", async () => {
   render(<JournalWorkspaceHarness />);
-  await screen.findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
+  const historySummary = screen.getByText(
+    (content, element) => element?.tagName === "SUMMARY" && content.startsWith(text.history),
+  );
+  expect(historySummary.closest("details")).not.toHaveAttribute("open");
+  await openHistory();
   fireEvent.click(screen.getByRole("button", { name: /Example Journal · v1/ }));
   await waitFor(() => expect(screen.getByTestId("journal-object-entry")).toHaveTextContent("check:world-old:check-old"));
   expect(api.references.at(-1)).toEqual({ libraryRoot: "/retained/library", workbenchProjectId: "manuscript", kind: "check", objectId: "check-old", worldVersionId: "world-old", checkId: "check-old" });
@@ -1315,8 +1704,15 @@ it.each(["rule evidence", "source library", "version comparison", "historical ch
     render(<JournalWorkspaceHarness />);
     const button = operation === "rule evidence"
       ? await screen.findByRole("button", { name: /Columns.*2/ })
-      : await screen.findByRole("button", { name: operation === "source library" ? text.sourceLibrary : operation === "version comparison" ? text.compareVersions : /Example Journal · v1/ });
-    fireEvent.click(button);
+      : operation === "historical check"
+        ? await screen.findByText((content, element) => element?.tagName === "SUMMARY" && content.startsWith(text.history))
+        : await screen.findByRole("button", { name: operation === "source library" ? text.sourceLibrary : text.compareVersions });
+    if (operation === "historical check") {
+      fireEvent.click(button);
+      fireEvent.click(await screen.findByRole("button", { name: /Example Journal · v1/ }));
+    } else {
+      fireEvent.click(button);
+    }
     await waitFor(() => expect(screen.getByTestId("journal-checks-panel")).toHaveAttribute("aria-busy", "true"));
 
     act(() => useDocxWorkspaceStore.getState().open({ appProjectId: "paper", project: second, world: secondWorld, onSaved: async () => {} }));
@@ -1569,8 +1965,8 @@ it("updates a manuscript baseline with the selected file and operator reason", a
     project_id: "manuscript", expected_baseline_id: "baseline", filename: "revision.docx", content_base64: btoa("new baseline bytes"),
     reason: "Applied editor comments", request_id: expect.stringMatching(/^request-/), source_upload: true,
   });
-  expect(screen.getByText(text.rebindAfterUpdate)).toBeInTheDocument();
-  expect(sidebar().getByRole("button", { name: text.runCheck })).toBeDisabled();
+  expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.staleDocument);
+  expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled();
 });
 
 it("recovers from selecting two templates and imports the chosen template together with a guide source", async () => {
@@ -1623,16 +2019,20 @@ it("imports explicitly classified guide sources without treating a Word guide as
   expect(api.templateImport).not.toHaveBeenCalled();
 });
 
-it("requires rebinding the selected world before running a non-template check", async () => {
+it("does not change the pinned version until checking the selected guide version", async () => {
   const originalRequest = api.request.getMockImplementation();
   if (!originalRequest) throw new Error("Expected the journal request fixture");
-  let bound = false;
+  const nextBinding = { ...manuscriptProject().binding, baseline_id: "baseline", world_version_id: "world-old" };
+  let latest: JournalCheck | null = null;
   api.request.mockImplementation(async (path: string, payload?: unknown) => {
-    if (path === "/api/bind") { bound = true; return {}; }
-    if (path === "/api/check") return checked("world-old", "rebound-check");
+    if (path === "/api/bind") return nextBinding;
+    if (path === "/api/check") {
+      latest = checked("world-old", "rebound-check");
+      return latest;
+    }
     const response = await originalRequest(path, payload);
-    if (path === "/api/state" && bound) return { ...response, projects: response.projects.map((project: JournalProject) => ({ ...project,
-      binding: { ...project.binding, world_version_id: "world-old" }, latest_check: checked("world-old", "rebound-check"),
+    if (path === "/api/state" && latest) return { ...response, projects: response.projects.map((project: JournalProject) => ({ ...project,
+      binding: nextBinding, latest_check: latest,
     })) };
     return response;
   });
@@ -1640,16 +2040,45 @@ it("requires rebinding the selected world before running a non-template check", 
   const select = await screen.findByTestId("journal-world-select");
   await waitFor(() => expect(select).toHaveValue("world-current"));
   fireEvent.change(select, { target: { value: "world-old" } });
-  await screen.findByText(text.viewingUnboundVersion);
-  expect(sidebar().getByRole("button", { name: text.runCheck })).toBeDisabled();
-  fireEvent.click(screen.getByRole("button", { name: text.bind }));
+  await waitFor(() => expect(select).toHaveValue("world-old"));
   await waitFor(() => expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled());
-  expect(api.request).toHaveBeenCalledWith("/api/bind", { project_id: "manuscript", world_version_id: "world-old", expected_binding_id: "binding" });
+  expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
   act(() => useWorkspaceSurfaceStore.getState().showFiles());
   fireEvent.click(sidebar().getByRole("button", { name: text.runCheck }));
   await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", { project_id: "manuscript" }));
+  expect(api.request).toHaveBeenCalledWith("/api/bind", { project_id: "manuscript", world_version_id: "world-old", expected_binding_id: "binding" });
   await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
   expect(api.templateCheck).not.toHaveBeenCalled();
+});
+
+it.each(["new draft", "binding conflict", "different draft pinned"] as const)("does not proceed with an automatic version change after %s", async (conflict) => {
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  let changed = false;
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    if (path === "/api/bind") {
+      if (conflict === "binding conflict") throw new Error("The template selection changed");
+      return { baseline_id: "external-draft", world_version_id: "world-old" };
+    }
+    const result = await originalRequest(path, payload);
+    if (path === "/api/state" && changed && conflict === "new draft") {
+      return { ...result, projects: [{ ...manuscriptProject(), baseline_id: "external-draft" }] };
+    }
+    return result;
+  });
+  render(<JournalWorkspaceHarness />);
+  const select = await screen.findByTestId("journal-world-select");
+  await waitFor(() => expect(select).toHaveValue(world.version_id));
+  fireEvent.change(select, { target: { value: "world-old" } });
+  await waitFor(() => expect(select).toHaveValue("world-old"));
+  const run = sidebar().getByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(run).toBeEnabled());
+  changed = true;
+  fireEvent.click(run);
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(conflict === "binding conflict" ? "The template selection changed" : en.docx.newBaseline);
+  expect(api.request).not.toHaveBeenCalledWith("/api/check", expect.anything());
+  if (conflict === "new draft") expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
 });
 
 it("uses the explicit template-check operation for the selected retained manuscript", async () => {
@@ -1671,139 +2100,135 @@ it("uses the explicit template-check operation for the selected retained manuscr
   expect(api.request.mock.calls.some(([path]) => path === "/api/check")).toBe(false);
 });
 
-it("shows the check for the prepared template version and synchronizes an open Word working copy", async () => {
-  const { templateWorld, draft } = templateWithoutManuscript();
-  const preparedWorld = { ...templateWorld, version_id: "world-refreshed", version_ordinal: templateWorld.version_ordinal + 1 };
-  const initial = { ...draft, binding: null };
-  const result = { ...checked(preparedWorld.version_id, "refreshed-check"), project_id: draft.project_id, baseline_id: draft.baseline_id };
-  let retained = initial as JournalProject;
-  api.templateCheck.mockImplementationOnce(async () => {
-    retained = { ...initial, latest_check: result, binding: {
-      binding_id: "refreshed-binding", baseline_id: draft.baseline_id, world_version_id: preparedWorld.version_id,
-    } };
-    return result;
+it("keeps checking disabled while an open Word draft has no registered check action", async () => {
+  const project = { ...manuscriptProject(), latest_check: null };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") return { worlds: [world], projects: [project] };
+    if (url.pathname === "/api/history") return { checks: [] };
+    return originalRequest(path, payload);
   });
-  api.request.mockImplementation(async (path: string) => {
-    if (path === "/api/state") return { worlds: [templateWorld, preparedWorld], projects: [retained] };
-    if (path === "/api/template-prepare") return { world: preparedWorld, binding: null, refreshed: true };
-    if (path === `/api/world?version_id=${templateWorld.version_id}`) return templateWorld;
-    if (path === `/api/world?version_id=${preparedWorld.version_id}`) return preparedWorld;
-    if (path === `/api/history?project_id=${draft.project_id}`) return { checks: retained.latest_check ? [result] : [] };
-    throw new Error(`Unexpected request ${path}`);
-  });
-  useDocxWorkspaceStore.getState().open({ appProjectId: "paper", project: initial, world: templateWorld, onSaved: async () => {} });
+  openWord(project);
   render(<JournalWorkspaceHarness />);
-  const run = await sidebar().findByRole("button", { name: text.runCheck });
-  await waitFor(() => expect(run).toBeEnabled());
-  fireEvent.click(run);
+  const workspace = screen.getByTestId("journal-workspace");
+  const sidebarRun = await sidebar().findByRole("button", { name: text.runCheck });
+  const centerRun = await within(workspace).findByTestId("journal-run-check-empty");
+  await waitFor(() => expect(sidebarRun).toBeDisabled());
+  expect(centerRun).toBeDisabled();
+  fireEvent.click(sidebarRun);
+  fireEvent.click(centerRun);
 
-  await waitFor(() => expect(screen.getByTestId("journal-world-select")).toHaveValue(preparedWorld.version_id));
-  expect(api.templateCheck).toHaveBeenCalledWith(initial, preparedWorld.version_id);
-  expect(useDocxWorkspaceStore.getState().context?.world).toEqual(preparedWorld);
-  expect(sidebar().getByText(`${text.current} · ${Object.values(result.summary).reduce((sum, count) => sum + count, 0)}`)).toBeInTheDocument();
+  expect(api.request.mock.calls.some(([path]) => path === "/api/check")).toBe(false);
+  expect(api.templateCheck).not.toHaveBeenCalled();
 });
 
-it("attaches a refreshed template version to an open draft with no journal context", async () => {
-  const { templateWorld, draft } = templateWithoutManuscript();
-  const preparedWorld = { ...templateWorld, version_id: "world-refreshed", version_ordinal: templateWorld.version_ordinal + 1 };
-  const initial = { ...draft, binding: null };
-  const result = {
-    ...checked(preparedWorld.version_id, "refreshed-check"),
-    project_id: draft.project_id,
-    baseline_id: draft.baseline_id,
-  };
-  let retained: JournalProject = initial;
-  api.workspace.mockResolvedValue({ journalProjectId: draft.project_id });
-  api.templateCheck.mockImplementationOnce(async () => {
-    retained = {
-      ...initial,
-      latest_check: result,
-      binding: { binding_id: "refreshed-binding", baseline_id: draft.baseline_id, world_version_id: preparedWorld.version_id },
-    };
-    return result;
+it("routes both check entry points through the open Word draft's registered action", async () => {
+  const project = { ...manuscriptProject(), latest_check: null };
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") return { worlds: [world], projects: [project] };
+    if (url.pathname === "/api/history") return { checks: [] };
+    return originalRequest(path, payload);
   });
-  api.request.mockImplementation(async (path: string) => {
-    if (path === "/api/state") return { worlds: [templateWorld, preparedWorld], projects: [retained] };
-    if (path === "/api/template-prepare") return { world: preparedWorld, binding: null, refreshed: true };
-    if (path === `/api/world?version_id=${templateWorld.version_id}`) return templateWorld;
-    if (path === `/api/world?version_id=${preparedWorld.version_id}`) return preparedWorld;
-    if (path === `/api/history?project_id=${draft.project_id}`) return { checks: retained.latest_check ? [result] : [] };
-    throw new Error(`Unexpected request ${path}`);
-  });
-  useDocxWorkspaceStore.getState().open({ appProjectId: "paper", project: initial, world: null, onSaved: async () => {} });
+  openWord(project);
   render(<JournalWorkspaceHarness />);
-  const run = await sidebar().findByRole("button", { name: text.runCheck });
-  const worldSelect = await screen.findByTestId("journal-world-select");
-  await waitFor(() => expect(worldSelect).toBeEnabled());
-  fireEvent.change(worldSelect, { target: { value: templateWorld.version_id } });
-  await waitFor(() => expect(worldSelect).toHaveValue(templateWorld.version_id));
-  await waitFor(() => expect(run).toBeEnabled());
-  fireEvent.click(run);
+  const workspace = screen.getByTestId("journal-workspace");
+  const sidebarRun = await sidebar().findByRole("button", { name: text.runCheck });
+  const centerRun = await within(workspace).findByTestId("journal-run-check-empty");
+  const run = registerDraftCheck();
+  await waitFor(() => {
+    expect(sidebarRun).toBeEnabled();
+    expect(centerRun).toBeEnabled();
+  });
+  expect(sidebarRun).toHaveTextContent(text.runCheck);
+  expect(centerRun).toHaveTextContent(text.runCheck);
+  fireEvent.click(sidebarRun);
+  fireEvent.click(centerRun);
 
-  await waitFor(() => expect(useDocxWorkspaceStore.getState().context?.world).toEqual(preparedWorld));
-  expect(screen.getByTestId("journal-world-select")).toHaveValue(preparedWorld.version_id);
-  expect(sidebar().getByText(`${text.current} · ${Object.values(result.summary).reduce((sum, count) => sum + count, 0)}`)).toBeInTheDocument();
+  expect(run).toHaveBeenNthCalledWith(1, world);
+  expect(run).toHaveBeenNthCalledWith(2, world);
+  expect(api.request.mock.calls.some(([path]) => path === "/api/check")).toBe(false);
 });
 
-it("discards a prepared template check that finishes after another manuscript opens", async () => {
-  const { templateWorld, draft } = templateWithoutManuscript();
-  const preparedWorld = { ...templateWorld, version_id: "world-refreshed", version_ordinal: templateWorld.version_ordinal + 1 };
-  const result = {
-    ...checked(preparedWorld.version_id, "late-prepared-check"),
-    project_id: draft.project_id,
-    baseline_id: draft.baseline_id,
-  };
-  const secondWorld: JournalWorld = {
-    ...world,
-    version_id: "second-world",
-    journal_id: "second-journal",
-    journal_name: "Second journal",
-  };
-  const second: JournalProject = {
+it("keeps the check label when the draft needs saving and blocks overlapping runs", async () => {
+  const pending = deferred<void>();
+  const run = vi.fn(() => pending.promise);
+  openWord();
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  registerDraftCheck(run, true, false);
+  const sidebarRun = await sidebar().findByRole("button", { name: text.runCheck });
+  const rerun = await within(workspace).findByTestId("journal-rerun-check");
+  await waitFor(() => {
+    expect(sidebarRun).toBeEnabled();
+    expect(rerun).toBeEnabled();
+  });
+  expect(sidebarRun).toHaveAccessibleName(text.runCheck);
+  expect(rerun).toHaveAccessibleName(text.runCheck);
+  expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.staleDocument);
+  fireEvent.click(sidebarRun);
+  expect(run).toHaveBeenCalledOnce();
+  expect(run).toHaveBeenCalledWith(world);
+
+  registerDraftCheck(run, true, true);
+  await waitFor(() => {
+    expect(sidebar().getByRole("button", { name: text.runCheck })).toBeDisabled();
+    expect(within(workspace).getByTestId("journal-rerun-check")).toBeDisabled();
+  });
+  await act(async () => {
+    fireEvent.click(within(workspace).getByTestId("journal-rerun-check"));
+    pending.resolve();
+    await Promise.resolve();
+  });
+  expect(run).toHaveBeenCalledOnce();
+
+  registerDraftCheck(run, false, false);
+  await waitFor(() => expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.current));
+  expect(within(workspace).queryByTestId("journal-rerun-check")).not.toBeInTheDocument();
+  expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+});
+
+it("does not use another open Word draft's check action for the selected manuscript", async () => {
+  const selected = { ...manuscriptProject(), latest_check: null };
+  const other: JournalProject = {
+    ...manuscriptProject(),
     project_id: "second-manuscript",
     name: "Second manuscript",
     baseline_id: "second-baseline",
-    binding: { binding_id: "second-binding", baseline_id: "second-baseline", world_version_id: secondWorld.version_id },
+    binding: {
+      binding_id: "second-binding",
+      baseline_id: "second-baseline",
+      world_version_id: world.version_id,
+    },
     latest_check: null,
   };
-  const pendingCheck = deferred<JournalCheck>();
-  let openedSecond = false;
-  api.templateCheck.mockReturnValueOnce(pendingCheck.promise);
-  api.workspace.mockResolvedValue({ journalProjectId: draft.project_id });
-  api.request.mockImplementation(async (path: string) => {
-    if (path === "/api/state") {
-      return openedSecond
-        ? { worlds: [templateWorld, preparedWorld, secondWorld], projects: [second] }
-        : { worlds: [templateWorld, preparedWorld], projects: [draft] };
-    }
-    if (path === "/api/template-prepare") return { world: preparedWorld, binding: draft.binding, refreshed: true };
-    if (path === `/api/world?version_id=${templateWorld.version_id}`) return templateWorld;
-    if (path === `/api/world?version_id=${preparedWorld.version_id}`) return preparedWorld;
-    if (path === `/api/world?version_id=${secondWorld.version_id}`) return secondWorld;
-    if (path === `/api/history?project_id=${draft.project_id}` || path === `/api/history?project_id=${second.project_id}`) return { checks: [] };
-    throw new Error(`Unexpected request ${path}`);
+  const originalRequest = api.request.getMockImplementation();
+  if (!originalRequest) throw new Error("Expected the journal request fixture");
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    const url = new URL(path, "http://workbench");
+    if (url.pathname === "/api/state") return { worlds: [world], projects: [selected, other] };
+    if (path === "/api/check") return checked(world.version_id, "check-selected");
+    return originalRequest(path, payload);
   });
+  openWord(other);
   render(<JournalWorkspaceHarness />);
-  const run = await sidebar().findByRole("button", { name: text.runCheck });
-  await waitFor(() => expect(run).toBeEnabled());
-  fireEvent.click(run);
-  await waitFor(() => expect(api.templateCheck).toHaveBeenCalledWith({ ...draft, binding: draft.binding }, preparedWorld.version_id));
-  const savedBefore = useDocxWorkspaceStore.getState().savedVersion;
+  const manuscriptSelect = await sidebar().findByRole("combobox", { name: text.manuscript });
+  await waitFor(() => expect(manuscriptSelect).toHaveValue(other.project_id));
+  fireEvent.change(manuscriptSelect, { target: { value: selected.project_id } });
+  await waitFor(() => expect(manuscriptSelect).toHaveValue(selected.project_id));
+  const run = registerDraftCheck();
+  const check = sidebar().getByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(check).toBeEnabled());
+  fireEvent.click(check);
 
-  openedSecond = true;
-  act(() => {
-    useDocxWorkspaceStore.getState().open({ appProjectId: "paper", project: second, world: secondWorld, onSaved: async () => {} });
-  });
-  await waitFor(() => expect(screen.getByTestId("journal-world-select")).toHaveValue(secondWorld.version_id));
-  await act(async () => {
-    pendingCheck.resolve(result);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-
-  expect(sidebar().getByRole("combobox", { name: text.manuscript })).toHaveValue(second.project_id);
-  expect(screen.getByTestId("journal-world-select")).toHaveValue(secondWorld.version_id);
-  expect(useDocxWorkspaceStore.getState().savedVersion).toBe(savedBefore);
-  expect(api.references).not.toContainEqual(expect.objectContaining({ objectId: result.check_id }));
+  await waitFor(() => expect(api.request).toHaveBeenCalledWith("/api/check", {
+    project_id: selected.project_id,
+  }));
+  expect(run).not.toHaveBeenCalled();
 });
 
 it("shows a retained PDF source page and anchors its discussion to the selected fragment", async () => {
@@ -1866,7 +2291,7 @@ it("reads the check's retained baseline and saves a defer note without changing 
   render(<JournalWorkspaceHarness />);
   fireEvent.click(await screen.findByRole("button", { name: /Columns.*2/ }));
   const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText(text.staleHelp)).toBeInTheDocument();
+  expect(within(dialog).getByText(text.staleDocument)).toBeInTheDocument();
   expect(within(dialog).getByText("Existing review note")).toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: text.readSection }));
   await within(dialog).findByText(text.retainedSection);
@@ -1902,6 +2327,7 @@ it("keeps an exact font edit after a failed revision and retries with the same n
     if (new URL(path, "http://workbench").pathname === "/api/world") return { ...response, rules: [fontRule] };
     return response;
   });
+  openWord();
   render(<JournalWorkspaceHarness />);
   fireEvent.click(await screen.findByRole("button", { name: /Times New Roman/ }));
   const dialog = await screen.findByRole("dialog");
@@ -1924,6 +2350,13 @@ it("keeps an exact font edit after a failed revision and retries with the same n
     ["/api/revise", { version_id: world.version_id, rule_id: fontRule.rule_id, expected: "Source Han Serif SC", reason: "Use the exact family named by the journal" }],
   ]);
   expect(screen.getAllByText(text.versionCreated).length).toBeGreaterThan(0);
+  expect(useDocxWorkspaceStore.getState().context?.world?.version_id).toBe("world-font-revised");
+  expect(api.request).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+  const run = registerDraftCheck();
+  const checkButton = sidebar().getByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(checkButton).toBeEnabled());
+  fireEvent.click(checkButton);
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ version_id: "world-font-revised" }));
 });
 
 it("shows the project choice in both Journal surfaces before a project is open", () => {
@@ -2167,7 +2600,7 @@ it("explains added and removed rules when one side of a version comparison has n
 
 it("follows a working-copy context change to its retained Journal version", async () => {
   render(<JournalWorkspaceHarness />);
-  await screen.findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
 
   act(() => {
     useDocxWorkspaceStore.getState().open({
@@ -2202,7 +2635,7 @@ it("follows a working-copy context change to its retained Journal version", asyn
 
 it("reports a failed world load after a working-copy context change", async () => {
   render(<JournalWorkspaceHarness />);
-  await screen.findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
   act(() => {
     useDocxWorkspaceStore.getState().open({
       appProjectId: "paper",
@@ -2256,7 +2689,7 @@ it("keeps the Journal rail usable when file-tree synchronization cannot load sta
     return originalRequest(path, payload);
   });
   render(<JournalWorkspaceHarness />);
-  await screen.findByRole("button", { name: text.runCheck });
+  await waitFor(() => expect(screen.getByTestId("journal-check-state")).toHaveTextContent(text.current));
 
   act(() => {
     useDocxWorkspaceStore.getState().open({

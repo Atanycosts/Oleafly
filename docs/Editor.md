@@ -119,9 +119,14 @@ are exercised by `src/lib/editor-support-contract.test.ts`.
 The file tree recognizes `.doc` and `.docx` names without regard to case and
 opens them as a tab in the central workspace. Switching to a source file,
 Journal checks or a PDF keeps the Word editing session and its unsaved changes
-in memory. The project file is a read-only source:
-**Save** creates a new Workbench working-copy baseline, while **Download DOCX**
-exports the bytes currently open in the editor. Oleafly reuses an existing
+in memory. **Save** creates a new Workbench working-copy baseline. **More →
+Download DOCX** writes a separate file: the retained bytes after a save, or the
+current draft if it has unsaved changes. The project file stays read-only.
+Command-S on macOS (Ctrl-S elsewhere) saves from the Word surface. Closing asks
+whether to save only when there are unsaved changes. If a newer baseline exists,
+download a copy of the edits and reopen the current version.
+
+Oleafly reuses an existing
 working copy for the same path and source. It follows a rename by content hash;
 when an external replacement finds the old draft or an exact copy of the new
 content, it asks whether to continue an existing working copy or create one. A
@@ -144,12 +149,21 @@ working copy. To bring in a separate file, import it or export to a new filename
 This protects product write paths; it does not lock files against external apps
 or shell commands.
 
+After saving, the Agent can list fields, cross-references and captions to review
+in Word or WPS. The list describes stored results where available; it does not
+recalculate fields or numbering.
+
 The first manuscript import parses its retained bytes once. Reopening an
 unchanged mapped file uses verified project metadata and the current saved
 baseline without first reading the full manuscript catalog and history.
 
-Journal checks starts with a manuscript and a Word template. The left sidebar
-selects those inputs and starts a check. The central Journal checks tab groups
+Select a manuscript and a Word template in the Journal checks sidebar. In Word,
+**Check format** saves the draft if needed, then checks the saved version against
+the selected template. If that draft and template already have a current result,
+the same button opens it. Edits mark it **Previous check (document updated)**.
+The sidebar hides its duplicate action while the current result is open.
+
+The central Journal checks tab groups
 results by manuscript object and format action: headings by level, body text by
 paragraph within an action, tables by table and area, and equations and figures
 by complete object. Kerning, pagination controls and layout have their own
@@ -212,13 +226,13 @@ replacement are outside this entry point.
 Journal annotations use readable target names and open their retained source
 through the source viewer; saved feedback keeps its exact original reference.
 Source compile and export controls return when a source tab is
-active. A saved Word PDF opens inside the same central workspace, with a Back
-to document action that preserves the editor session. PDF conversion and loading
-start when Open PDF or Document tools is opened; opening Word alone does not
+active. **More → Open PDF** opens the saved Word PDF inside the same central
+workspace, with a **Back to document** action that preserves the editor session.
+PDF conversion and loading start when Open PDF or Document tools is opened; opening Word alone does not
 start a background conversion. Closing those views retains the completed PDF
 without requesting a new one.
 
-The Display menu switches between the working copy, the version opened at the
+**More → Versions** switches between the working copy, the version opened at the
 start of the session, and a comparison on the same paper surface. The version
 spine stays visible, with the earlier version behind the active paper. Its
 compressed shell follows the rendered paper width, and selecting a version

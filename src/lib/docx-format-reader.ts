@@ -2,6 +2,7 @@ import { DOCX_READ_MAX_CHARS, type DocxFormatReadQuery, type DocxFormatReadResul
 import type { DocxParagraph, DocxSession } from "./docx-session";
 import { openDocxFormatFacts } from "./docx-format";
 import type { DocxFormatFacts, DocxFormatObject, DocxFormatStyleDefinition } from "./docx-format-types";
+import { buildDocxFormatReview, type DocxFormatReviewRecord } from "./docx-format-review";
 
 interface ReaderOptions {
   session: DocxSession;
@@ -44,13 +45,18 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
       objectById: Map<string, DocxFormatObject>;
       objects: DocxFormatObject[];
     };
+    review?: DocxFormatReviewRecord[];
   } | undefined;
   const assertCurrent = (revision: number, readVersion: string | undefined) => {
     if (session.revision() !== revision || session.readVersion?.() !== readVersion)
       throw new Error("The DOCX session changed while its formatting was read. Read it again.");
   };
   return async (query: DocxFormatReadQuery = {}): Promise<VersionedReadResult> => {
-    const kind = query.kind ?? "objects";
+    const kind = String(query.kind ?? "objects");
+    const expectedSourceSha256 = query.expectedSourceSha256;
+    if (expectedSourceSha256 !== undefined &&
+        (typeof expectedSourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(expectedSourceSha256)))
+      throw new Error("DOCX format expectedSourceSha256 must be a lowercase SHA-256 hex digest.");
     if (kind === "nodes" && query.path !== undefined) throw new Error("A legacy path cannot locate a DOCX node. Re-read the part and use node_address.");
     if (kind !== "nodes" && query.nodeAddress !== undefined) throw new Error("node_address is only accepted for DOCX node reads.");
     const atRevision = session.revision();
@@ -59,7 +65,7 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
     if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 0))
       throw new Error("DOCX expectedRevision must be a nonnegative integer.");
     if (expectedRevision !== undefined && expectedRevision !== atRevision)
-      throw new Error(`The DOCX format continuation is stale: it was created for revision ${expectedRevision}, but the document is now at revision ${atRevision}. Read the document again.`);
+      throw new Error(`The DOCX format continuation is stale (revision ${expectedRevision}, now ${atRevision}). Start a fresh format query without the old nextQuery.`);
     const offset = query.offset ?? 0;
     const limit = query.limit ?? 20;
     const textOffset = query.textOffset ?? 0;
@@ -84,6 +90,8 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
     const currentCache = cache;
     const facts = await currentCache.promise;
     assertCurrent(atRevision, readVersion);
+    if (typeof expectedSourceSha256 === "string" && expectedSourceSha256 !== facts.snapshot.source_sha256)
+      throw new Error("The expected source hash does not match the live DOCX. Start a fresh format query without the old nextQuery.");
     const state = { ...identity, sessionRevision: atRevision, dirty: atRevision !== identity.savedRevision };
     const bound = { document: state, sourceSha256: facts.snapshot.source_sha256, revision: atRevision };
     const continuationQuery = (nextOffset: number): VersionedReadQuery => ({
@@ -106,6 +114,7 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
       } } : {}),
       ...(query.textOffset !== undefined ? { text_offset: query.textOffset } : {}),
       ...(query.textLimit !== undefined ? { text_limit: query.textLimit } : {}),
+      expected_source_sha256: facts.snapshot.source_sha256,
       offset: nextOffset,
       limit,
       expected_revision: atRevision,
@@ -222,6 +231,59 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
       const paraId = facts.addressableParagraphIds.get(owner.object_id);
       return paraId ? liveByIdentity.get(paragraphKey(owner.part, paraId)) : undefined;
     };
+    if (kind === "review") {
+      if (!currentCache.review) {
+        const factByLiveRef = new Map(factParagraphs.flatMap((object) => {
+          const live = liveParagraph(object);
+          return live ? [[live.handle.ref, object] as const] : [];
+        }));
+        const bodyParagraphs = paragraphs.map((paragraph) => {
+          const object = factByLiveRef.get(paragraph.handle.ref);
+          return {
+            paragraph,
+            atoms: session.readParagraph(paragraph.handle).atoms,
+            ...(object ? { object } : {}),
+          };
+        });
+        currentCache.review = buildDocxFormatReview({
+          facts,
+          revision: atRevision,
+          bodyParagraphs,
+          ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
+          ...(readVersion ? { readVersion } : {}),
+        });
+        assertCurrent(atRevision, readVersion);
+      }
+      const reviewText = (record: DocxFormatReviewRecord) => JSON.stringify({
+        field_kind: record.field_kind,
+        instruction_preview: record.instruction_preview,
+        target: record.target,
+        result: record.result,
+        caption: record.caption,
+        numbering: record.numbering,
+        support: record.support,
+        read_status: record.read_status,
+        limitations: record.limitations,
+      });
+      const matchesReview = (record: DocxFormatReviewRecord) =>
+        (!query.part || record.part === query.part) &&
+        (!query.path || (record.path !== undefined && withinPath(record.path, query.path))) &&
+        (!query.role || record.role === query.role) &&
+        (!query.objectKind || record.kind === query.objectKind) &&
+        (!query.objectId || record.object_id === query.objectId) &&
+        (!query.paragraphRef || record.paragraph_ref === query.paragraphRef) &&
+        (query.text === undefined || reviewText(record).includes(query.text));
+      const candidates = currentCache.review.filter(matchesReview)
+        .map((record) => boundedRecord(record, {
+          kind: "review", object_id: record.object_id, expected_source_sha256: bound.sourceSha256,
+        }));
+      const render = (records: typeof candidates, nextOffset: number | null) => ({
+        ...bound, review: records, total: candidates.length, nextOffset,
+        nextQuery: nextOffset === null ? null : continuationQuery(nextOffset),
+      });
+      const selected = page(candidates, offset, candidates.length, offset, render);
+      return render(selected.values, selected.nextOffset);
+    }
     const selectedParagraph = query.paragraphRef ? paragraphs.find((paragraph) => paragraph.handle.ref === query.paragraphRef) : undefined;
     if (query.paragraphRef && !selectedParagraph) throw new Error("The DOCX paragraph is no longer present.");
     const selectedObject = selectedParagraph && factParagraphs.find((object) => liveParagraph(object)?.handle.ref === selectedParagraph.handle.ref);

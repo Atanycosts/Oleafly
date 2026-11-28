@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, test } from "../fixtures";
-import { createBlankProject, openRailTab } from "../helpers";
+import { chooseDocxView, createBlankProject, DOCX_VIEW_LABELS, openRailTab } from "../helpers";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
 
@@ -143,9 +143,7 @@ test("long Word opens, edits and switches versions without losing its working se
     window.__wordPerf.scroller = scroller;
     return scroller.scrollTop;
   })()`);
-  await page.evaluate(`document.querySelector('[data-testid="docx-workspace"] [aria-label="Display"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))`);
-  await expect.poll(() => page.evaluate<boolean>(`Array.from(document.querySelectorAll('[role="option"]')).some(item => item.textContent.trim() === 'Stack versions')`)).toBe(true);
-  await page.evaluate(`Array.from(document.querySelectorAll('[role="option"]')).find(item => item.textContent.trim() === 'Stack versions').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  await chooseDocxView(page, "compare");
   await expect(page.getByTestId("docx-original-surface")).toHaveCount(1);
   if (fixed) {
     await expect.poll(() => page.evaluate<boolean>(`!document.querySelector('[data-testid="word-surface-paper-edge"]').getAnimations().some(animation => animation.playState === 'running')`)).toBe(true);
@@ -168,7 +166,7 @@ test("long Word opens, edits and switches versions without losing its working se
     switches.push(await page.evaluate(`new Promise(resolve => {
       const started = performance.now();
       const root = document.querySelector('[data-testid="word-surface"]');
-      Array.from(root.querySelectorAll('button')).find(button => button.textContent.trim() === ${scriptValue(original ? "Version before this session" : "Working copy")}).click();
+      Array.from(root.querySelectorAll('button')).find(button => button.textContent.trim() === ${scriptValue(original ? DOCX_VIEW_LABELS.original : DOCX_VIEW_LABELS.working)}).click();
       const next = () => {
         const surface = root.querySelector(${scriptValue(original ? '[data-testid="docx-original-surface"]' : '[data-testid="docx-editor-surface"]')});
         if (surface?.getClientRects().length && surface.querySelector('.docx-paragraph-fragment')) {
@@ -197,7 +195,7 @@ test("long Word opens, edits and switches versions without losing its working se
   await page.evaluate(`document.querySelector('[data-testid="word-formatting-toolbar"] [aria-label="Redo (Mod+Shift+Z)"]').click()`);
   await expect.poll(() => page.evaluate(`window.__wordPerf.host.DOCX_AGENT_HOST.readDocument().then(value => value.paragraphs.some(item => item.text.includes(${scriptValue(marker)})))`)).toBe(true);
   expect(await page.evaluate<boolean>(`(() => {
-    const button = Array.from(document.querySelectorAll('[data-testid="docx-workspace"] button')).find(item => item.textContent.trim() === 'Save version');
+    const button = document.querySelector('[data-testid="docx-save"]');
     if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
     button.click();
     return true;

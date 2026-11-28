@@ -23,7 +23,7 @@ import type {
   JournalWorld,
 } from "../../src/lib/journal-workbench";
 import { test, expect } from "../fixtures";
-import { createBlankProject, fillTextarea, openRailTab } from "../helpers";
+import { chooseDocxAction, createBlankProject, fillTextarea, openRailTab } from "../helpers";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
 
@@ -508,10 +508,11 @@ async function runJournalCheck(
   const panel = page.getByTestId("journal-checks-panel");
   const previous = (await journalRequest<JournalState>(page, "/api/state"))
     .projects.find((item) => item.project_id === projectId)?.latest_check?.check_id;
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled({
+  const runCheck = panel.getByTestId("journal-sidebar-check");
+  await expect(runCheck).toBeEnabled({
     timeout: 90_000,
   });
-  await panel.getByText("Run check", { exact: true }).click();
+  await runCheck.click();
   let checkId: string | undefined;
   await expect.poll(async () => {
     const current = (await journalRequest<JournalState>(page, "/api/state"))
@@ -528,6 +529,7 @@ async function runJournalCheck(
     return false;
   }, { timeout: 300_000 }).toBe(true);
   await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
+  await expect(runCheck).toHaveCount(0);
   return journalRequest<JournalCheck>(
     page,
     `/api/check?check_id=${encodeURIComponent(checkId!)}`,
@@ -1031,7 +1033,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
 
     stage = "round-tripping unchanged English DOCX";
     await selectJournalProject(page, englishProject.project_id);
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const englishLive = await waitForDocument(page, false);
     stages.push({ stage: "English unified system reading", result: await assertUnifiedLiveReading(page, englishLive, englishPath) });
@@ -1066,7 +1068,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
     }
     const englishExport = resolve(evidence, "english-roundtrip.docx");
     await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(englishExport)})`);
-    await clickWorkspaceButton(page, "Download DOCX copy");
+    await chooseDocxAction(page, "docx-download");
     await expect.poll(async () => {
       try {
         return (await readFile(englishExport)).length;
@@ -1118,7 +1120,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
     assertPackagePreserved(stylePackageComparison);
     await clickWorkspaceButton(page, "Close");
     await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const reopenedStyleDocument = await waitForDocument(page, false);
     expect(reopenedStyleDocument.document).toMatchObject({ baselineId: styleSaved.baselineId, sourceSha256: styleSaved.sourceSha256 });
@@ -1141,7 +1143,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
 
     stage = "opening Chinese working copy";
     await selectJournalProject(page, chineseProject.project_id);
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const chineseLive = await waitForDocument(page, false);
     stages.push({ stage: "Chinese unified system reading", result: await assertUnifiedLiveReading(page, chineseLive, chinesePath) });
@@ -1288,7 +1290,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
     expect(beforeCloseFormat.paragraph?.font.size).toBe(target.expected);
     await clickWorkspaceButton(page, "Close");
     await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const reopenedLive = await waitForDocument(page, false);
     const reopenedParagraph = reopenedLive.paragraphs[
@@ -1391,7 +1393,7 @@ print("exact canonical run size retained")
     await selectJournalProject(page, duplicateProject.project_id);
 
     stage = "locating duplicate paragraph by reference and canonical path";
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const duplicateLive = await waitForDocument(page, false);
     stages.push({ stage: "Duplicate unified system reading", result: await assertUnifiedLiveReading(page, duplicateLive, duplicatePath) });
@@ -1511,7 +1513,7 @@ print("exact canonical run size retained")
     stage = "reopening duplicate-text DOCX and validating both canonical paths";
     await clickWorkspaceButton(page, "Close");
     await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
-    await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 120_000 });
     const duplicateReopened = await waitForDocument(page, false);
     expect(duplicateReopened.paragraphs).toHaveLength(2);

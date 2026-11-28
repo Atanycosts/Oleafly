@@ -448,8 +448,9 @@ export interface DocxNodeAddress {
 }
 
 export interface DocxFormatReadQuery {
-  kind?: "overview" | "paragraphs" | "styles" | "objects" | "nodes";
+  kind?: "overview" | "paragraphs" | "styles" | "objects" | "nodes" | "review";
   expectedRevision?: number;
+  expectedSourceSha256?: string;
   paragraphRef?: string; part?: string; path?: number[];
   nodeAddress?: DocxNodeAddress;
   objectKind?: string; role?: string; styleId?: string; objectId?: string; text?: string;
@@ -464,6 +465,7 @@ export interface DocxFormatReadResult {
   paragraph?: DocxParagraphFormatting; objects?: DocxFormatRecord[];
   overview?: DocxFormatRecord; paragraphs?: DocxFormatRecord[]; styles?: DocxFormatRecord[];
   nodes?: DocxFormatRecord[]; total?: number; nextOffset: number | null;
+  review?: DocxFormatRecord[];
   /** Tool query with the original selectors and revision for continuing this page. */
   nextQuery?: DocxFormatRecord | null;
 }
@@ -471,6 +473,9 @@ export interface DocxSaveResult {
   baselineId: string; revision: number; sourceSha256: string; document: DocxDocumentState;
   formatStatus?: "recorded" | "failed" | "not_requested";
   formatError?: string;
+  reviewRead?: { tool: "read_docx_format"; arguments: {
+    session_id?: string; query: { kind: "review"; expected_revision: number };
+  } };
 }
 export interface DocxTemplateCheckResult { template: string; check: Record<string, unknown> }
 export interface DocxTemplateStyleImportResult extends DocxSuggestionApplyResult {
@@ -747,6 +752,9 @@ export function docxFormatQuery(value: unknown): DocxFormatReadQuery {
   const query = value && typeof value === "object" ? value as Record<string, unknown> : {};
   if (query.expected_revision !== undefined && docxRevision(query.expected_revision) === null)
     throw new Error("expected_revision must be a non-negative session revision.");
+  if (query.expected_source_sha256 !== undefined &&
+      (typeof query.expected_source_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(query.expected_source_sha256)))
+    throw new Error("expected_source_sha256 must be a lowercase SHA-256 hex digest.");
   if (query.offset !== undefined && (!Number.isInteger(query.offset) || Number(query.offset) < 0))
     throw new Error("A DOCX format offset must be a non-negative integer.");
   if (query.limit !== undefined && (!Number.isInteger(query.limit) || Number(query.limit) < 1 || Number(query.limit) > 50))
@@ -765,9 +773,10 @@ export function docxFormatQuery(value: unknown): DocxFormatReadQuery {
     ? query.attribute as Record<string, unknown>
     : {};
   return {
-    ...(["overview", "paragraphs", "styles", "objects", "nodes"].includes(String(query.kind))
+    ...(["overview", "paragraphs", "styles", "objects", "nodes", "review"].includes(String(query.kind))
       ? { kind: query.kind as DocxFormatReadQuery["kind"] } : {}),
     ...(typeof query.expected_revision === "number" ? { expectedRevision: query.expected_revision } : {}),
+    ...(typeof query.expected_source_sha256 === "string" ? { expectedSourceSha256: query.expected_source_sha256 } : {}),
     ...(typeof query.object_kind === "string" ? { objectKind: query.object_kind } : {}),
     ...(typeof query.role === "string" ? { role: query.role } : {}),
     ...(typeof query.style_id === "string" ? { styleId: query.style_id } : {}),
@@ -2415,7 +2424,7 @@ export function createDocxTools(
     },
     read_docx_format: {
       description:
-        "Read system-parsed DOCX text, structure, styles and effective formatting. Begin with kind overview and follow nextQuery for continuation. Paragraphs include editable references and modelText for exact font ranges. For an exact nodes read, pass the returned node_address unchanged, without part or path. A part without an address scans nodes; legacy path is only a format-object filter. Returns the live revision and exact export hash; retained versions are read with journal_read.",
+        "Read system-parsed DOCX text, structure, styles and effective formatting. Begin with kind overview and follow nextQuery for continuation. Paragraphs include editable references and modelText for exact font ranges. For an exact nodes read, pass the returned node_address unchanged, without part or path. A part without an address scans nodes; legacy path is only a format-object filter. Use review for fields, captions and cross-references to check in Word or WPS; it does not recalculate them. Returns the live revision and exact export hash; retained versions are read with journal_read.",
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -2427,8 +2436,9 @@ export function createDocxTools(
             type: "object",
             additionalProperties: false,
             properties: {
-              kind: { type: "string", enum: ["overview", "paragraphs", "styles", "objects", "nodes"] },
+              kind: { type: "string", enum: ["overview", "paragraphs", "styles", "objects", "nodes", "review"] },
               expected_revision: { type: "integer", minimum: 0, description: "Live revision returned by the preceding page. Keeps continued reading on the same document revision." },
+              expected_source_sha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "Exact live export hash returned by the preceding query. A saved baseline hash is not a substitute." },
               object_kind: { type: "string" }, role: { type: "string" },
               style_id: { type: "string" }, object_id: { type: "string" }, text: { type: "string" },
               text_offset: { type: "integer", minimum: 0 }, text_limit: { type: "integer", minimum: 1, maximum: 16000 },
@@ -2769,7 +2779,7 @@ export function createDocxTools(
     },
     save_docx_document: {
       description:
-        "Save the current live DOCX through the same retained baseline path as the working-copy Save action. Supply the session revision being saved.",
+        "Save the current live DOCX through the same retained baseline path as the working-copy Save action. Supply the session revision being saved. Follow reviewRead, if returned, for fields, captions and cross-references to check in Word or WPS. Saving does not recalculate them.",
       inputSchema: {
         type: "object" as const,
         properties: {

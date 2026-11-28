@@ -176,20 +176,27 @@ def test_baseline_update_is_idempotent_and_preserves_history(running_server):
     _, check = _request(
         running_server, "POST", "/api/check", {"project_id": project["project_id"]}, token
     )
+    saved_bytes = template_bytes(((11906, 16838, 1680, 1),))
     change = {
         "project_id": project["project_id"],
         "expected_baseline_id": project["baseline_id"],
         "filename": "修订稿.docx",
         "reason": "完成作者修订",
         "request_id": "revision-one",
-        **upload(template_bytes()),
+        **upload(saved_bytes),
     }
     status, result = _request(running_server, "POST", "/api/baseline", change, token)
     assert status == 200 and result["status"] == "APPLIED"
     assert result["result_baseline_id"] != project["baseline_id"]
     assert _request(running_server, "POST", "/api/baseline", change, token) == (200, result)
-    conflicting = {**change, "request_id": "revision-conflict"}
-    assert _request(running_server, "POST", "/api/baseline", conflicting, token)[0] == 409
+    conflicting = {
+        **change,
+        "request_id": "revision-conflict",
+        **upload(template_bytes(((11906, 16838, 2160, 1),))),
+    }
+    status, refusal = _request(running_server, "POST", "/api/baseline", conflicting, token)
+    assert status == 409 and refusal["status"] == "BASELINE_CONFLICT"
+    assert refusal["result_baseline_id"] is None
     _, historical = _request(
         running_server, "GET", "/api/check?" + urlencode({"check_id": check["check_id"]})
     )
@@ -197,6 +204,14 @@ def test_baseline_update_is_idempotent_and_preserves_history(running_server):
     assert historical["rule_results"] == check["rule_results"]
     store = open_project(running_server.service.project_root(project["project_id"]))
     assert len(store.list_baselines()) == 2
+    assert store.info()["current_baseline_id"] == result["result_baseline_id"]
+    query = urlencode(
+        {"project_id": project["project_id"], "baseline_id": result["result_baseline_id"]}
+    )
+    status, source = _request(running_server, "GET", "/api/manuscript-source?" + query)
+    assert status == 200
+    assert source["source_sha256"] == sha256_bytes(saved_bytes)
+    assert base64.b64decode(source["content_base64"]) == saved_bytes
 
 
 @pytest.mark.parametrize("refusal", ["BASELINE_CONFLICT", "IDEMPOTENCY_CONFLICT", "REJECTED"])

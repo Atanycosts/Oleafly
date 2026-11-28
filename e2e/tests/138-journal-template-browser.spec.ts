@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises"
 import { resolve } from "node:path";
 import { chromium, expect, test, type Page } from "@playwright/test";
 import { strToU8, unzipSync, zipSync } from "fflate";
+import { DOCX_TEXT } from "../helpers/docx-actions";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const REL = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -753,7 +754,7 @@ test("template DOCX drives the live editor, saved baseline and explicit recheck"
     });
     expect(saved.baselineId).not.toBe(project.baseline_id);
     await expect(page.getByTestId("docx-save-state")).toContainText(
-      "All changes saved",
+      DOCX_TEXT.saved,
       { timeout: 30_000 },
     );
     await expect.poll(async () => (await page.evaluate(async () =>

@@ -175,7 +175,7 @@ it("turns successful save and check calls into their actual business receipts", 
     sessionRevision: 4,
     dirty: true,
   }));
-  expect(screen.getByText("Checking requirements · Historical · rerun needed")).toBeVisible();
+  expect(screen.getByText("Checking requirements · Previous check")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "stale");
   expect(feedback).toHaveAttribute("data-validity", "STALE");
 
@@ -192,7 +192,7 @@ it("turns successful save and check calls into their actual business receipts", 
       } },
     },
   }));
-  expect(screen.getByText("Checking requirements · Historical · rerun needed")).toBeVisible();
+  expect(screen.getByText("Checking requirements · Previous check")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "stale");
   expect(feedback).toHaveAttribute("data-validity", "STALE");
 });

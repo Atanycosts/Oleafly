@@ -264,6 +264,31 @@ provides project fixture import, caret assertions, and retained-source SHA-256
 checks. Specs call the helpers for the UI and runtime paths they cover; the
 helpers are not standalone acceptance tests.
 
+### Word save, check and roundtrip
+
+[148](tests/148-word-save-and-check.spec.ts) uses native WebView input and local
+Workbench with a synthetic manuscript and Word template. **Check format** saves
+pending edits first. The HTTP check record must refer to the new baseline, its
+source SHA-256 and the selected template version. A clean recheck opens the same
+record without adding to history. Run it with the packaged E2E app, Workbench
+Python and `./scripts/e2e.sh e2e/tests/148-word-save-and-check.spec.ts --retries=0`.
+
+[149](tests/149-word-manuscript-roundtrip.spec.ts) edits an isolated copy of an
+authorized local manuscript, saves, downloads and reopens it. The saved and
+downloaded bytes must have the same hash. The package comparison checks the edit,
+paragraph anchors, and preserved parts. The test supplies the download path; it
+does not exercise a native file picker or compare Word or WPS rendering.
+
+```bash
+OLEAFLY_E2E_APP_BINARY="$PWD/src-tauri/target/debug/bundle/macos/Oleafly.app/Contents/MacOS/oleafly" \
+OLEAFLY_WORKBENCH_PYTHON="$PWD/services/research-workbench/.venv/bin/python" \
+OLEAFLY_WORD_ROUNDTRIP=1 \
+OLEAFLY_WORD_ROUNDTRIP_DOCX="/absolute/path/to/authorized-manuscript.docx" \
+OLEAFLY_WORD_ROUNDTRIP_SHA256="<exact-lowercase-sha256>" \
+OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
+./scripts/e2e.sh e2e/tests/149-word-manuscript-roundtrip.spec.ts --retries=0
+```
+
 ### Native DOCX fonts and layout
 
 Add `OLEAFLY_DOCX_FONT_LAYOUT=1` to the isolated runner command above to run

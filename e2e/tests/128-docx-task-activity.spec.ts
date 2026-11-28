@@ -8,9 +8,12 @@ import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import type { DocxRender } from "../../src/lib/docx-render";
 import { test, expect } from "../fixtures";
 import {
+  chooseDocxAction,
   createBlankProject,
+  DOCX_TEXT,
   evaluateLong,
   expectJournalPanelReady,
+  openDocxTools,
   openRailTab,
   type Page,
   waitLong,
@@ -82,9 +85,10 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await page.setInputFiles('[role="dialog"] input[type="file"]', [{ name: "task-fixture.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(fixture()) }]);
     await page.click('[role="dialog"] button[type="submit"]');
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-    await panel.getByText("Edit DOCX working copy", { exact: true }).click();
+    await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then((read) => read.paragraphs[0]?.text, () => null), { timeout: 90_000 }).toBe(ORIGINAL);
-    await page.getByTestId("docx-workspace").getByText("Document tools", { exact: true }).click();
+    await openDocxTools(page);
+    await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
     const initial = await live(page);
     const manuscript = initial.document.workbenchProjectId;
     const records: { task: ResearchTask; proposed: DocxActivity; saved: DocxActivity; group: GroupSnapshot | null }[] = [];
@@ -152,7 +156,7 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
       await clickButton(page, '[data-testid="docx-suggestion"]', "Accept");
       await expect.poll(async () => (await live(page)).paragraphs[0].text).toBe(replacement);
       await expect.poll(async () => (await history(page, projectId, manuscript)).activities.some(({ activity }) => activity.proposalId === proposed.id && activity.event.type === "outcome" && activity.event.outcome.kind === "applied")).toBe(true);
-      await clickButton(page, '[data-testid="docx-workspace"]', "Save version");
+      await page.getByTestId("docx-save").click();
       await expect.poll(() => live(page).then((read) => read.document.dirty), { timeout: 90_000 }).toBe(false);
       await expect.poll(async () => (await history(page, projectId, manuscript)).activities.some(({ activity }) => activity.proposalId === proposed.id && activity.event.type === "outcome" && activity.event.outcome.kind === "saved"), { timeout: 20_000 }).toBe(true);
       const saved = (await history(page, projectId, manuscript)).activities.map((entry) => entry.activity).find((activity) => activity.proposalId === proposed.id && activity.event.type === "outcome" && activity.event.outcome.kind === "saved")!;
@@ -172,19 +176,16 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
       await writeFile(testInfo.outputPath(`task-${index}-saved.docx`), bytes);
       records.push({ task: settled, proposed, saved, group: snapshot });
     }
-    await expect.poll(async () => {
-      const state = await page.evaluate<{ state: string | null; error: string | null }>(`(() => ({
-        state: document.querySelector('[data-testid="docx-render-state"]')?.textContent ?? null,
-        error: document.querySelector('[data-testid="docx-render-error"]')?.textContent ?? null,
-      }))()`);
-      if (state.error) throw new Error(state.error);
-      return state.state;
-    }, { timeout: 150_000 }).toContain("PDF matches the saved working copy");
+    await chooseDocxAction(page, "docx-open-pdf");
+    const preview = page.getByTestId("docx-render-preview");
+    await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
+    await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
     const { task, saved } = records.at(-1)!;
     const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(manuscript)}, ${scriptValue(saved.document.baselineId)}))`);
     expect(renders.some((render) => render.manifest.source_sha256 === saved.document.sourceSha256 && render.manifest.page_count > 0)).toBe(true);
     await webviewScreenshot(page, testInfo.outputPath("task-proposal-saved.png"));
     await writeFile(testInfo.outputPath("task-activity.json"), JSON.stringify({ records, activities: await history(page, projectId, manuscript), renders }, null, 2));
+    await clickButton(page, '[data-testid="docx-workspace"]', "Back to document");
     await clickButton(page, '[aria-label="Task activity"]', "Open bound task");
     await expect(page.getByTestId("research-task-detail")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator("#research-task-detail-title")).toHaveText(task.title);
@@ -219,7 +220,7 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
     expect((await history(page, projectId, manuscript)).activities.some(({ activity }) => activity.id === records[0].proposed.id)).toBe(true);
     await openRailTab(page, "Journal checks");
-    await panel.getByText("Edit DOCX working copy", { exact: true }).click();
+    await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then((read) => read.paragraphs[0]?.text, () => null), { timeout: 90_000 }).toBe(REPLACEMENTS[1]);
     expect((await live(page)).document.sessionId).not.toBe(initial.document.sessionId);
     await expect(page.getByTestId("docx-suggestion")).toHaveCount(0);

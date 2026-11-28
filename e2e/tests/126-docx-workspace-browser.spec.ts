@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, resolve } from "node:path";
 import { chromium, expect, test, type Page } from "@playwright/test";
 import { strToU8, unzipSync, zipSync } from "fflate";
+import { chooseDocxAction, DOCX_TEXT } from "../helpers/docx-actions";
 
 const original = "Target paragraph for a streamed suggestion.";
 const other = "Human paragraph stays independent.";
@@ -210,6 +211,19 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     const liveDocument = await readLive(page);
     expect(liveDocument).toMatchObject({ document: { appProjectId: "docx-harness", dirty: false } });
     const originalSession = liveDocument.document.sessionId;
+    const workspace = page.getByTestId("docx-workspace");
+    const toolbar = workspace.getByTestId("word-formatting-toolbar");
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar.getByTestId("docx-save")).toHaveCount(0);
+    const spine = workspace.getByTestId("word-surface-version-spine");
+    await spine.getByRole("button", { name: "Version before this session", exact: true }).click();
+    await expect(workspace.getByTestId("docx-original-surface")).toBeVisible();
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeDisabled();
+    await spine.getByRole("button", { name: "Working copy", exact: true }).click();
+    await expect(toolbar).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeEnabled();
+    expect((await readLive(page)).document.sessionId).toBe(originalSession);
     await beginSuggestion(page, liveDocument.paragraphs[0].paragraphRef);
     await expect(page.getByTestId("docx-proposed")).toHaveText("Suggested paragraph");
     await expect(page.getByTestId("docx-inline-suggestion")).toBeVisible();
@@ -224,7 +238,12 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     await expect(page.getByTestId("docx-workspace")).toBeVisible();
     expect((await readLive(page)).document.sessionId).toBe(originalSession);
     expect((await readLive(page)).paragraphs[1].text).toBe(`USER ${other}`);
-    await expect(page.getByTestId("docx-suggestion")).toContainText("Generating suggestion");
+    const suggestion = page.getByTestId("docx-suggestion");
+    const inlineSuggestion = page.getByTestId("docx-inline-suggestion");
+    const stop = inlineSuggestion.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toBeEnabled();
+    await expect(inlineSuggestion).toContainText("Generating suggestion");
+    await expect(suggestion).toContainText("Generating suggestion");
     await testInfo.attach("editor-dom", { body: await page.getByTestId("docx-editor-surface").innerHTML(), contentType: "text/html" });
     await page.evaluate(() => (window as any).__docxTest.finish());
     await expect(page.getByTestId("docx-inline-suggestion").getByRole("button", { name: "Accept", exact: true })).toBeVisible();
@@ -259,25 +278,29 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     });
     expect(appliedByAgent).toMatchObject({ ok: true, changed: true });
     await expect.poll(async () => (await readLive(page)).paragraphs[1].text).toBe("Agent updated this paragraph after the user's edit.");
-    await page.getByRole("button", { name: "Save version", exact: true }).click();
-    await expect(page.getByTestId("docx-save-state")).toContainText("All changes saved");
-    await page.getByRole("button", { name: "Check journal format", exact: true }).click();
+    await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "earlier");
+    await expect(page.getByTestId("docx-check")).toContainText(DOCX_TEXT.check);
+    await page.getByTestId("docx-check").click();
     await expect(page.getByText("Journal workspace", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Word", exact: true }).click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible();
-    await expect(page.getByTestId("docx-check-validity")).toHaveText("Check saved: Current");
-    await page.getByRole("button", { name: "Open PDF", exact: true }).click();
+    await expect(page.getByTestId("docx-save-state")).toHaveText(DOCX_TEXT.saved);
+    await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");
+    await expect(page.getByTestId("docx-check")).toContainText(DOCX_TEXT.check);
+    await chooseDocxAction(page, "docx-open-pdf");
+    await expect(toolbar).toBeHidden();
     const preview = page.getByTestId("docx-render-preview");
     const viewer = preview.getByTestId("pdf-renderer");
     try {
       await expect(viewer).toHaveAttribute("data-pdf-state", "ready", { timeout: 30_000 });
       await expect(viewer.locator("canvas.pdf-canvas").first()).toBeVisible();
-      await expect(preview.getByText("PDF matches the saved working copy", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 30_000 });
     } catch (cause) {
       await testInfo.attach("docx-preview-errors", { body: JSON.stringify({ workbenchErrors, errors, consoleErrors }), contentType: "application/json" });
       throw cause;
     }
     await page.getByRole("button", { name: "Back to document", exact: true }).click();
+    await expect(toolbar).toBeVisible();
     const state = await request("/api/state");
     const current = state.projects[0];
     expect(current.baseline_id).not.toBe(project.baseline_id);
@@ -416,9 +439,9 @@ test("opt-in real DOCX round trip retains objects and refuses unsafe paragraph e
     stages.push({ stage: "rendered", state: initial.document, sessionRead: initial.error, paragraphs: initial.paragraphs?.length ?? 0 });
     expect.soft(initial.document, "A rendered author document must register its live session before the first edit").toBeDefined();
 
-    // The UI disables Save while pristine. Download invokes the actual editor.save().
+    // Toolbar Save is disabled while pristine; Download still exports the current editor bytes.
     const download = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download DOCX copy", exact: true }).click();
+    await chooseDocxAction(page, "docx-download");
     const exported = await download;
     const noChangePath = resolve(root, "no-change.docx");
     await exported.saveAs(noChangePath);
@@ -519,7 +542,7 @@ test("opt-in real DOCX round trip retains objects and refuses unsafe paragraph e
     const afterRefusals = await request("/api/state");
     expect(afterRefusals.projects[0].baseline_id).toBe(retained.result_baseline_id);
 
-    await page.getByRole("button", { name: "Save version", exact: true }).click();
+    await page.getByTestId("docx-save").click();
     await expect.poll(async () => (await read()).document?.dirty, { timeout: 60_000 }).toBe(false);
     const savedState = await request("/api/state");
     const savedBaseline = savedState.projects[0].baseline_id;

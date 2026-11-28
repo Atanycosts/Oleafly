@@ -105,15 +105,16 @@ test("historical journal feedback creates an explicit task and links real busine
     ).map(option=>option.value)`)).toContain(world.version_id);
     await page.selectOption('[data-testid="journal-world-select"]', world.version_id);
     await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
-    await page.getByTestId("journal-workspace").getByText("Use this version", { exact: true }).click();
-    await expect(panel.getByText("Run check", { exact: true })).toBeEnabled();
-    await panel.getByText("Run check", { exact: true }).click();
-    const checkResults = page.getByTestId("journal-workspace").locator('[aria-label="Check results"]');
+    const journalWorkspace = page.getByTestId("journal-workspace");
+    await expect(journalWorkspace.getByText("Use this version", { exact: true })).toHaveCount(0);
+    const runCheck = panel.getByTestId("journal-sidebar-check");
+    await expect(runCheck).toBeEnabled();
+    await runCheck.click();
+    const checkResults = journalWorkspace.locator('[aria-label="Check results"]');
     await expect(checkResults).toBeVisible();
     await expect.poll(() => page.evaluate<string | null>(`(() => {
-      const cards = Array.from(document.querySelectorAll('[aria-label="Check results"] div.grid > div'));
-      const card = cards.find((item) => item.children[0]?.textContent === 'Violation');
-      return card?.children[1]?.textContent ?? null;
+      const counts = Array.from(document.querySelectorAll('[aria-label="Check results"] span + strong'));
+      return counts.find((item) => item.previousElementSibling?.textContent === 'Confirmed violation')?.textContent ?? null;
     })()`)).toBe("2");
     const reference = await evaluateLong<JournalObjectReference>(page, `window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(async j=>{
       const w=await window.__oleaflyE2EImport('/src/lib/research-workspace.ts').then(m=>m.getResearchWorkspace(${scriptValue(projectId)}));

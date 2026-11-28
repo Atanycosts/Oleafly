@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { live, type Page } from "./word-manuscript-live";
 import type { DocxDocumentRead, DocxFormatReadResult, DocxInlineAtom } from "../../packages/ai-tools/src/tools";
 import { expect } from "../fixtures";
+import { chooseDocxAction, chooseDocxView } from "../helpers";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
 import { assertManuscriptInitialExport } from "./word-manuscript-oracle";
@@ -38,23 +39,9 @@ async function clickButton(page: Page, root: string, label: string) {
   })()`);
 }
 
-async function chooseView(page: Page, label: string) {
-  await page.evaluate(`(() => {
-    const button = document.querySelector('[data-testid="docx-workspace"] [aria-label="Display"]');
-    if (!(button instanceof HTMLButtonElement) || button.disabled) throw new Error('Word display control is unavailable.');
-    button.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown',bubbles:true,cancelable:true}));
-  })()`);
-  await expect.poll(() => page.evaluate<boolean>(
-    `Array.from(document.querySelectorAll('[role="option"]')).some(item => item.textContent.trim() === ${scriptValue(label)})`,
-  )).toBe(true);
-  await page.evaluate(`Array.from(document.querySelectorAll('[role="option"]'))
-    .find(item => item.textContent.trim() === ${scriptValue(label)})
-    .dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,cancelable:true}))`);
-}
-
 async function download(page: Page, path: string) {
   await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(path)})`);
-  await clickButton(page, '[data-testid="docx-workspace"]', "Download DOCX copy");
+  await chooseDocxAction(page, "docx-download");
   await expect.poll(async () => readFile(path).then(bytes => bytes.length, () => 0), { timeout: 60_000 }).toBeGreaterThan(0);
   return readFile(path);
 }
@@ -315,7 +302,7 @@ export async function runWordManuscriptTakeover(
     report.afterManualInput = afterInput.document;
     const pausedNavigation = await page.evaluate(`window.__oleaflyE2EImport('/src/store/agent-workspace.ts').then(m => m.useAgentWorkspaceStore.getState().navigation)`);
 
-    await chooseView(page, "Version before this session");
+    await chooseDocxView(page, "original");
     await expect(page.getByTestId("docx-original-surface")).toBeVisible();
     await expect(page.getByTestId("docx-editor-surface")).toBeHidden();
     const originalContext = await page.evaluate<{ viewed: { role: string }; selectionWriteTarget: unknown }>(

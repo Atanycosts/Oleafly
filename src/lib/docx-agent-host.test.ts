@@ -2125,6 +2125,95 @@ describe("live DOCX format, save and template tools", () => {
     });
   });
 
+  it("links only clean saves to a review read and scopes the session id by route", async () => {
+    const local = harness();
+    let saveAttempts = 0;
+    const save = vi.fn<NonNullable<DocxAgentRegistration["save"]>>(async ({ expectedRevision }) => {
+      saveAttempts += 1;
+      if (saveAttempts === 1) throw new Error("DOCX save rejected");
+      if (saveAttempts === 4) local.edit("p1", "Revision two while saving.");
+      if (saveAttempts === 5) {
+        const baselineId = "baseline-6";
+        return {
+          baselineId,
+          revision: 1,
+          sourceSha256: "c".repeat(64),
+          document: {
+            sessionId: "session-1",
+            baselineId,
+            sessionRevision: 2,
+            savedRevision: 1,
+            dirty: true,
+          },
+        };
+      }
+      const baselineId = `baseline-${saveAttempts + 1}`;
+      return {
+        baselineId,
+        revision: expectedRevision,
+        sourceSha256: "c".repeat(64),
+        document: {
+          sessionId: "session-1",
+          baselineId,
+          sessionRevision: local.session.revision(),
+          savedRevision: expectedRevision,
+          dirty: local.session.revision() !== expectedRevision,
+        },
+      };
+    });
+    const readFormat = vi.fn(async () => readableFormat());
+    register(local.session, { save, readFormat });
+    const tools = createDocxAgentTools();
+
+    expect(await tools.save_docx_document.execute({ expected_revision: 0 }))
+      .toEqual({ error: "Error: DOCX save rejected" });
+
+    const saved = await tools.save_docx_document.execute({ expected_revision: 0 }) as {
+      reviewRead?: {
+        tool: string;
+        arguments: { session_id?: string; query: { kind: "review"; expected_revision: number } };
+      };
+    };
+    expect(saved.reviewRead).toEqual({
+      tool: "read_docx_format",
+      arguments: {
+        session_id: "session-1",
+        query: { kind: "review", expected_revision: 0 },
+      },
+    });
+    if (!saved.reviewRead) throw new Error("The ordinary save did not return a review read.");
+    expect(await tools.read_docx_format.execute(saved.reviewRead.arguments)).toMatchObject({ revision: 0 });
+
+    const task = await runTaskDocxOperation({
+      projectId: "app-project",
+      workbenchProjectId: "paper-project",
+    }, "session-1", "save", { expectedRevision: 0 });
+    expect(task.result.reviewRead).toEqual({
+      tool: "read_docx_format",
+      arguments: { query: { kind: "review", expected_revision: 0 } },
+    });
+    if (!task.result.reviewRead) throw new Error("The task save did not return a review read.");
+    expect(await tools.read_docx_format.execute(task.result.reviewRead.arguments)).toMatchObject({ revision: 0 });
+
+    local.edit("p1", "Revision one.");
+    expect(await tools.save_docx_document.execute({ expected_revision: 1 }))
+      .not.toHaveProperty("reviewRead");
+
+    const mismatch = await runTaskDocxOperation({
+      projectId: "app-project",
+      workbenchProjectId: "paper-project",
+    }, "session-1", "save", { expectedRevision: 2 });
+    expect(mismatch).toMatchObject({
+      operation: "save",
+      ok: false,
+      result: { revision: 1, expectedRevision: 2 },
+    });
+    expect(mismatch.result).not.toHaveProperty("reviewRead");
+    expect(readFormat).toHaveBeenNthCalledWith(1, { kind: "review", expectedRevision: 0 });
+    expect(readFormat).toHaveBeenNthCalledWith(2, { kind: "review", expectedRevision: 0 });
+    expect(save).toHaveBeenCalledTimes(5);
+  });
+
   it("passes the exact save-start identity only for a tracked task save", async () => {
     const local = harness();
     local.edit("p1", "Revision one.");

@@ -7,6 +7,7 @@ const enResearchTools = JSON.parse(
   saved: string;
   check: string;
   download: string;
+  render: { current: string };
   formatCandidate: { download: string; templateLocation: string };
   findingReview: { languageScope: string; limitations: { noProfile: string; coverage: string } };
 }; journal: {
@@ -21,6 +22,19 @@ export const JOURNAL_TEXT = enResearchTools.journal;
 
 export async function openDocxMenu(page: { press(selector: string, key: string): Promise<void> }) {
   await page.press('[data-testid="docx-more"]', "Enter");
+}
+
+export async function openDocxTools(page: { evaluate<T = unknown>(expression: string): Promise<T> }) {
+  const visible = await page.evaluate<boolean>(
+    `!!document.querySelector('[aria-label="Document tools"]')?.getClientRects().length`,
+  );
+  if (visible) return;
+  await page.evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('[data-testid="docx-workspace"] button'))
+      .find((item) => item.textContent?.trim() === 'Document tools');
+    if (!(button instanceof HTMLButtonElement) || button.disabled) throw new Error('Unavailable button: Document tools');
+    button.click();
+  })()`);
 }
 
 export async function chooseDocxAction(

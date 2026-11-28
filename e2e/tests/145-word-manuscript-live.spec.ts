@@ -11,7 +11,7 @@ import type {
   JournalWorld,
 } from "../../src/lib/journal-workbench";
 import { test, expect } from "../fixtures";
-import { closeAssistant, createBlankProject, fillTextarea, openRailTab, waitLong } from "../helpers";
+import { chooseDocxAction, closeAssistant, createBlankProject, fillTextarea, openRailTab, waitLong } from "../helpers";
 import {
   readWordPackageIdentity,
   verifyWordFormatCandidateBytes,
@@ -175,17 +175,17 @@ async function waitForDocument(
   return current!;
 }
 
-async function exportWorkspaceCopy(page: Page, path: string, label = "Download DOCX copy") {
-  await expect.poll(() => page.evaluate(
-    `(() => {
-      const root=document.querySelector('[data-testid="docx-workspace"]');
-      return Boolean(root && Array.from(root.querySelectorAll('button')).some(item =>
-        item.textContent.trim()===${scriptValue(label)} && !item.disabled && item.getClientRects().length
-      ));
-    })()`,
-  ), { timeout: 120_000 }).toBe(true);
+async function exportWorkspaceCopy(
+  page: Page,
+  path: string,
+  candidateLabel?: "Export DOCX" | "Save candidate copy",
+) {
   await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(path)})`);
-  await clickWorkspaceButton(page, label);
+  if (candidateLabel) {
+    await clickWorkspaceButton(page, candidateLabel);
+  } else {
+    await chooseDocxAction(page, "docx-download");
+  }
   await expect.poll(async () => {
     try {
       return (await readFile(path)).byteLength;

@@ -301,6 +301,15 @@ export const linkJournalProject = (projectId: string, workbenchProjectId: string
 
 export const journalQuery = (path: string, fields: Record<string, string>) => `${path}?${new URLSearchParams(fields)}`;
 
+export function journalBindingChange(project: JournalProject, worldVersionId: string) {
+  if (project.binding?.baseline_id === project.baseline_id && project.binding.world_version_id === worldVersionId) return null;
+  return {
+    project_id: project.project_id,
+    world_version_id: worldVersionId,
+    expected_binding_id: project.binding?.binding_id ?? null,
+  };
+}
+
 export function journalUnitScale(unit: string): number {
   return unit === "count" ? 1 : unit === "half_points" ? 2 : unit === "spacing_twips" ? 20 : 1440 / 25.4;
 }

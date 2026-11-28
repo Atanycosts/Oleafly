@@ -472,7 +472,7 @@ fn renderer_origin(
 
 fn format_read_query_properties() -> Value {
     json!({
-        "kind":{"type":"string","enum":["overview","paragraphs","styles","objects","nodes"]},"paragraph_ref":{"type":"string"},"part":{"type":"string"},
+        "kind":{"type":"string","enum":["overview","paragraphs","styles","objects","nodes","review"]},"paragraph_ref":{"type":"string"},"part":{"type":"string"},
         "object_kind":{"type":"string"},"role":{"type":"string"},"style_id":{"type":"string"},"object_id":{"type":"string"},"text":{"type":"string"},
         "text_offset":{"type":"integer","minimum":0},"text_limit":{"type":"integer","minimum":1,"maximum":16000},
         "path":{"type":"array","items":{"type":"integer","minimum":0}},"namespace_uri":{"type":"string"},"local_name":{"type":"string"},
@@ -481,7 +481,7 @@ fn format_read_query_properties() -> Value {
             "namespace_uri":{"type":"string"},"local_name":{"type":"string"},"value":{"type":"string"}
         },"required":["local_name"],"additionalProperties":false},
         "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50},
-        "expected_revision":{"type":"integer","minimum":0}
+        "expected_revision":{"type":"integer","minimum":0},"expected_source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
     })
 }
 
@@ -504,6 +504,18 @@ fn validate_format_read_query(query: Option<&Value>) -> Result<(), String> {
     {
         return Err(
             "Read one to fifty format objects from non-negative offset and revision values.".into(),
+        );
+    }
+    if query.get("expected_source_sha256").is_some_and(|value| {
+        value.as_str().is_none_or(|hash| {
+            hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        })
+    }) {
+        return Err(
+            "expected_source_sha256 must be a lowercase 64-character SHA-256 hex digest.".into(),
         );
     }
     Ok(())
@@ -635,7 +647,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "read_docx_format",
-                "Read system-parsed Word text, structure, styles and effective formatting. Begin with overview and follow nextQuery for continuation. Paragraph modelText provides absolute UTF-16 font-range offsets with fields as U+FFFC. For exact XML node reads pass the returned node_address unchanged, without part or path. The live session and saved baseline are distinct.",
+                "Read system-parsed Word text, structure, styles and effective formatting. Begin with overview and follow nextQuery for continuation. Paragraph modelText provides absolute UTF-16 font-range offsets with fields as U+FFFC. For exact XML node reads pass the returned node_address unchanged, without part or path. The live session and saved baseline are distinct. Use review for fields, captions and cross-references to check in Word or WPS; it does not recalculate them.",
                 schema(
                     json!({
                         "query":{"type":"object","properties":format_read_query_properties(),"additionalProperties":false}
@@ -734,7 +746,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "save_docx_document",
-                "Save the bound live Word document through the same fixed save and recovery chain as the user. Supply its current session revision. Returns the exact new Workbench baseline and source hash. To check or recheck this saved document against a template, use check_docx_template with its explicit template world. Use export_docx_document when the task requests an exported copy. Author inputs stay read only.",
+                "Save the bound live Word document through the same fixed save and recovery chain as the user. Supply its current session revision. Returns the exact new Workbench baseline and source hash. Follow reviewRead, if returned, for fields, captions and cross-references to check in Word or WPS; saving does not recalculate them. To check or recheck this saved document against a template, use check_docx_template with its explicit template world. Use export_docx_document when the task requests an exported copy. Author inputs stay read only.",
                 schema(
                     json!({
                         "expected_revision":{"type":"integer","minimum":0}
@@ -2758,6 +2770,41 @@ mod tests {
         for revision in [json!(-1), json!(1.5), json!("2")] {
             let read: FormatRead =
                 serde_json::from_value(json!({"query":{"expected_revision":revision}})).unwrap();
+            assert!(validate_format_read_query(read.query.as_ref()).is_err());
+        }
+    }
+
+    #[test]
+    fn format_read_query_accepts_review_and_a_pinned_lowercase_hash() {
+        let properties = format_read_query_properties();
+        assert_eq!(
+            properties["kind"]["enum"],
+            json!([
+                "overview",
+                "paragraphs",
+                "styles",
+                "objects",
+                "nodes",
+                "review"
+            ])
+        );
+        assert_eq!(
+            properties["expected_source_sha256"],
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
+        );
+        let read: FormatRead = serde_json::from_value(json!({"query":{
+            "kind":"review","expected_source_sha256":"ab".repeat(32)
+        }}))
+        .unwrap();
+        assert!(validate_format_read_query(read.query.as_ref()).is_ok());
+        for hash in [
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+            json!("g".repeat(64)),
+            json!(7),
+        ] {
+            let read: FormatRead =
+                serde_json::from_value(json!({"query":{"expected_source_sha256":hash}})).unwrap();
             assert!(validate_format_read_query(read.query.as_ref()).is_err());
         }
     }

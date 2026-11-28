@@ -221,6 +221,18 @@ function applySaveReceipt(
   };
 }
 
+function saveWithReviewRead(
+  receipt: ReturnType<typeof applySaveReceipt>,
+  requiresSessionId: boolean,
+): DocxSaveReceiptResult {
+  const { registration, result } = receipt;
+  if (!registration.readFormat || result.document.dirty || receipt.mismatch) return result;
+  return { ...result, reviewRead: { tool: "read_docx_format", arguments: {
+    ...(requiresSessionId ? { session_id: registration.sessionId } : {}),
+    query: { kind: "review", expected_revision: result.revision },
+  } } };
+}
+
 function assertSavedForCheck(registration: RegisteredDocxSession): void {
   if (registration.session.revision() !== registration.savedRevision) {
     throw new Error("Save the current DOCX working copy before checking it.");
@@ -1226,7 +1238,7 @@ export const DOCX_AGENT_HOST: DocxToolsHost = {
       expectedRevision,
       ...(context?.signal ? { signal: context.signal } : {}),
     });
-    return applySaveReceipt(registration, expectedRevision, result).result;
+    return saveWithReviewRead(applySaveReceipt(registration, expectedRevision, result), true);
   },
   checkTemplate: async (sessionId, template, context) => {
     assertAttribution(context);
@@ -1572,7 +1584,7 @@ async function executeTaskDocxOperation(
       ok: !receipt.mismatch,
       ...(receipt.mismatch ? { message: receipt.mismatch.message } : {}),
       document: taskDocument(latest),
-      result: receipt.result,
+      result: saveWithReviewRead(receipt, false),
     } as Extract<DocxTaskOperationResult, { operation: "save" }>;
   }
   if (!registration.check) throw new Error("Explicit DOCX template checking is unavailable for this working copy.");

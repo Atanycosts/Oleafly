@@ -11,7 +11,7 @@ import type { DocxRender } from "../../src/lib/docx-render";
 import type { ResearchTask } from "../../src/lib/research-tasks";
 import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import { test, expect } from "../fixtures";
-import { createBlankProject, openRailTab, waitLong } from "../helpers";
+import { chooseDocxAction, createBlankProject, DOCX_TEXT, openDocxTools, openRailTab, waitLong } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 
@@ -95,10 +95,10 @@ async function clickButton(page: Page, root: string, label: string) {
   })()`);
 }
 
-async function openDocumentTools(page: Page) {
-  const button = page.getByTestId("docx-workspace").getByText("Document tools", { exact: true });
-  if (await button.getAttribute("aria-expanded") !== "true") await button.click();
-  await expect(button).toHaveAttribute("aria-expanded", "true");
+async function openTaskActivity(page: Page) {
+  const visible = await page.evaluate<boolean>(`!!document.querySelector('[aria-label="Task activity"]')?.getClientRects().length`);
+  if (!visible) await openDocxTools(page);
+  await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
 }
 
 async function selectProject(page: Page, projectId: string) {
@@ -275,10 +275,9 @@ test("prepare native task-attributed checkpoint before SIGKILL", async ({ tauriP
     await page.setInputFiles('[role="dialog"] input[type="file"]', [{ name: basename(input!), mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: authorBytes }]);
     await page.click('[role="dialog"] button[type="submit"]');
     await expect(page.locator('[role="dialog"][data-state="open"]')).toHaveCount(0, { timeout: 180_000 });
-    await panel.getByText("Edit DOCX working copy", { exact: true }).click();
+    await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then(read => read.document.dirty, () => null), { timeout: 90_000 }).toBe(false);
-    await openDocumentTools(page);
-    await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible();
+    await openTaskActivity(page);
     const before = await live(page);
     const xml = strFromU8(unzipSync(authorBytes)["word/document.xml"]);
     const topLevel = await page.evaluate<string[]>(`(() => {
@@ -508,8 +507,10 @@ test("reconcile native committed request after SIGKILL without another baseline"
   expect(hash(bytes)).toBe(state.recovery.contentSha256);
   await writeFile(path("reconciled.docx"), bytes);
   await writeFile(path("reconciled-package.json"), JSON.stringify(packageComparison(path("reconciled.docx"), state), null, 2));
-  await openDocumentTools(page);
-  await expect(page.getByTestId("docx-render-state")).toContainText("PDF matches the saved working copy", { timeout: 150_000 });
+  await chooseDocxAction(page, "docx-open-pdf");
+  const preview = page.getByTestId("docx-render-preview");
+  await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
+  await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
   const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(state.manuscript)}, ${scriptValue(reopened.document.baselineId)}))`);
   const render = renders.find(item => item.baseline_id === reopened.document.baselineId && item.manifest.source_sha256 === hash(bytes));
   expect(render).toBeDefined();
@@ -520,9 +521,8 @@ test("reconcile native committed request after SIGKILL without another baseline"
   expect(hash(Buffer.from(pdf))).toBe(render!.manifest.pdf_sha256);
   await writeFile(path("reconciled.pdf"), Buffer.from(pdf));
   await writeFile(path("reconciled-render.json"), JSON.stringify(render, null, 2));
-  await clickButton(page, '[data-testid="docx-workspace"]', "Open PDF");
   try {
-    await expect(page.getByTestId("docx-render-preview").locator("canvas").first()).toBeVisible({ timeout: 90_000 });
+    await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 90_000 });
   } catch (error) {
     const diagnostic = await page.evaluate(`(async () => {
       const describe = (element) => {
@@ -537,7 +537,8 @@ test("reconcile native committed request after SIGKILL without another baseline"
       return {surface:(await window.__oleaflyE2EImport('/src/store/workspace-surface.ts')).useWorkspaceSurfaceStore.getState().active,
         preview:describe(preview),ancestors:preview ? Array.from((function*(){let node=preview;while(node){yield node;node=node.parentElement;}})()).map(describe) : [],
         canvases:Array.from(preview?.querySelectorAll('canvas') ?? []).map(describe),
-        buttons:Array.from(document.querySelectorAll('[data-testid="docx-workspace"] button')).filter(button=>/PDF|Back to document/.test(button.textContent)).map(describe),
+        trigger:describe(document.querySelector('[data-testid="docx-more"]')),
+        renderState:describe(document.querySelector('[data-testid="docx-render-state"]')),
         alerts:Array.from(document.querySelectorAll('[role="alert"]')).map(describe)};
     })()`);
     await writeFile(path("reconciled-pdf-failure.json"), JSON.stringify(diagnostic, null, 2));
