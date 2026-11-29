@@ -178,14 +178,10 @@ async function waitForDocument(
 async function exportWorkspaceCopy(
   page: Page,
   path: string,
-  candidateLabel?: "Export DOCX" | "Save candidate copy",
+  action: "docx-download" | "docx-download-candidate" = "docx-download",
 ) {
   await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(path)})`);
-  if (candidateLabel) {
-    await clickWorkspaceButton(page, candidateLabel);
-  } else {
-    await chooseDocxAction(page, "docx-download");
-  }
+  await chooseDocxAction(page, action);
   await expect.poll(async () => {
     try {
       return (await readFile(path)).byteLength;
@@ -641,7 +637,7 @@ test("real Sol proposes and adopts supported format changes from actual template
         run!,
         `word-format-candidate-${language}-adopted.docx`,
       );
-      const adoptedExport = await exportWorkspaceCopy(page, adoptedExportPath, "Export DOCX");
+      const adoptedExport = await exportWorkspaceCopy(page, adoptedExportPath);
       const adoptedExportSha256 = sha256(adoptedExport);
       expect(adoptedExportSha256).toBe(adopted.sourceSha256);
       const priorVersionSha256 = await page.evaluate<string>(
@@ -724,7 +720,7 @@ test("real Sol proposes and adopts supported format changes from actual template
       await expect(panel.getByText("The working copy changed. This candidate is kept separately.", { exact: true })).toBeVisible();
       expect(identity(await documentState(page, before.sessionId))).toEqual(identity(afterEdit));
       const path = resolve(run!, "word-format-candidate-conflict-retained.docx");
-      const bytes = await exportWorkspaceCopy(page, path, "Save candidate copy");
+      const bytes = await exportWorkspaceCopy(page, path, "docx-download-candidate");
       const verification = verifyWordFormatCandidateBytes({ sourceBytes: source, candidateBytes: bytes });
       report.concurrentEdit = {
         before: identity(before), afterEdit: identity(afterEdit), refused: true,

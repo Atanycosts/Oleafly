@@ -682,7 +682,11 @@ test("template DOCX drives the live editor, saved baseline and explicit recheck"
     await expect(changes.getByText(/Synthetic body target/)).toBeVisible();
     await expect(changes.getByTestId("docx-format-candidate-change")).toHaveCount(0);
     await changes.getByRole("button", { name: /Font size/ }).click();
-    await expect(changes.getByTestId("docx-format-candidate-change")).toContainText(/Template: Template (?:alias )?body/);
+    const change = changes.getByTestId("docx-format-candidate-change");
+    const templateQuote = change.getByText(/Template (?:alias )?body/);
+    await expect(templateQuote).toBeHidden();
+    await change.getByText(DOCX_TEXT.formatCandidate.templateLocation, { exact: true }).click();
+    await expect(templateQuote).toBeVisible();
     await changes.getByTestId("docx-format-candidate-change-location").click();
     const preview = page.getByTestId("docx-format-candidate-preview");
     await expect(preview).toHaveAttribute("data-docx-history", "readonly");

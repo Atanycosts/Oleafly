@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, Crosshair, Download, Square, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Crosshair, Square, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -107,13 +107,12 @@ function groupTableChanges(locations: readonly ChangeLocationGroup[]): TableChan
       - (right.objectNumber ?? Number.MAX_SAFE_INTEGER));
 }
 
-export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJump, onAdopt, onDownload, onStop, onClose, onReformat }: {
+export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJump, onAdopt, onStop, onClose, onReformat }: {
   state: FormatCandidateState;
   adopting: boolean;
   adoptDisabled?: boolean;
   onJump(paraId: string): void;
   onAdopt(): void;
-  onDownload(): void;
   onStop(): void;
   onClose(): void;
   onReformat(): void;
@@ -238,9 +237,10 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
                         <span aria-hidden="true">→</span>
                         <strong className="font-medium">{displayValue(entry.expected)}</strong>
                       </p>
-                      {entry.templateLocation && <p className="text-muted-foreground [overflow-wrap:anywhere]">
-                        {text.templateBasis.replace("{{location}}", entry.templateLocation)}
-                      </p>}
+                      {entry.templateLocation && <details className="text-muted-foreground">
+                        <summary className="cursor-pointer">{text.templateLocation}</summary>
+                        <p className="mt-1 [overflow-wrap:anywhere]">{entry.templateLocation}</p>
+                      </details>}
                     </div>
                     {category === "table" && entry.paraId && renderJump(entry.paraId)}
                   </div>
@@ -320,10 +320,11 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
         </Button>
       </Tooltip>
     </div>
-    {state.phase === "running" && <p role="status" className="flex items-center gap-2 p-3 text-muted-foreground"><Spinner size="sm" />{text.running}</p>}
+    {state.phase === "running" && <div className="p-3">
+      <Spinner size="sm" role="status" aria-label={text.running} className="text-muted-foreground" />
+    </div>}
     {state.phase === "failed" && <p role="alert" className="p-3 text-destructive [overflow-wrap:anywhere]">{state.error}</p>}
     {review && <>
-      {review.refreshed && <p className="border-b px-3 py-2 text-muted-foreground">{text.templateRefreshed}</p>}
       {state.phase === "conflict" && <p role="alert" className="border-b bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">{state.reason ?? text.conflict}</p>}
       {state.phase === "unchanged" && <p role="status" className="border-b p-3 text-muted-foreground">{text.unchanged}</p>}
       {state.phase === "adopted" && <p role="status" data-testid="docx-format-candidate-adopted" className="flex gap-1.5 border-b p-3"><Check className="size-3.5" />{text.adopted}</p>}
@@ -336,7 +337,6 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
           <h4 className="sticky top-0 z-10 border-b bg-amber-500/10 px-3 py-1.5 font-medium text-amber-900 dark:text-amber-200">
             {text.unconfirmedChanges} · {review.unconfirmedChanges.length}
           </h4>
-          <p className="bg-amber-500/5 px-3 pt-2 text-amber-800 dark:text-amber-200">{text.unconfirmedHelp}</p>
           {renderChangeGroups(unconfirmedSections, true)}
         </section>}
         {review.findingReview.groups.length > 0
@@ -355,12 +355,27 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
             {findingText.languageScope}
           </p>}
       </div>
-      {(state.phase === "ready" || state.phase === "conflict" || state.phase === "adopted") && <div className="flex shrink-0 flex-wrap gap-2 border-t p-3">
-        {state.phase === "ready" && <Button size="sm" data-testid="docx-adopt-format-candidate" disabled={adopting || adoptDisabled} onClick={onAdopt}>
+      {(state.phase === "ready" || state.phase === "conflict") && <div
+        className="flex shrink-0 flex-wrap gap-2 border-t p-3"
+        data-testid="docx-format-candidate-actions"
+      >
+        {state.phase === "ready" && <Button
+          size="sm"
+          data-testid="docx-adopt-format-candidate"
+          data-primary="true"
+          disabled={adopting || adoptDisabled}
+          onClick={onAdopt}
+        >
           {adopting ? <Spinner size="sm" /> : <Check className="size-3.5" />}{text.adopt}
         </Button>}
-        {state.phase === "conflict" && <Button size="sm" disabled={adopting} onClick={onReformat}>{text.reformat}</Button>}
-        <Button size="sm" variant="outline" disabled={adopting} onClick={onDownload}><Download className="size-3.5" />{state.phase === "adopted" ? text.export : text.download}</Button>
+        {state.phase === "conflict" && <Button
+          size="sm"
+          data-primary="true"
+          disabled={adopting}
+          onClick={onReformat}
+        >
+          {text.reformat}
+        </Button>}
       </div>}
     </>}
   </aside>;

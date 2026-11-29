@@ -119,22 +119,43 @@ are exercised by `src/lib/editor-support-contract.test.ts`.
 The file tree recognizes `.doc` and `.docx` names without regard to case and
 opens them as a tab in the central workspace. Switching to a source file,
 Journal checks or a PDF keeps the Word editing session and its unsaved changes
-in memory. **Save** creates a new Workbench working-copy baseline. **More →
-Download DOCX** writes a separate file: the retained bytes after a save, or the
-current draft if it has unsaved changes. The project file stays read-only.
-Command-S on macOS (Ctrl-S elsewhere) saves from the Word surface. Closing asks
-whether to save only when there are unsaved changes. If a newer baseline exists,
-download a copy of the edits and reopen the current version.
+in memory. The project file is a read-only source.
 
-Oleafly reuses an existing
-working copy for the same path and source. It follows a rename by content hash;
-when an external replacement finds the old draft or an exact copy of the new
-content, it asks whether to continue an existing working copy or create one. A
-new source with no matching working copy imports directly. The file tree and
-Journal checks share this editor and its exact-font state. Both Strict and
-Transitional `.docx` open directly. For Strict, Oleafly retains the original
-and edits a separate DOCX working copy; saving or downloading the working
-copy does not preserve Strict conformance. Only legacy `.doc` needs LibreOffice.
+The shared editing toolbar exposes Word's native undo/redo, emphasis, font,
+size, paragraph alignment and **Equations** (`Σ`) for the editable working copy.
+Original, candidate and PDF views do not show editing controls; switching views
+keeps the working session and its history. The document action row below it keeps
+**Save** and **Check format** first, with **Format with Agent** when a template
+is available. Secondary actions live under **More** (`…`): **Download DOCX**,
+**Preview PDF**, **Fonts**, **Task activity**, and **Versions**;
+**Journal checks** also appears when a journal version is selected. The
+annotation control sits beside the menu. **Fix fonts** appears when Oleafly can install or replace
+a missing font.
+
+**Save** creates a new Workbench working-copy baseline. **Download DOCX** exports
+the bytes currently open in the editor to a separate file and does not create a
+version. The save shortcut (`Command-S` on macOS, `Ctrl-S` elsewhere) works
+while the Word surface is active. Closing prompts you to save only if there are
+unsaved changes. If a newer working-copy baseline exists,
+Oleafly refuses the save instead of overwriting it; download the edits, reopen
+the current version, and continue there. The original author path is never
+written.
+
+**Versions** switches between the working copy, the version opened at the start
+of the session, and a stacked comparison. The earlier version is read only and
+uses its retained bytes; only the front paper accepts interaction, and changing
+the view preserves the editable session and its undo history. Saving advances
+the working baseline while the original stays fixed until the document is reopened.
+
+Oleafly reuses an existing working copy for the same path and source. It follows
+a rename by content hash; when an external replacement finds the old draft or
+an exact copy of the new content, it asks whether to continue an existing
+working copy or create one. A new source with no matching working copy imports
+directly. The file tree and Journal checks share this editor and its exact-font
+state. Both Strict and Transitional `.docx` open directly. For Strict, Oleafly
+retains the original and edits a separate DOCX working copy; saving or
+downloading the working copy does not preserve Strict conformance. Only legacy
+`.doc` needs LibreOffice.
 
 Opening a Word working copy requires the Workbench engine. Builds that omit it
 leave existing drafts in place but cannot open them. See the
@@ -150,36 +171,41 @@ This protects product write paths; it does not lock files against external apps
 or shell commands.
 
 In ordinary chat, choose **Apply** for one edit or **Auto-apply this turn** to
-allow text replacements and native equation edits in the visible draft.
-**Stop auto-apply** returns that turn to individual approvals and keeps the
-edits already applied. Leaving the working copy, switching chats or editing
-modes, starting a save, or stopping the turn ends the authorization. Clearing
-text, adopting an equation's source, formatting, saving, exporting and checking
-a template are outside this grant. To locate an edit, click the draft name on
-its approval card.
+allow text replacements and native equation edits for the rest of the turn in
+the visible draft.
+**Stop auto-apply** returns that turn to individual approvals. Closing or leaving
+the working copy, switching chats or editing modes, starting a save, or stopping
+the turn ends the authorization. It does not cover clearing text, adopting an
+imported equation's source, formatting, saving, exporting or checking a template.
+Click the manuscript name on an edit approval to locate its paragraph in Word.
 
-After saving, the Agent can list fields, cross-references and captions to review
-in Word or WPS. The list describes stored results where available; it does not
-recalculate fields or numbering.
+Before editing, the Agent can read the working paragraph's effective formatting
+and consult the bound template's styles. After saving, it can list the locations
+of fields, cross-references and captions to check in Word or WPS. This review
+reports stored results where available; it does not recalculate fields or numbering.
 
 The first manuscript import parses its retained bytes once. Reopening an
 unchanged mapped file uses verified project metadata and the current saved
 baseline without first reading the full manuscript catalog and history.
 
-Select a manuscript and a Word template in the Journal checks sidebar. In Word,
-**Check format** saves the draft if needed, then checks the saved version against
-the selected template. If that draft and template already have a current result,
-the same button opens it. Edits mark it **Previous check (document updated)**.
-The sidebar hides its duplicate action while the current result is open.
+A journal check starts with a manuscript and a Word template. Choose them in the
+Journal checks sidebar. In Word, **Check format** saves any changes and checks
+the draft in one step. If the saved draft and selected template already have a
+current result, **Check format** opens it. The Journal checks sidebar hides
+its duplicate button while that result is already open. If you edit the draft, the result is
+marked **Previous check (document updated)**. Choose **Check format** again to
+check the new draft. Results belong to the template version they checked.
+**Analyze with agent** prepares an editable review request from the saved check.
 
-The central Journal checks tab groups
-results by manuscript object and format action: headings by level, body text by
-paragraph within an action, tables by table and area, and equations and figures
-by complete object. Kerning, pagination controls and layout have their own
-review groups. Open a group to see its locations, then select a location to
-compare what the manuscript has with what the template shows. Earlier checks
-open locations in the saved manuscript version they checked. This comparison
-does not independently check English word choice, spelling or punctuation.
+The central Journal checks tab groups results by manuscript object and format
+action: headings by level, body text by paragraph within an action, tables by
+table and area, and equations and figures by complete object. Kerning,
+pagination controls and layout have their own review groups. Open a group to see
+its locations, then select a location to compare what the manuscript has with
+what the template shows. Earlier checks open locations in the saved manuscript
+version they checked. This comparison does not independently check English word
+choice, spelling or punctuation.
+
 Template facts are available before a manuscript is imported. Importing a Word
 template while the manuscript is open makes it available for formatting without
 reopening the editor or changing the project's binding. Select a template
@@ -202,7 +228,7 @@ formatting edits the main document; headers, footers, notes and comments remain
 read only in the candidate. Review page breaks in the target editor: even a
 local format change can move a table.
 
-**Adopt** verifies that text, equations, media bytes and other protected
+**Adopt and save** verifies that text, equations, media bytes and other protected
 structure are unchanged, then saves a new working-copy version and binds the
 template version used by the candidate. Closing the document or quitting Oleafly
 keeps the pending review. Reopen the same working copy to continue without
@@ -215,19 +241,23 @@ Oleafly; no external Word or WPS round trip is required. The author file is
 never overwritten. Without a selected template, **Continue with Agent** instead
 prepares an editable request for the right-hand chat.
 
-Word checks fonts used in the draft; Journal checks also looks at the selected
-template and saved version. **Fix fonts** installs matching open-source packs or
-uses a known substitute for display. The result updates automatically. Open the
-missing-font count or **More → Fonts** to see the names, fix one at a time, or
-undo a display change. **Details** shows sources, licenses and unused declarations.
+Word and Journal checks look for unavailable fonts when you open a manuscript,
+select a template or run a check. In Word, **Fix fonts** installs available
+open-source packs or uses known substitute fonts for display, then updates the
+result without opening a panel. Click the missing-font count to see the names,
+install or change individual fonts, or undo a change. Use **Details** for
+sources, licenses, and fonts installed outside Oleafly. Journal checks can
+install packs but does not change how Word displays a draft.
 
-Display changes stay in the open Word draft and do not change the saved DOCX,
-the PDF or check findings. Oleafly font packs are separate from system fonts
-used by Word or WPS. Installing or removing a pack from Settings refreshes the
-same Word session.
+Substitute fonts affect only the open draft's display. Saved DOCX, PDF, and
+check findings are unchanged. Oleafly's font packs are separate from fonts
+installed in Word or WPS.
 
-The Document tools panel also shows task activity and coverage gaps that still
-need review, such as unknown text roles or embedded-object layout.
+**Task activity** in More shows task work. Internal IDs, hashes,
+raw JSON, XML and developer diagnostics are absent from these product views.
+Coverage messages explain which content still needs review, such as an unknown
+text role or the visual layout of an embedded object.
+
 Choose **Equations** (`Σ`) in the Word formatting toolbar to open the LaTeX input
 at the current caret. Insert an equation there or replace a selected native
 Word equation. The editor retains the equation source and explicit
@@ -244,22 +274,11 @@ replacement are outside this entry point.
 Journal annotations use readable target names and open their retained source
 through the source viewer; saved feedback keeps its exact original reference.
 Source compile and export controls return when a source tab is
-active. **More → Open PDF** opens the saved Word PDF inside the same central
-workspace, with a **Back to document** action that preserves the editor session.
-PDF conversion starts from **Open PDF**. Opening fonts or other document tools
-does not start a conversion.
-
-**More → Versions** switches between the working copy, the version opened at the
-start of the session, and a comparison on the same paper surface. The version
-spine stays visible, with the earlier version behind the active paper. Its
-compressed shell follows the rendered paper width, and selecting a version
-exchanges the two labels without changing the document viewport dimensions.
-One paper layer is visible and
-accepts interaction, with one shared formatting toolbar. The editable session
-stays mounted while the historical version uses a read-only instance of the
-same DOCX renderer. Changing the display preserves the editable session and its undo history.
-Saving advances the working baseline while the original stays fixed until the
-document is reopened.
+active. **Preview PDF** under More opens the saved Word PDF in
+the same central workspace; unsaved edits are not included. **Back to document**
+preserves the editor session. PDF conversion and loading start only when the
+preview is opened; opening Word alone does not start a background conversion.
+Closing the preview retains the completed PDF without requesting a new one.
 
 The Agent receives the material and version actually being viewed, its supported
 selection, and the writable Word session as separate facts. A historical selection

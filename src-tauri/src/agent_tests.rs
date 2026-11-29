@@ -487,6 +487,25 @@ async fn malformed_native_arguments_become_a_tool_error_not_a_fallthrough() {
     assert!(output.output.contains("error"));
 }
 
+#[tokio::test]
+async fn only_the_editor_view_of_read_file_uses_the_webview() {
+    assert!(native_agent_tool(
+        "test-project",
+        "read_file",
+        r#"{"path":"main.tex","source":"editor"}"#,
+    )
+    .await
+    .is_none());
+    let output = native_agent_tool(
+        "../not-a-project",
+        "read_file",
+        r#"{"path":"main.tex","source":"disk"}"#,
+    )
+    .await
+    .expect("the disk view remains native even if reading it fails");
+    assert!(output.output.contains("error"));
+}
+
 #[test]
 fn native_dispatch_requires_the_pinned_project_to_still_be_active() {
     assert!(native_dispatch_allowed("proj-a", Some("proj-a")));

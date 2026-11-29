@@ -22,7 +22,7 @@ import type { DocxRecoveryListing } from "../../src/lib/docx-recovery";
 import type { ResearchTask } from "../../src/lib/research-tasks";
 import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import { expect, test } from "../fixtures";
-import { chooseDocxAction, createBlankProject, openDocxTools, openRailTab, waitLong } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
@@ -797,8 +797,7 @@ test("native task completes two format/save/check rounds and reopens cleanly", a
       }]))`,
     );
 
-    await openDocxTools(page);
-    await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
+    await chooseDocxAction(page, "docx-open-activity");
     await clickButton(page, '[aria-label="Task activity"]', "Refresh activity");
     await waitLong(
       page,

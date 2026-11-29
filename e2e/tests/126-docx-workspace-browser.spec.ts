@@ -219,16 +219,14 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     const originalSession = liveDocument.document.sessionId;
     const workspace = page.getByTestId("docx-workspace");
     const toolbar = workspace.getByTestId("word-formatting-toolbar");
-    await expect(toolbar).toBeVisible();
+    await expect(workspace.locator(":scope > :first-child").getByRole("toolbar")).toBeVisible();
     await expect(toolbar.getByTestId("docx-save")).toHaveCount(0);
     const spine = workspace.getByTestId("word-surface-version-spine");
     await spine.getByRole("button", { name: "Version before this session", exact: true }).click();
     await expect(workspace.getByTestId("docx-original-surface")).toBeVisible();
-    await expect(toolbar).toBeVisible();
-    await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeDisabled();
+    await expect(toolbar).toHaveCount(0);
     await spine.getByRole("button", { name: "Working copy", exact: true }).click();
     await expect(toolbar).toBeVisible();
-    await expect(toolbar.getByRole("button", { name: "Bold", exact: true })).toBeEnabled();
     expect((await readLive(page)).document.sessionId).toBe(originalSession);
     await beginSuggestion(page, liveDocument.paragraphs[0].paragraphRef);
     await expect(page.getByTestId("docx-proposed")).toHaveText("Suggested paragraph");
@@ -245,11 +243,10 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     expect((await readLive(page)).document.sessionId).toBe(originalSession);
     expect((await readLive(page)).paragraphs[1].text).toBe(`USER ${other}`);
     const suggestion = page.getByTestId("docx-suggestion");
-    const inlineSuggestion = page.getByTestId("docx-inline-suggestion");
-    const stop = inlineSuggestion.getByRole("button", { name: "Stop", exact: true });
+    const stop = suggestion.getByRole("button", { name: "Stop", exact: true });
     await expect(stop).toBeEnabled();
-    await expect(inlineSuggestion).toContainText("Generating suggestion");
-    await expect(suggestion).toContainText("Generating suggestion");
+    await expect(stop).toHaveAttribute("aria-busy", "true");
+    await expect(suggestion).not.toContainText("Generating suggestion");
     await testInfo.attach("editor-dom", { body: await page.getByTestId("docx-editor-surface").innerHTML(), contentType: "text/html" });
     await page.evaluate(() => (window as any).__docxTest.finish());
     await expect(page.getByTestId("docx-inline-suggestion").getByRole("button", { name: "Accept", exact: true })).toBeVisible();
@@ -294,13 +291,13 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");
     await expect(page.getByTestId("docx-check")).toContainText(DOCX_TEXT.check);
     await chooseDocxAction(page, "docx-open-pdf");
-    await expect(toolbar).toBeHidden();
+    await expect(toolbar).toHaveCount(0);
     const preview = page.getByTestId("docx-render-preview");
     const viewer = preview.getByTestId("pdf-renderer");
     try {
       await expect(viewer).toHaveAttribute("data-pdf-state", "ready", { timeout: 30_000 });
       await expect(viewer.locator("canvas.pdf-canvas").first()).toBeVisible();
-      await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 30_000 });
+      await expect(preview.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 30_000 });
     } catch (cause) {
       await testInfo.attach("docx-preview-errors", { body: JSON.stringify({ workbenchErrors, errors, consoleErrors }), contentType: "application/json" });
       throw cause;

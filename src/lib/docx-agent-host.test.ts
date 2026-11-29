@@ -2167,7 +2167,7 @@ describe("live DOCX format, save and template tools", () => {
     expect(check).toHaveBeenCalledWith({ template: "world-v7", signal: controller.signal });
 
     expect(await (tools.check_docx_template.execute as Exec)({ template: " " })).toEqual({
-      error: "template must be an explicit world version ID.",
+      error: "Pass an exact template version ID from list_docx_templates.",
     });
     expect(check).toHaveBeenCalledOnce();
   });
@@ -3962,9 +3962,7 @@ it.each(["ordinary", "task"] as const)("returns a bounded %s check receipt with 
     template_comparison: { total: 500, findings_artifact_version_id: "findings-artifact", finding_summary: { observed_difference: 2 } },
     ...retainedReads,
     detail: "compact",
-    readBoundary: route === "ordinary"
-      ? expect.stringContaining("Neither operation runs a new check")
-      : expect.stringContaining("before judging omitted content"),
+    readBoundary: expect.stringContaining("Neither runs a new check"),
   } });
   const compactCheck = (result as { check: Record<string, unknown> }).check;
   expect(compactCheck).not.toHaveProperty("template_comparison.findings");
@@ -4264,7 +4262,7 @@ it("keeps ordinary-chat check evidence readable without inventing a findings rou
         tool: "read_docx_template_check",
         arguments: { session_id: "session-1", operation: "status", check_id: "check-7" },
       },
-      readBoundary: expect.stringContaining("Neither operation runs a new check"),
+      readBoundary: expect.stringContaining("Neither runs a new check"),
     });
     expect(check).not.toHaveProperty("findingsRead");
   } finally {

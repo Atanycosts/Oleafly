@@ -247,46 +247,21 @@ The model decisions in this mode are scripted; it adds fault-recovery evidence,
 not a new real-model editing assessment. Run the English and Chinese inputs
 separately. Live-model, attribution-recovery and font/layout flags are mutually exclusive.
 
-### Compiler and preflight ownership
+### Word editing and compiler ownership
 
-[151-editor-compile-ownership](tests/151-editor-compile-ownership.spec.ts) creates
-two synthetic projects, compiles real LaTeX and Typst PDFs, and checks that the
-preview matches the active project's output on disk. Preflight must extract the
-active project's text after switching and reopening. Run it with the packaged
-E2E app and `scripts/e2e.sh e2e/tests/151-editor-compile-ownership.spec.ts --retries=0`.
-The store tests separately cover late results that arrive after a switch.
+The split specs each create their own project and can run independently with
+the packaged E2E app and `scripts/e2e.sh <spec> --retries=0`.
 
-### Shared Word test helpers
+| Spec | What it checks |
+| --- | --- |
+| [147](tests/147-word-chat-continuous-approval.spec.ts) | A scripted HTTP provider drives native chat and Word writes. The first write needs approval, the next auto-applies, Save still needs approval, and revocation makes the next write ask again. The test checks tool receipts and both retained and project source bytes. |
+| [148](tests/148-word-save-and-check.spec.ts) | Native WebView input and Word/Journal navigation with local Workbench Python and a DOCX template fixture. Check format saves pending input first. The HTTP check record must use the new baseline, its source SHA-256, and the selected template version. A clean recheck opens the same record without adding to history. |
+| [149](tests/149-word-manuscript-roundtrip.spec.ts) | Opt-in save, download and reopen with a local DOCX. The downloaded file must match the retained bytes. The package comparison checks the intended edit, paragraph anchors, and preserved document parts. The E2E hook supplies the save path. |
+| [151](tests/151-editor-compile-ownership.spec.ts) | Real LaTeX and Typst compiles produce separate project PDFs. The preview must match the current project's output bytes, and preflight must read its text after switching projects. The late-result race is covered separately by the compile and preflight store tests. |
 
-[`docx-actions.ts`](helpers/docx-actions.ts) centralizes Word menu selectors and
-reads the application's English labels. [`word-workspace.ts`](helpers/word-workspace.ts)
-provides project fixture import, caret assertions, and retained-source SHA-256
-checks. Specs call the helpers for the UI and runtime paths they cover; the
-helpers are not standalone acceptance tests.
-
-### Word turn approval
-
-[147](tests/147-word-chat-continuous-approval.spec.ts) uses a scripted HTTP
-provider with the native chat, Word editor and local Workbench. The first edit
-asks, the second auto-applies, Save asks separately, and edits ask again after
-revocation. The test checks the live session, save receipt, retained DOCX bytes,
-and the unchanged project source hash. Run it with the packaged E2E app,
-Workbench Python and `./scripts/e2e.sh e2e/tests/147-word-chat-continuous-approval.spec.ts --retries=0`.
-
-### Word save, check and roundtrip
-
-[148](tests/148-word-save-and-check.spec.ts) uses native WebView input and local
-Workbench with a synthetic manuscript and Word template. **Check format** saves
-pending edits first. The HTTP check record must refer to the new baseline, its
-source SHA-256 and the selected template version. A clean recheck opens the same
-record without adding to history. Run it with the packaged E2E app, Workbench
-Python and `./scripts/e2e.sh e2e/tests/148-word-save-and-check.spec.ts --retries=0`.
-
-[149](tests/149-word-manuscript-roundtrip.spec.ts) edits an isolated copy of an
-authorized local manuscript, saves, downloads and reopens it. The saved and
-downloaded bytes must have the same hash. The package comparison checks the edit,
-paragraph anchors, and preserved parts. The test supplies the download path; it
-does not exercise a native file picker or compare Word or WPS rendering.
+Use `OLEAFLY_WORKBENCH_PYTHON` pointing at the local Workbench environment
+for the Word specs. To run the package comparison with an authorized local
+file, provide its known SHA-256 and keep the output in an ignored directory.
 
 ```bash
 OLEAFLY_E2E_APP_BINARY="$PWD/src-tauri/target/debug/bundle/macos/Oleafly.app/Contents/MacOS/oleafly" \
@@ -297,6 +272,9 @@ OLEAFLY_WORD_ROUNDTRIP_SHA256="<exact-lowercase-sha256>" \
 OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
 ./scripts/e2e.sh e2e/tests/149-word-manuscript-roundtrip.spec.ts --retries=0
 ```
+
+The original and the imported project copy are checked before and after the
+edit. The package comparison does not assess Word or WPS rendering.
 
 ### Native Word equation insertion
 
@@ -369,10 +347,16 @@ Without `OLEAFLY_REAL_DOCX`, the real scenario is reported as skipped and the
 synthetic scenario still runs. The earlier 2026-11-13 Noto-substitution runs
 remain historical evidence and do not validate the current exact-font policy.
 
-The runner retains local evidence under ignored `.private/docx-font-layout/run-*`
-and restores E2E WebKit storage on exit. If interrupted before cleanup, use the
-run's `runner.json` and `webkit-before/` to restore its recorded storage paths.
-This acceptance does not exercise a model provider, Word/WPS fidelity or Windows.
+Font binaries are not copied into acceptance evidence. The runner retains local
+JSON evidence under ignored `.private/docx-font-layout/run-*`, restores E2E WebKit
+storage and kills only its owned app process. No model is called. These tests do
+not establish journal compliance, Office-equivalent layout or Word/WPS fidelity.
+
+Font-mode results and recovery material stay in ignored `.private/docx-font-layout/run-*`.
+Normal exit and catchable failures restore the previous E2E WebKit storage. If the
+runner itself is killed or the machine stops, use that run's `runner.json` and
+`webkit-before/` to restore its recorded storage paths. This acceptance does not
+exercise a model provider, Word/WPS fidelity or Windows.
 
 ### Native material workspace
 
@@ -619,7 +603,7 @@ apply one atomic batch, save and check. Retained tool requests and actual receip
 operation checkpoints, and the batch's saved-byte checkpoint must identify the final source hash.
 The control verifies exact repairs, unrelated section and
 package preservation, and normal reopen. Numerical expected values are not placed in the prompt.
-The fixture records any invalid paragraph ID it normalizes before import. A public Download DOCX copy
+The fixture records any invalid paragraph ID it normalizes before import. A DOCX downloaded from **More**
 captures the initial live export without changing its baseline or dirty state. An independent comparison
 allows only the observed removal of redundant `xml:space` and valid, unique ID pairs added to previously
 unidentified note paragraphs. All other initial XML and package content must match. The final repair
@@ -720,7 +704,7 @@ For each language the scenario:
    panel to show at least one confirmed change.
 5. Opens a change preview and verifies the pane is read-only while the active
    document keeps its session, baseline, revision, source hash and clean state.
-6. Adopts the candidate, confirms a new clean baseline, uses **Export DOCX**,
+6. Adopts the candidate, confirms a new clean baseline, uses **More → Download DOCX**,
    verifies the adopted bytes and reads back the previous version.
 7. Compares the initial live export and adopted export with the independent
    Python verifier in `e2e/helpers/word-format-candidate.ts`.

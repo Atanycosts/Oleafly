@@ -1,10 +1,15 @@
-import type { TauriPage } from "@srsholmes/tauri-playwright";
+import type {
+  BrowserPageAdapter,
+  TauriPage,
+} from "@srsholmes/tauri-playwright";
 import { strToU8, zipSync } from "fflate";
 import { test, expect, reloadNativePage } from "../fixtures";
 import { evaluateLong, expectJournalPanelReady, JOURNAL_TEXT, openRailTab } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 import type { JournalComponent, JournalWorld } from "../../src/lib/journal-workbench";
+
+type NativePage = TauriPage | BrowserPageAdapter;
 
 const A4_WIDTH_TWIPS = 11906;
 const A4_HEIGHT_TWIPS = 16838;
@@ -41,7 +46,7 @@ function component(
 }
 
 async function createConfirmedWorld(
-  page: TauriPage,
+  page: NativePage,
   journalId: string,
   journalName: string,
   guide: string,
@@ -78,7 +83,7 @@ async function createConfirmedWorld(
 }
 
 async function addCandidateComponent(
-  page: TauriPage,
+  page: NativePage,
   worldVersionId: string,
   document: JournalComponent,
 ): Promise<JournalWorld> {
@@ -92,7 +97,7 @@ async function addCandidateComponent(
 }
 
 async function refreshAndSelectWorld(
-  page: TauriPage,
+  page: NativePage,
   versionId: string,
 ) {
   const panel = page.getByTestId("journal-checks-panel");
@@ -106,7 +111,7 @@ async function refreshAndSelectWorld(
 }
 
 async function expectVerdictCount(
-  page: TauriPage,
+  page: NativePage,
   verdict: string,
   count: number,
 ) {
@@ -257,7 +262,7 @@ test("journal sources, manuscript evidence, revision and history use the real Wo
   expect(saved.checks[1].validity).toBe("CURRENT");
   expect(saved.reads).toBe(1);
   expect(saved.workspace.journalProjectId).toMatch(/^project-/);
-  await reloadNativePage(tauriPage);
+  await reloadNativePage(tauriPage as TauriPage);
   await tauriPage.evaluate(`import("/src/store/files.ts").then(({ useFilesStore }) => useFilesStore.getState().openProject(${scriptValue(projectId)}))`);
   await openRailTab(tauriPage, "Journal checks");
   await expect(tauriPage.getByTestId("journal-workspace").locator('[aria-label="Check results"]')).toContainText("Compliant");

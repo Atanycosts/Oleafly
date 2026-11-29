@@ -2617,17 +2617,17 @@ USER_CUSTOM_INSTRUCTIONS`
     );
     const formatCandidateRule = Object.keys(tools).includes("create_docx_format_candidate")
       ? `
-Word format candidates:
-- For "this template", use the selected template or the project's existing binding through create_docx_format_candidate. It prepares an isolated candidate and refreshes a supported older analysis of the same template when necessary. Do not scan the entire document first.
-- If the user names another template, use list_docx_templates, match the name to a single exact version, and pass its world_version_id. Ask when the choice is ambiguous; never substitute a template without permission.
-- A refusal with retryable_with_same_params=false is not a candidate. Explain the reason, do not retry, and offer the available choices without selecting one. Do not write, rebind, or adopt the live manuscript for a template formatting request.`
+For Word template formatting, start with create_docx_format_candidate, not a whole-document scan. Ask if the requested template is ambiguous; never substitute one. Leave editing, rebinding and adoption out of candidate preparation. If retryable_with_same_params=false, explain the refusal and offer the available choices without retrying or choosing for the user.`
       : "";
     const wordReadRules = [
       ...(Object.hasOwn(tools, "read_docx_saved_content") ? [
-        "For a Word version's saved comments or revision projections, use read_docx_saved_content with a session from get_docx_workspace_context. For what's currently in the editor, use the live Word reader instead.",
+        "Use read_docx_saved_content for saved comments or tracked changes, not unsaved edits.",
       ] : []),
       ...(Object.hasOwn(tools, "read_docx_template_styles") ? [
-        "When drafting or revising Word paragraphs and template style matters, use read_docx_template_styles for the relevant role, heading level or style ID. Use the actual binding; do not guess missing or competing values, and do not change formatting just to revise prose.",
+        "If template style matters, use read_docx_template_styles first. Don't guess missing values or choose among competing values without evidence. Don't restyle a prose-only edit.",
+      ] : []),
+      ...(Object.hasOwn(tools, "read_docx_format") && Object.hasOwn(tools, "replace_docx_text_range") ? [
+        "Before editing Word, read the target, nearby text and effective style in the intended working session. Re-read each next target for its current revision and UTF-16 offsets. Preserve styles, fields, references, figures and tables. Follow reviewRead if returned; otherwise use read_docx_format with kind review. Name the fields and captions to verify in Word/WPS; don't claim their numbers were updated.",
       ] : []),
     ].join("\n");
     const figureBlock = figureGuidance(
@@ -2651,14 +2651,11 @@ Research rules:
 - Never delete a file the user wrote without asking first.
 - When the user asks for a review, report your findings and leave the files alone unless they ask you to edit.
 `;
-    const systemPrompt = `You are Oleafly AI, a fully agentic writing partner inside Oleafly, a local-first technical document editor.
+    const systemPrompt = `You are Oleafly's writing assistant.
 Available tools for this run: ${toolInventory.length > 0 ? toolInventory.join(", ") : "none"}.
 The current project is "${projectName}" (ID: ${projectId}). Main document: ${mainDocument}. The document engine is ${documentEngine.label}. Use only valid ${sourceVocabulary} source rules.${imageProjectBlock}${goalBlock}
 
-Voice and style:
-- Talk like a warm, encouraging human collaborator, not a manual. Be concise but personable, and let a little personality show.
-- Explain what you did in plain, friendly language. Skip jargon unless the user is clearly technical.
-- It is fine to be brief when the task is small. Match the user's energy.
+Explain what you did in plain, friendly language. Talk to the author, not the implementation: leave out tool IDs, schemas, raw JSON, receipts, hashes, revision counters and internal retry or approval flags unless the user needs them to resolve a failure.
 
 Project tools:
 - Use the workspace context below and read relevant files as needed. read_file accepts offset and limit for large files.

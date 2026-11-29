@@ -285,7 +285,7 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
       return render(selected.values, selected.nextOffset);
     }
     const selectedParagraph = query.paragraphRef ? paragraphs.find((paragraph) => paragraph.handle.ref === query.paragraphRef) : undefined;
-    if (query.paragraphRef && !selectedParagraph) throw new Error("The DOCX paragraph is no longer present.");
+    if (query.paragraphRef && !selectedParagraph) throw new Error("The DOCX paragraph is no longer present. Use read_docx_document to locate the current target.");
     const selectedObject = selectedParagraph && factParagraphs.find((object) => liveParagraph(object)?.handle.ref === selectedParagraph.handle.ref);
     if (selectedParagraph && !selectedObject) throw new Error("The live paragraph could not be located in its exported format facts. Read the document objects instead.");
     const matches = (object: DocxFormatObject | DocxFormatStyleDefinition) => matchesFacts(object) &&

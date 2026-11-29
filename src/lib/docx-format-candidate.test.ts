@@ -204,23 +204,26 @@ describe("pure-format candidate bytes", () => {
   });
 
   it.each([
-    ["word/header1.xml", "hdr", ""],
-    ["word/footer1.xml", "ftr", ""],
-    ["word/footnotes.xml", "footnotes", "footnote"],
-    ["word/endnotes.xml", "endnotes", "endnote"],
-    ["word/comments.xml", "comments", "comment"],
-  ])("protects formatting in the read-only story %s", async (part, root, entry) => {
-    const xml = (alignment: string) => {
-      const p = `<w:p><w:pPr><w:jc w:val="${alignment}"/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>`;
-      return `<w:${root} xmlns:w="${W}">${entry ? `<w:${entry} w:id="1">${p}</w:${entry}>` : p}</w:${root}>`;
+    { part: "word/header1.xml", root: "hdr", entry: null },
+    { part: "word/footer1.xml", root: "ftr", entry: null },
+    { part: "word/footnotes.xml", root: "footnotes", entry: "footnote" },
+    { part: "word/endnotes.xml", root: "endnotes", entry: "endnote" },
+    { part: "word/comments.xml", root: "comments", entry: "comment" },
+  ])("protects paragraph and run formatting in $part", async ({ part, root, entry }) => {
+    const story = (paragraphProperties: string, runProperties: string) => {
+      const paragraph = `<w:p><w:pPr>${paragraphProperties}</w:pPr><w:r><w:rPr>${runProperties}</w:rPr><w:t>Retained story</w:t></w:r></w:p>`;
+      return `<w:${root} xmlns:w="${W}">${entry ? `<w:${entry} w:id="1">${paragraph}</w:${entry}>` : paragraph}</w:${root}>`;
     };
-    const result = await validateDocxFormatCandidateBytes(
-      packageBytes({ parts: { [part]: xml("left") } }),
-      packageBytes({ body: CANDIDATE_BODY, prefix: "w2", parts: { [part]: xml("center") } }),
-    );
-    expect(result).toMatchObject({ status: "rejected", issues: [
-      expect.objectContaining({ code: "content_structure_changed", part: `/${part}` }),
-    ] });
+    const left = '<w:jc w:val="left"/>';
+    const size = '<w:sz w:val="24"/>';
+    const before = packageBytes({ parts: { [part]: story(left, size) } });
+    const rejectedStory = { status: "rejected", issues: [{ code: "content_structure_changed", part: `/${part}` }] };
+    await expect(validateDocxFormatCandidateBytes(before, packageBytes({
+      body: CANDIDATE_BODY, prefix: "w2", parts: { [part]: story('<w:jc w:val="center"/>', size) },
+    }))).resolves.toMatchObject(rejectedStory);
+    await expect(validateDocxFormatCandidateBytes(before, packageBytes({
+      parts: { [part]: story(left, '<w:sz w:val="22"/>') },
+    }))).resolves.toMatchObject(rejectedStory);
   });
 
   it("accepts formatting-only property containers added where the source had none", async () => {
@@ -586,22 +589,6 @@ describe("pure-format candidate bytes", () => {
     ]));
   });
 
-  it.each([
-    ["header1.xml", "hdr", ""],
-    ["footer1.xml", "ftr", ""],
-    ["footnotes.xml", "footnotes", "footnote"],
-  ])("keeps formatting outside the manuscript body read-only (%s)", async (part, root, wrapper) => {
-    const story = (size: number) => {
-      const paragraph = `<w:p><w:r><w:rPr><w:sz w:val="${size}"/></w:rPr><w:t>Retained story</w:t></w:r></w:p>`;
-      return `<w:${root} xmlns:w="${W}">${wrapper ? `<w:${wrapper} w:id="1">${paragraph}</w:${wrapper}>` : paragraph}</w:${root}>`;
-    };
-    await expect(validateDocxFormatCandidateBytes(
-      packageBytes({ parts: { [`word/${part}`]: story(24) } }),
-      packageBytes({ parts: { [`word/${part}`]: story(22) } }),
-    )).resolves.toMatchObject({ status: "rejected", issues: [
-      { code: "content_structure_changed", part: `/word/${part}` },
-    ] });
-  });
 });
 
 describe("independent candidate copy", () => {

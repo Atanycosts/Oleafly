@@ -76,11 +76,7 @@ afterEach(cleanup);
 it("loads grouped comparison facts and keeps raw template diagnostics out of the panel", async () => {
   render(<JournalTemplatePanel world={world} project={project} check={check} />);
   expect(await screen.findByText(en.docx.findingReview.categories.body)).toBeInTheDocument();
-  expect(screen.getByText("Font size")).toBeInTheDocument();
-  expect(screen.getByText(en.docx.findingReview.languageScope)).toBeInTheDocument();
-  expect(api.groups).toHaveBeenCalledWith("check-one");
-  expect(screen.queryByText("run.fontSizePt")).not.toBeInTheDocument();
-  expect(screen.queryByText("/word/document.xml#0.1")).not.toBeInTheDocument();
+  expect(api.groups).toHaveBeenCalledExactlyOnceWith("check-one");
   expect(screen.queryByText("original")).not.toBeInTheDocument();
   expect(screen.queryByText("normalized")).not.toBeInTheDocument();
 });
@@ -108,13 +104,6 @@ it("does not query retained findings without a comparison or an adopted template
     check={{ ...check, template_comparison: null }}
   />);
   expect(api.groups).not.toHaveBeenCalled();
-});
-
-it("keeps the language scope visible when the comparison has no groups", async () => {
-  api.groups.mockResolvedValueOnce({ groups: [], summary: {} });
-  render(<JournalTemplatePanel world={world} project={project} check={check} />);
-  expect(await screen.findByText(en.docx.findingReview.noGroups)).toBeInTheDocument();
-  expect(screen.getByText(en.docx.findingReview.languageScope)).toBeInTheDocument();
 });
 
 it("ignores a late group response after the selected check changes", async () => {

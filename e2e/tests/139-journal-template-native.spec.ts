@@ -1152,7 +1152,7 @@ test("legacy Word template drives native EN and ZH Agent format repair", async (
       chineseLive,
       fontSizeFindings,
     );
-    await clickWorkspaceButton(page, "Document tools");
+    await chooseDocxAction(page, "docx-open-fonts");
     const fontCards = page.getByTestId("docx-template-font");
     await expect(fontCards).toHaveCount(expectedTemplateFonts.length);
     for (const [index, font] of expectedTemplateFonts.entries()) {

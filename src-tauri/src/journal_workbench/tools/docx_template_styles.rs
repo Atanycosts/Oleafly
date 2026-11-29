@@ -37,7 +37,7 @@ pub(crate) struct TemplateStyleQuery {
 pub(crate) fn task_definition() -> ToolMeta {
     let mut definition = ToolMeta::new(
         TOOL,
-        "Read structured style parameters from the actual current journal template binding of this task's bound Word manuscript. Use role (e.g. body, heading, caption), one-based heading_level, or an exact template style_id to narrow the result. Distinguish declared/computed styles from effective sample formatting; competing values are not one rule. These are template facts, not formal journal requirements. Follow nextRead or continuation as returned. No rebinding, editing, style import or check runs.",
+        "Read styles from the bound template, not a highlighted or candidate template. Filter by role, one-based heading_level, or exact style_id. Distinguish style definitions from sample formatting; neither alone proves a journal requirement. Reuse nextRead.arguments for pages or continuation.arguments for JSON fragments.",
         schema(json!({
             "session_id":{"type":"string","minLength":1},
             "role":{"type":"string","minLength":1},
@@ -128,7 +128,7 @@ fn finish_page(
         .is_some_and(|expected| Some(expected) != binding)
     {
         return Err(
-            "The project template binding changed. Restart the template style query.".into(),
+            "The template binding changed. Start a fresh read_docx_template_styles query without the old continuation.".into(),
         );
     }
     if let Some(binding) = binding {

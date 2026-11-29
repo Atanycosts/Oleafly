@@ -6,7 +6,7 @@ import { scriptValue } from "./script-value";
 import type { LocatorLike } from "@srsholmes/tauri-playwright";
 import type { E2ePdfProbe } from "../src/lib/e2e-probe";
 
-export { chooseDocxAction, DOCX_TEXT, JOURNAL_TEXT, openDocxTools } from "./helpers/docx-actions";
+export { chooseDocxAction, DOCX_TEXT, JOURNAL_TEXT } from "./helpers/docx-actions";
 
 const SHELL_READY_TIMEOUT_MS = 60_000;
 

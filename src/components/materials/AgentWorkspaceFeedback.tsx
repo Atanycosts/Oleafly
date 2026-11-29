@@ -24,10 +24,8 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
   const operation = [...relevant].reverse().find((item) => following?.projectId === projectId && agentExecutionFlowKey(item.origin) === following.flowKey) ?? relevant.at(-1);
   if (!operation) return null;
   const text = t(($) => $.editor.agentWorkspace, { returnObjects: true });
-  const docxText = tResearch(($) => $.researchTools.docx, { returnObjects: true });
-  const journalText = tResearch(($) => $.researchTools.journal, { returnObjects: true });
   const actions: Record<string, string> = {
-    read: text.read, read_format: text.readFormat, replace_range: text.edit,
+    read: text.read, read_format: text.readFormat, replace_range: text.edit, write_equation: text.editEquation,
     format: text.format, format_batch: text.format,
     import_styles: text.importStyles, apply: text.edit, save: text.save, check: text.check,
     reveal: text.reveal, capture: text.read, propose: text.propose,
@@ -39,7 +37,7 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
   const label = task?.title ?? operation.title ?? text.agent;
   const output = resultRecord(operation.result);
   const receipt = output.operation === operation.operation ? resultRecord(output.result) : output;
-  let stateLabel = text[operation.phase];
+  let stateLabel = operation.phase === "failed" ? text.failed : text.succeeded;
   let attention = operation.phase === "failed";
   let receiptState = operation.phase === "succeeded" ? "completed" : operation.phase;
   let baselineId: string | undefined;
@@ -49,7 +47,7 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
   let checkId: string | undefined;
   let worldVersionId: string | undefined;
   if (operation.phase === "succeeded" && operation.operation === "save") {
-    stateLabel = docxText.taskActivity.events.saved;
+    stateLabel = tResearch(($) => $.researchTools.docx.saved);
     receiptState = "saved";
     baselineId = typeof receipt.baselineId === "string" ? receipt.baselineId : undefined;
     revision = typeof receipt.revision === "number" ? receipt.revision : undefined;
@@ -71,7 +69,7 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
     validity = drifted ? "STALE" : verifiedCurrent ? "CURRENT" : undefined;
     attention = drifted;
     receiptState = drifted ? "stale" : verifiedCurrent ? "current" : "checked";
-    stateLabel = drifted ? journalText.stale : verifiedCurrent ? journalText.current : text.receiptAvailable;
+    stateLabel = drifted ? text.earlierCheck : verifiedCurrent ? text.checkComplete : text.receiptAvailable;
   }
   if (operation.phase === "succeeded" && operation.operation === "export") {
     const status = resultRecord(receipt.result).status;
@@ -92,9 +90,13 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
       && status.probed === true && Array.isArray(status.missing) && status.missing.length === 0
       && measurement.measurer === "shaped" && measurement.resolving === false;
     attention = missing;
-    stateLabel = missing ? text.fontsMissing : resolving ? text.fontsResolving : resolved ? text.fontsReady : text.receiptAvailable;
+    stateLabel = missing ? text.fontsMissing : resolved ? text.fontsReady : text.prepare_fonts;
     receiptState = missing ? "missing" : resolving ? "resolving" : resolved ? "ready" : "available";
   }
+  const action = actions[operation.operation] ?? text.process;
+  const message = operation.phase === "started" ? action : operation.phase === "failed"
+    ? `${action} · ${stateLabel}` : stateLabel;
+  const showSuccess = operation.operation !== "prepare_fonts" || receiptState === "ready";
   return <div className={`flex min-w-0 items-center gap-2 border-b px-3 py-2 text-xs ${compact ? "border-sidebar-border" : "bg-muted/20"}`}
     data-testid={compact ? "sidebar-agent-operation" : "workspace-agent-operation"}
     data-operation={operation.operation} data-phase={operation.phase} data-receipt-state={receiptState}
@@ -103,10 +105,11 @@ export function AgentWorkspaceFeedback({ compact = false }: { compact?: boolean 
     data-origin-kind={operation.origin.kind} data-flow-key={agentExecutionFlowKey(operation.origin)}
     data-session-id={operation.sessionId} data-session-revision={operation.target?.sessionRevision}
     data-follow-state={matching ? paused ? "paused" : "following" : "idle"}>
-    {operation.phase === "started" ? <Spinner size="xs" /> : attention ? <CircleAlert className="size-3.5 shrink-0 text-destructive" /> : <Check className="size-3.5 shrink-0 text-muted-foreground" />}
+    {operation.phase === "started" ? <Spinner size="xs" /> : attention ? <CircleAlert className="size-3.5 shrink-0 text-destructive" /> : showSuccess
+      ? <Check className="size-3.5 shrink-0 text-muted-foreground" /> : null}
     <div className="min-w-0 flex-1" role="status" aria-live="polite">
       <p className="truncate font-medium">{label}</p>
-      <p className="truncate text-muted-foreground"><Tooltip label={operation.error} suppressed={!operation.error}><span>{actions[operation.operation] ?? text.process} · {stateLabel}</span></Tooltip></p>
+      <p className="truncate text-muted-foreground"><Tooltip label={operation.error} suppressed={!operation.error}><span>{message}</span></Tooltip></p>
     </div>
     <Button type="button" variant="ghost" size="xs" className="shrink-0" data-agent-follow-control
       data-testid={compact ? "sidebar-agent-follow" : "workspace-agent-follow"}

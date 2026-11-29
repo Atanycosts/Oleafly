@@ -7,7 +7,7 @@ import type { DocxRecoveryListing, DocxRecoveryMetadata } from "../../src/lib/do
 import type { DocxDocumentRead } from "../../packages/ai-tools/src/tools";
 import type { DocxRender } from "../../src/lib/docx-render";
 import { test, expect } from "../fixtures";
-import { chooseDocxAction, createBlankProject, DOCX_TEXT, openRailTab } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab } from "../helpers";
 import { scriptValue } from "../script-value";
 
 const stage = process.env.OLEAFLY_DOCX_RECOVERY_STAGE;
@@ -199,7 +199,7 @@ test("restore native checkpoint after SIGKILL then save exact baseline and PDF",
   await chooseDocxAction(page, "docx-open-pdf");
   const preview = page.getByTestId("docx-render-preview");
   await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
-  await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
+  await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 150_000 });
   const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(run.workbenchProjectId)}, ${scriptValue(saved.document.baselineId)}))`);
   const render = renders.find((item) => item.baseline_id === saved.document.baselineId && item.manifest.source_sha256 === source.source_sha256);
   expect(render, "LibreOffice retained PDF belongs to the exact saved bytes").toBeDefined();

@@ -1146,6 +1146,11 @@ async fn native_agent_tool(
         Ok(value) => value,
         Err(_) => return Some(tool_error("the tool arguments were not valid JSON")),
     };
+    if name == "read_file"
+        && arguments.get("source").and_then(serde_json::Value::as_str) == Some("editor")
+    {
+        return None;
+    }
     match crate::mcp::native::call(project_id, name, &arguments).await {
         Ok(outcome) => Some(oleafly_agent::ToolOutput::text(unwrap_mcp_text(
             &outcome.result,

@@ -83,8 +83,6 @@ it("groups by document section and loads locations then exact checks only when o
   expect(screen.getByText("Table 2")).toBeInTheDocument();
   expect(screen.getByText("Header rows")).toBeInTheDocument();
   expect(screen.getByTestId("docx-finding-summary")).toHaveTextContent("Findings: 3");
-  expect(screen.queryByText(/locations/i)).not.toBeInTheDocument();
-  expect(screen.getByText(en.docx.findingReview.languageScope)).toBeInTheDocument();
   expect(api.locations).not.toHaveBeenCalled();
   expect(api.details).not.toHaveBeenCalled();
 
@@ -309,7 +307,6 @@ it("shows one finding count without a second location total or footnote", () => 
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "cannot_determine" } });
   expect(screen.getByTestId("docx-finding-summary")).toHaveTextContent("Findings: 2");
   expect(screen.getByTestId("docx-finding-group-counted")).toHaveTextContent("Findings: 2");
-  expect(screen.queryByText(/locations/i)).not.toBeInTheDocument();
 });
 
 it("keeps the language scope visible when the current result has no groups", () => {

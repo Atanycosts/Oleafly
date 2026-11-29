@@ -11,7 +11,7 @@ import type { DocxRender } from "../../src/lib/docx-render";
 import type { ResearchTask } from "../../src/lib/research-tasks";
 import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import { test, expect } from "../fixtures";
-import { chooseDocxAction, createBlankProject, DOCX_TEXT, openDocxTools, openRailTab, waitLong } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 
@@ -97,7 +97,7 @@ async function clickButton(page: Page, root: string, label: string) {
 
 async function openTaskActivity(page: Page) {
   const visible = await page.evaluate<boolean>(`!!document.querySelector('[aria-label="Task activity"]')?.getClientRects().length`);
-  if (!visible) await openDocxTools(page);
+  if (!visible) await chooseDocxAction(page, "docx-open-activity");
   await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
 }
 
@@ -510,7 +510,7 @@ test("reconcile native committed request after SIGKILL without another baseline"
   await chooseDocxAction(page, "docx-open-pdf");
   const preview = page.getByTestId("docx-render-preview");
   await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
-  await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
+  await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 150_000 });
   const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(state.manuscript)}, ${scriptValue(reopened.document.baselineId)}))`);
   const render = renders.find(item => item.baseline_id === reopened.document.baselineId && item.manifest.source_sha256 === hash(bytes));
   expect(render).toBeDefined();

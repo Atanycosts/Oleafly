@@ -10,10 +10,8 @@ import { test, expect } from "../fixtures";
 import {
   chooseDocxAction,
   createBlankProject,
-  DOCX_TEXT,
   evaluateLong,
   expectJournalPanelReady,
-  openDocxTools,
   openRailTab,
   type Page,
   waitLong,
@@ -87,8 +85,7 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then((read) => read.paragraphs[0]?.text, () => null), { timeout: 90_000 }).toBe(ORIGINAL);
-    await openDocxTools(page);
-    await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
+    await chooseDocxAction(page, "docx-open-activity");
     const initial = await live(page);
     const manuscript = initial.document.workbenchProjectId;
     const records: { task: ResearchTask; proposed: DocxActivity; saved: DocxActivity; group: GroupSnapshot | null }[] = [];
@@ -179,7 +176,7 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await chooseDocxAction(page, "docx-open-pdf");
     const preview = page.getByTestId("docx-render-preview");
     await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
-    await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
+    await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 150_000 });
     const { task, saved } = records.at(-1)!;
     const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(manuscript)}, ${scriptValue(saved.document.baselineId)}))`);
     expect(renders.some((render) => render.manifest.source_sha256 === saved.document.sourceSha256 && render.manifest.page_count > 0)).toBe(true);

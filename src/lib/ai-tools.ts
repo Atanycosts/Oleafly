@@ -29,6 +29,7 @@ import {
 } from "@oleafly/ai-tools";
 import { figureToolEngine } from "@/lib/document-engine";
 import { useFilesStore, type OpenFileOptions } from "@/store/files";
+import { isBinaryProjectPath, isReadOnlyProjectPath } from "@/lib/project-paths";
 import { codedSaveFailure } from "@/store/save-flush-error";
 import { projectFolderIsReadOnly, readOnlyFolderMessageInEnglish } from "@/store/folder-access";
 import { refreshOpenFilesFromDisk } from "@/lib/external-file-changes";
@@ -91,6 +92,13 @@ async function readToolFile(projectId: string, path: string): Promise<string> {
   toolReads.set(toolReadKey(projectId, path), text);
   return text;
 }
+
+const readEditorBuffer: NonNullable<AiToolsHost["readEditorBuffer"]> = (projectId, path) => {
+  const files = useFilesStore.getState();
+  if (files.projectId !== projectId || !files.openTabs.includes(path) ||
+      isBinaryProjectPath(path) || isReadOnlyProjectPath(path, files.manifestHome, files.tree)) return null;
+  return files.files[path] ?? null;
+};
 
 async function prepareExternalMutation(projectId: string): Promise<number> {
   forgetToolReads(projectId);
@@ -486,8 +494,9 @@ export function createOleaflyTools(opts?: {
   mutationAllowed?: () => boolean;
   runId?: () => string | null;
   signal?: AbortSignal;
+  editorReads?: boolean;
 }) {
-  const core = createOleaflyToolsCore(HOST, {
+  const core = createOleaflyToolsCore(opts?.editorReads ? { ...HOST, readEditorBuffer } : HOST, {
     ...opts,
     resolveExecCwd: agentExecCwd,
     authorizeExec: async (projectId, command, runIdOverride) => {

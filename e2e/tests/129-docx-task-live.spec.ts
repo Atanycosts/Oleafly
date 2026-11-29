@@ -10,7 +10,7 @@ import type { DocxActivity, DocxActivityPage } from "../../src/lib/docx-task-act
 import type { ResearchTask, TaskTranscriptEvent, TaskTranscriptPage } from "../../src/lib/research-tasks";
 import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import { test, expect } from "../fixtures";
-import { chooseDocxAction, createBlankProject, DOCX_TEXT, openDocxTools, openRailTab, waitLong, type Page } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong, type Page } from "../helpers";
 import { scriptValue } from "../script-value";
 
 const MODEL = "gpt/gpt-6.1-sol";
@@ -175,8 +175,6 @@ test.describe("opt-in native DOCX live model acceptance", () => {
       if (mode === "group") {
         report.createdGroup = await page.evaluate<GroupSnapshot>(`window.__oleaflyE2EImport('/src/lib/task-collaboration.ts').then(m => m.createTaskGroup(${scriptValue(projectId)}, ${scriptValue(task.id)}, [{ name: 'DOCX language editor', responsibility: 'Own the single bound DOCX paragraph language proposal. Follow the task prompt; finish after one proposal and do not delegate or send member messages.', runtimeId: 'builtin', agentId: ${scriptValue(PROVIDER)}, modelId: ${scriptValue(MODEL)}, skillIds: [], coordinator: true }]))`);
       }
-      await openDocxTools(page);
-      await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
       await clickButton(page, '[aria-label="Task activity"]', "Refresh activity");
       await waitLong(page, `Array.from(document.querySelectorAll('[aria-label="Task activity"] select option')).some(option => option.value === ${scriptValue(task.id)})`, 15_000);
       await page.selectOption('[aria-label="Task activity"] select', task.id);
@@ -350,7 +348,7 @@ test.describe("opt-in native DOCX live model acceptance", () => {
       await chooseDocxAction(page, "docx-open-pdf");
       const preview = page.getByTestId("docx-render-preview");
       await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
-      await expect(page.getByTestId("docx-render-state")).toContainText(DOCX_TEXT.render.current, { timeout: 150_000 });
+      await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 150_000 });
       const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(manuscript)}, ${scriptValue(saved.document.baselineId)}))`);
       report.renders = renders;
       const render = renders.find(r => r.baseline_id === saved.document.baselineId && r.manifest.source_sha256 === source.source_sha256);

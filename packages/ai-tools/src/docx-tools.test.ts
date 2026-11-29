@@ -503,7 +503,8 @@ describe("DOCX business tools", () => {
     expect(tools.read_docx_document.description).toContain("read_docx_image");
     expect(tools.read_docx_document.description).toContain("fields");
     expect(tools.read_docx_document.description).toContain("modelText");
-    expect(tools.read_docx_image.description).toContain("actual PNG, JPEG or GIF pixels");
+    expect(tools.read_docx_image.description).toContain("PNG, JPEG or GIF");
+    expect(tools.read_docx_image.description).toContain("arguments returned by read_docx_document unchanged");
     expect(tools.read_docx_image.description).toContain("field");
     expect(tools.read_docx_image.inputSchema.required).toEqual([
       "paragraph_ref",
@@ -931,7 +932,7 @@ describe("DOCX business tools", () => {
     expect(await tools.check_docx_template.execute({
       session_id: "s1", template: " \t ",
     })).toEqual({
-      error: "template must be an explicit world version ID.",
+      error: "Pass an exact template version ID from list_docx_templates.",
     });
     expect(saveDocument).not.toHaveBeenCalled();
     expect(checkTemplate).not.toHaveBeenCalled();
@@ -1283,7 +1284,7 @@ describe("DOCX tool bridge contracts", () => {
     expect(await createDocxTools(api).import_docx_template_styles.execute({
       ...request, template: " \t ",
     })).toMatchObject({
-      error: expect.stringContaining("explicit retained Word template world"),
+      error: expect.stringContaining("exact template version ID from list_docx_templates"),
     });
 
     const allowedBeforeApproval = vi.fn()

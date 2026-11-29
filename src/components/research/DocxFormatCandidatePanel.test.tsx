@@ -92,7 +92,6 @@ function review(overrides: Partial<DocxCandidateReviewView> = {}): DocxCandidate
 function renderCandidate(state: FormatCandidateState | { phase: "ready"; review: DocxCandidateReviewView }, onJump = vi.fn()) {
   const controls = {
     onAdopt: vi.fn(),
-    onDownload: vi.fn(),
     onStop: vi.fn(),
     onClose: vi.fn(),
     onReformat: vi.fn(),
@@ -153,7 +152,6 @@ it("groups confirmed writes by paragraph and action and keeps unconfirmed writes
 
   const unconfirmed = screen.getByTestId("docx-format-candidate-unconfirmed-section");
   expect(unconfirmed).toHaveTextContent(en.docx.formatCandidate.unconfirmedChanges);
-  expect(unconfirmed).toHaveTextContent(en.docx.formatCandidate.unconfirmedHelp);
   expect(within(unconfirmed).queryAllByTestId("docx-format-candidate-unconfirmed")).toHaveLength(0);
   expect(screen.getByTestId("docx-format-candidate")).toHaveAttribute("data-confirmed-count", "2");
 
@@ -257,7 +255,8 @@ it("groups table row audits by table and area and jumps from each expanded row",
   expect(within(body).getByText("Row 3")).toBeInTheDocument();
   expect(within(body).getByText("Row 4")).toBeInTheDocument();
   expect(within(body).getByText("Row 5")).toBeInTheDocument();
-  expect(within(body).getByText("Template: Template row 2")).toBeInTheDocument();
+  fireEvent.click(within(body).getByText(en.docx.formatCandidate.templateLocation));
+  expect(within(body).getByText("Template row 2")).toBeInTheDocument();
 
   const jumps = within(body).getAllByRole("button", { name: en.docx.findingReview.openLocation });
   expect(jumps).toHaveLength(2);
@@ -313,22 +312,26 @@ it("shows difference and undetermined evidence in the same lazy browser, never m
   expect(onJump).toHaveBeenCalledWith("table-paragraph");
 });
 
-it("keeps adopt, reformat, export, download, stop, and close controls distinct", () => {
+it("keeps only the decision for this candidate beside the review", () => {
   const ready = renderCandidate({ phase: "ready", review: review() });
+  const readyActions = screen.getByTestId("docx-format-candidate-actions");
+  expect(readyActions.querySelectorAll('[data-primary="true"]')).toHaveLength(1);
+  expect(screen.getByTestId("docx-adopt-format-candidate")).toHaveAttribute("data-primary", "true");
   fireEvent.click(screen.getByTestId("docx-adopt-format-candidate"));
-  fireEvent.click(screen.getByRole("button", { name: en.docx.formatCandidate.download }));
   expect(ready.onAdopt).toHaveBeenCalledOnce();
-  expect(ready.onDownload).toHaveBeenCalledOnce();
+  expect(within(readyActions).getAllByRole("button")).toHaveLength(1);
 
   cleanup();
   const conflict = renderCandidate({ phase: "conflict", review: review() });
+  expect(screen.getByTestId("docx-format-candidate-actions").querySelectorAll('[data-primary="true"]')).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: en.docx.formatCandidate.reformat }));
   expect(conflict.onReformat).toHaveBeenCalledOnce();
   expect(screen.getByRole("alert")).toHaveTextContent(en.docx.formatCandidate.conflict);
 
   cleanup();
   renderCandidate({ phase: "adopted", review: review() });
-  expect(screen.getByRole("button", { name: en.docx.formatCandidate.export })).toBeInTheDocument();
+  expect(screen.queryByTestId("docx-format-candidate-actions")).not.toBeInTheDocument();
+  expect(screen.getByTestId("docx-format-candidate-adopted")).toBeVisible();
 
   cleanup();
   const running = renderCandidate({ phase: "running" });
@@ -345,7 +348,6 @@ it("keeps unnamed table areas, heading context, and compound values understandab
   renderCandidate({
     phase: "ready",
     review: review({
-      refreshed: true,
       changes: [
         change({
           id: "unspecified-table",
@@ -371,7 +373,6 @@ it("keeps unnamed table areas, heading context, and compound values understandab
     }),
   });
 
-  expect(screen.getByText(en.docx.formatCandidate.templateRefreshed)).toBeInTheDocument();
   expect(screen.getByText(en.docx.findingReview.tableUnspecified)).toBeInTheDocument();
   expect(screen.getByTestId("docx-format-candidate-table-unspecified-exception")).toBeInTheDocument();
   expect(screen.getByText(en.docx.findingReview.tableException)).toBeInTheDocument();
@@ -379,7 +380,7 @@ it("keeps unnamed table areas, heading context, and compound values understandab
   expect(screen.getByText("Heading 2")).toBeInTheDocument();
 
   const pageFlow = screen.getByText(en.docx.findingReview.actions.page_flow).closest("button") as HTMLElement;
-  expect(pageFlow).toHaveTextContent("Changes: 1");
+  expect(pageFlow).toHaveTextContent("Applied changes: 1");
   expect(screen.queryByText(/alignment|count/)).not.toBeInTheDocument();
   fireEvent.click(pageFlow);
   expect(screen.getByText('{"alignment":"left","count":2}')).toBeInTheDocument();

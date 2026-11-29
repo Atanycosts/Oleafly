@@ -292,7 +292,7 @@ export function getDocxWorkspaceContext(projectId = useFilesStore.getState().pro
   const selectionWriteTarget = working && selectedParagraph
     ? { sessionId: working.sessionId, paragraphRef: selectedParagraph.handle.ref, revision: working.sessionRevision } : null;
   return { viewed, writable, capabilities, selectionWriteTarget, ...(journalTemplates.length ? { journalTemplates } : {}),
-    targeting: "Viewed materials and writable Word sessions are separate. Original/history/evidence selections are reference data. Only selectionWriteTarget is a verified current live write address. Read the chosen live session and use its exact revision before editing. Saving and checking are separate operations." };
+    targeting: "Originals, history and evidence are read-only. Use selectionWriteTarget for a selected passage only if present. Read the intended working copy at its current revision before editing." };
 }
 
 export function describeDocxFormatTemplate(summary: JournalTemplateSummary): DocxFormatCandidateTemplate {
@@ -698,10 +698,10 @@ function readBoundDocumentPage(
   const handles = registration.session.listParagraphHandles();
   const revision = registration.session.revision();
   if (query.expectedRevision !== undefined && query.expectedRevision !== revision)
-    throw new Error(`The DOCX read continuation is stale: expected revision ${query.expectedRevision}, current ${revision}.`);
+    throw new Error(`The DOCX read continuation is stale (revision ${query.expectedRevision}, now ${revision}). Start a fresh read without the old continuation.`);
   const readVersion = registration.session.readVersion?.();
   if (query.readVersion && query.readVersion !== readVersion)
-    throw new Error("The live DOCX package has changed. Read the current working copy again.");
+    throw new Error("The live DOCX package has changed. Read the current working copy for a fresh reference route.");
   const boundQuery = { ...query, sessionId: registration.sessionId, readVersion };
   const paragraphIndex = query.paragraphRef ? handles.findIndex((handle) => handle.ref === query.paragraphRef) : offset;
   if (paragraphIndex < 0) throw new Error("The DOCX reference paragraph is not present in this session.");
@@ -951,7 +951,7 @@ function compactTemplateCheck(result: DocxTemplateCheckResult): DocxTemplateChec
     };
   }
   check.detail = "compact";
-  check.readBoundary = "The complete check, world, rule results, coverage gaps and findings remain retained. Read objectRead or page findingsRead before judging omitted content.";
+  check.readBoundary = "Follow objectRead for the full check or findingsRead for findings. Neither runs a new check.";
   return { template: result.template, check };
 }
 
@@ -1881,7 +1881,7 @@ export function createDocxAgentTools(
       assertChatRead();
       const after = currentRegistration(registration).getFormatCandidateBasis?.();
       if (liveBasis?.check_id !== after?.check_id || liveBasis?.matches !== after?.matches) {
-        throw new Error("The Word candidate or its working copy changed during the read. Read the review again.");
+        throw new Error("The candidate or working copy changed during the read. Restart the candidate review from its summary.");
       }
       return result;
     },
@@ -1933,7 +1933,7 @@ export function createDocxAgentTools(
       return { ...result, check: { ...result.check, objectRead,
         ...(result.check.template_comparison ? { findingsRead: { tool: objectRead.tool,
           arguments: { ...objectRead.arguments, operation: "finding_groups", offset: 0, limit: 20 } } } : {}),
-        readBoundary: "Use objectRead for retained status and evidence, or page findingsRead for template differences. Neither operation runs a new check.",
+        readBoundary: "Follow objectRead for the saved result or findingsRead for template differences. Neither runs a new check.",
       } };
     }),
   };

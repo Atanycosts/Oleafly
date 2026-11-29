@@ -530,7 +530,7 @@ impl ApplicationTools for DocxTools {
         let mut tools = vec![
             ToolMeta::new(
                 "get_docx_workspace_context",
-                "Read the viewed material separately from this task's bound writable Word session. History and evidence selections are reference data. Only selectionWriteTarget is a verified current write address.",
+                "Refresh the viewed material and the task's bound Word working copy. Only use selectionWriteTarget for a selected passage if present. Originals, history and evidence are read-only.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
@@ -540,7 +540,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "prepare_docx_fonts",
-                "Refresh local fonts for the bound Word working copy and report availability and measurement. Does not download fonts, change font declarations, or check journal compliance.",
+                "Refresh local fonts for the bound Word working copy. Does not download fonts, change declared fonts, or verify journal requirements.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
@@ -550,12 +550,12 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "list_docx_documents",
-                "List this task's explicitly bound live DOCX working copy. Read, format, apply, save and recheck operate on this same session. No other open documents are exposed.",
+                "List the task's bound Word working copy and its live and saved revisions. Other open documents are not exposed.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
                 "read_docx_document",
-                "Read the bound live DOCX body and read-only objects: fields, equations, drawings with text boxes, referenced footnotes and endnotes, and anchored comments. Object text is separate from paragraph text. Locations use whole-paragraph modelText UTF-16 offsets. Pass reference.start.read or reference.end.read back to this tool to locate the reference in the same live package version. Follow next_query to continue a page or long payload. Math payloads expose readableMath. Use an attached read_docx_image route for pixels. For unexpanded altChunk and OLE objects, check the gaps in read_docx_format overview.",
+                "Read live DOCX body text and separate read-only fields, equations (readableMath), drawings, notes and comments. Use modelText UTF-16 offsets for edits. For a reference, reuse reference.start.read or reference.end.read; for more text or object data, pass next_query unchanged. Use the attached read_docx_image route for pixels. See read_docx_format overview for coverage gaps.",
                 schema(
                     json!({
                         "session_id":{"type":"string"},"offset":{"type":"integer","minimum":0},
@@ -573,7 +573,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "read_docx_image",
-                "Read the current embedded PNG, JPEG or GIF referenced by one DrawingML or VML drawing, or by a field whose payload contains one embedded-image route, in this task's bound live DOCX. Supply exactly the paragraph_ref, object_ref and expected_revision attached to that read_docx_image route. Arbitrary media paths and external images are refused. Document/source identity and image metadata travel as text; pixels travel as a separate image content part. This does not edit, save or export the document.",
+                "Inspect a drawing or field's embedded PNG, JPEG or GIF. Pass the read_docx_image arguments returned by read_docx_document unchanged; file paths and external images are not accepted. Pixels are returned separately from metadata.",
                 schema(
                     json!({
                         "session_id":{"type":"string"},
@@ -601,7 +601,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "write_docx_equation",
-                "Compile one LaTeX equation body with explicit math macro context into editable Word math. Insert at an exact modelText UTF-16 offset, or replace one math object with object_ref and expected_fingerprint. Replacement cannot include offset. Use adopt_source only for explicit adoption of an absent or externally changed source. Whole documents, algorithms, labels and numbering commands are refused. Conversion diagnostics are preserved. Save separately.",
+                "Write one editable Word equation. Pass only the LaTeX math body (no delimiters, labels or numbering); put any custom declarations in macros. Insert at a modelText UTF-16 offset, or replace with object_ref and expected_fingerprint, not both. Use adopt_source only when explicitly replacing an equation with missing or externally changed LaTeX source. This does not save.",
                 schema(json!({
                     "session_id":{"type":"string"},
                     "paragraph_ref":{"type":"string","minLength":1},
@@ -647,7 +647,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "read_docx_format",
-                "Read system-parsed Word text, structure, styles and effective formatting. Begin with overview and follow nextQuery for continuation. Paragraph modelText provides absolute UTF-16 font-range offsets with fields as U+FFFC. For exact XML node reads pass the returned node_address unchanged, without part or path. The live session and saved baseline are distinct. Use review for fields, captions and cross-references to check in Word or WPS; it does not recalculate them.",
+                "Read live Word formatting. Use overview for coverage, paragraphs with paragraph_ref for effective formatting, and styles with style_id for the definition and display name. Pass nextQuery unchanged as query. modelText uses UTF-16 offsets; fields count as one U+FFFC. For an exact node use node_address without part or path. XML evidence is not a write address. Use review for fields, cross-references and numbering to check in Word/WPS; it does not update them.",
                 schema(
                     json!({
                         "query":{"type":"object","properties":format_read_query_properties(),"additionalProperties":false}
@@ -737,7 +737,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "import_docx_template_styles",
-                "Import selected style definitions and their style/numbering dependencies from an explicit retained Word template into this bound live DOCX. Existing styles are preserved. Resolve each returned styleIdMap value using read_docx_format kind styles with style_id, then apply its exact name with paragraph.style; paragraph.style uses w:name, not w:styleId. Source theme fonts and stored color fallbacks become explicit; document defaults and the whole theme are not copied, so unspecified values use target defaults. Read effective formatting after applying. One undoable transaction; save separately.",
+                "Import styles and their style/numbering dependencies from an exact template version without overwriting existing styles. Resolve returned styleIdMap values with read_docx_format (styles, style_id); set paragraph.style to the exact display name, not the ID. Import resolves theme fonts and uses stored color fallbacks, but does not copy the whole theme or document defaults. Check effective formatting after applying. Import does not assign styles or save.",
                 schema(json!({
                     "template":{"type":"string","minLength":1},
                     "style_ids":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1}},
@@ -746,7 +746,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "save_docx_document",
-                "Save the bound live Word document through the same fixed save and recovery chain as the user. Supply its current session revision. Returns the exact new Workbench baseline and source hash. Follow reviewRead, if returned, for fields, captions and cross-references to check in Word or WPS; saving does not recalculate them. To check or recheck this saved document against a template, use check_docx_template with its explicit template world. Use export_docx_document when the task requests an exported copy. Author inputs stay read only.",
+                "Save the specified live revision as a retained working-copy version; the original stays read-only. Follow reviewRead, if returned, for fields, cross-references and numbering to check in Word/WPS. Saving does not update them.",
                 schema(
                     json!({
                         "expected_revision":{"type":"integer","minimum":0}
@@ -756,7 +756,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "check_docx_template",
-                "Check or recheck the task's bound live Word document (DOCX) against an explicitly selected retained template world. Save current edits first with save_docx_document. Supply that world version as template; this route uses the DOCX task binding and does not require journal_bind or a retained journal-task input. Returns the actual check tied to the exact saved manuscript and world versions.",
+                "Check the bound Word working copy against an exact template version ID. Save pending edits first. Follow the receipt's read routes to inspect results without running another check. No separate journal_bind is required.",
                 schema(
                     json!({
                         "template":{"type":"string","minLength":1}
@@ -884,7 +884,7 @@ impl Read {
         }) || self.paragraph_ref.as_ref().is_some_and(|reference| {
             reference.trim().is_empty() || self.offset != 0 || self.read_version.is_none()
         }) {
-            return Err("Pass the exact versioned read route for a DOCX paragraph, without a nonzero offset.".into());
+            return Err("Use the returned paragraph read arguments unchanged, including session_id, expected_revision and read_version. Do not set a nonzero offset.".into());
         }
         Ok(())
     }

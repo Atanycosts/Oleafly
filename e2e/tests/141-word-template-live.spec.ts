@@ -7,7 +7,7 @@ import type { DocxActivityPage } from "../../src/lib/docx-task-activity";
 import type { JournalProject, JournalState, JournalWorld, JournalCheck } from "../../src/lib/journal-workbench";
 import type { ResearchTask, TaskTranscriptPage, TaskTranscriptEvent } from "../../src/lib/research-tasks";
 import { test, expect } from "../fixtures";
-import { chooseDocxAction, createBlankProject, openDocxTools, openRailTab, waitLong, type Page } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong, type Page } from "../helpers";
 import { scriptValue } from "../script-value";
 
 const enabled = process.env.OLEAFLY_WORD_TEMPLATE_LIVE === "1";
@@ -258,8 +258,6 @@ test("real Sol repairs a title and section columns from retained Word template f
     expect((await activitiesPage(page,projectId,before.document.workbenchProjectId,0)).activities).toEqual([]);
     const prompt = `Work only on the bound live Word working copy. Use selected template world ${world.version_id} as the formatting authority. Repair only the manuscript title text and paragraph mark font size (both normal and complex-script size), its paragraph frame width when the template has a frame, and the column settings of the section containing that title to match the template. Preserve every other formatting field, all manuscript text, citations, inline objects, tables, media, relationships, other paragraphs and other sections. Keep existing style definitions; do not import or change styles. Derive the expected values and target identity yourself from system-parsed live document and retained template facts; do not guess values. Complete these supported formatting changes in one atomic batch, save the resulting revision, and check the saved baseline against this selected template. If a required field is unsupported, report that failure explicitly. Do not use shell, network, desktop apps, edit project files, delegate, or create another task. Finish within seven minutes with the actual read/change/save/check evidence and any gaps.`;
     task = await page.evaluate<ResearchTask>(`window.__oleaflyE2EImport('/src/lib/research-tasks.ts').then(m => m.createResearchTask({projectId:${scriptValue(projectId)},title:'Word template live title repair',prompt:${scriptValue(prompt)},runtimeId:'builtin',agentId:${scriptValue(PROVIDER)},modelId:${scriptValue(MODEL)},skillIds:[],dependencyIds:[],brief:{...m.defaultBrief(),goal:'Repair one title and its section columns from the selected Word template',reasoningEffort:'high',permissions:{network:false,commands:'off',desktopApps:false},budget:{...m.defaultBrief().budget,wallClockMinutes:7}}}))`);
-    await openDocxTools(page);
-    await expect(page.locator('[aria-label="Task activity"] select')).toBeVisible({ timeout: 30_000 });
     await click(page, '[aria-label="Task activity"]', "Refresh activity");
     await waitLong(page, `Array.from(document.querySelectorAll('[aria-label="Task activity"] select option')).some(o=>o.value===${scriptValue(task.id)})`, 15000);
     await page.selectOption('[aria-label="Task activity"] select', task.id);

@@ -7,7 +7,7 @@ import type { TauriPage } from "@srsholmes/tauri-playwright";
 import type { DocxDocumentRead } from "../../packages/ai-tools/src/tools";
 import type { DocxRender } from "../../src/lib/docx-render";
 import { test, expect } from "../fixtures";
-import { chooseDocxAction, createBlankProject, DOCX_TEXT, expectJournalPanelReady, openRailTab, openSettings } from "../helpers";
+import { chooseDocxAction, createBlankProject, expectJournalPanelReady, openRailTab, openSettings } from "../helpers";
 import { placeWordCaret, readWordCaret } from "../helpers/word-workspace";
 import { scriptValue } from "../script-value";
 
@@ -308,9 +308,8 @@ async function expandFontDetails(page: Page) {
 
 async function expectRenderedPdf(page: Page, timeout = 150_000) {
   await chooseDocxAction(page, "docx-open-pdf");
-  const preview = page.getByTestId("docx-render-preview");
-  await expect(preview.locator("canvas").first()).toBeVisible({ timeout });
-  await expect(preview).toContainText(DOCX_TEXT.render.current, { timeout });
+  await expect(page.getByTestId("docx-render-preview").locator("canvas").first()).toBeVisible({ timeout });
+  await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout });
 }
 
 async function clickFontAction(page: Page, label: string) {
@@ -769,7 +768,7 @@ print('authored styles, font table, section, frame and font properties retained'
   await closeWorkingCopy(page);
 });
 
-test("native DOCX fixes fonts in one click and keeps preview mappings session-local", async ({ tauriPage }) => {
+test("native DOCX fixes fonts in one click and keeps preview mappings session-local", async ({ tauriPage }, testInfo) => {
   test.skip(!enabled, "Run with OLEAFLY_DOCX_FONT_LAYOUT=1 and the isolated DOCX runner.");
   test.setTimeout(600_000);
   const page = tauriPage as Page;
@@ -1000,14 +999,15 @@ test("native DOCX fixes fonts in one click and keeps preview mappings session-lo
   expect(hash(await readFile(secondaryPath))).toBe(secondaryHash);
   expect(hash(await readFile(primaryPath))).toBe(primaryHash);
 
-  expect(undoFonts.families).toHaveLength(1);
-  expect(undoFonts.families).not.toContain(mappedFace.family);
-  expect(undoFonts.sha256s).not.toContain(regularCarlito.sha256);
-  expect(undoFonts, "Undo must match an unmapped document with the same installed fonts").toEqual(isolatedFonts);
+  const verify = expect.configure({ soft: true });
+  verify(undoFonts.families).toHaveLength(1);
+  verify(undoFonts.families).not.toContain(mappedFace.family);
+  verify(undoFonts.sha256s).not.toContain(regularCarlito.sha256);
+  verify(undoFonts, "Undo must match an unmapped document with the same installed fonts").toEqual(isolatedFonts);
 
   await writeFile(output("native-font-faces.json"), JSON.stringify({ ptSerif: ptFaces, carlito: carlitoFaces }, null, 2));
   await writeFile(output("result-synthetic.json"), JSON.stringify({
-    outcome: "MACOS_FONT_DETECTION_ONE_CLICK_INSTALL_AND_SESSION_PREVIEW_PASSED",
+    outcome: testInfo.errors.length ? "FAILED" : "MACOS_FONT_DETECTION_ONE_CLICK_INSTALL_AND_SESSION_PREVIEW_PASSED",
     host,
     automaticDownload: {
       beforeConsent: false,

@@ -175,11 +175,10 @@ it("shows the actual operation and saved or checked result retained for a task",
 
   const { container } = render(<DocxTaskActivity projectId="app" workbenchProjectId="paper" sessionId="live-session" />);
 
-  expect(await screen.findByText(`${enEditor.agentWorkspace.save} · ${text.operationSucceeded}`)).toBeVisible();
-  expect(screen.getByText(`${enEditor.agentWorkspace.check} · ${text.operationSucceeded}`)).toBeVisible();
-  expect(screen.getByText(`${text.events.saved}: 3`)).toBeVisible();
-  expect(screen.getByText(en.docx.checked)).toBeVisible();
-  expect(screen.queryByText(`${en.docx.checked}: ${en.journal.current}`)).toBeNull();
+  expect(await screen.findByText(en.docx.saved)).toBeVisible();
+  expect(screen.getByText(enEditor.agentWorkspace.checkComplete)).toBeVisible();
+  expect(screen.queryByText(`${text.events.saved}: 3`)).toBeNull();
+  expect(screen.queryByText(en.docx.checked)).toBeNull();
   expect(container.querySelector('[data-testid="docx-task-operation"][data-operation="save"]')).toMatchObject({
     dataset: expect.objectContaining({
       baselineId: "saved-baseline", revision: "3", sourceSha256: "b".repeat(64), outcome: "succeeded",
@@ -227,12 +226,12 @@ it.each([
 
   render(<DocxTaskActivity projectId="app" workbenchProjectId="paper" sessionId="live-session" />);
 
-  const operation = await screen.findByText(`${enEditor.agentWorkspace.export} · ${label}`);
+  const operation = await screen.findByText(label);
   expect(operation).toBeVisible();
   expect(operation).toHaveAttribute("data-outcome", status);
   expect(screen.queryByText(`${enEditor.agentWorkspace.export} · ${text.operationSucceeded}`)).not.toBeInTheDocument();
   if (status !== "saved") {
-    expect(screen.queryByText(`${enEditor.agentWorkspace.export} · ${enEditor.agentWorkspace.exportSaved}`)).not.toBeInTheDocument();
+    expect(screen.queryByText(enEditor.agentWorkspace.exportSaved)).not.toBeInTheDocument();
   }
 });
 
@@ -269,7 +268,7 @@ it("reports an activity-history failure and recovers on the next refresh", async
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-it("renders started and failed historical operations from the same page", async () => {
+it("shows a failure and saved checkpoint without listing transient start events", async () => {
   const started: DocxActivity = {
     ...activity,
     id: "started",
@@ -315,11 +314,11 @@ it("renders started and failed historical operations from the same page", async 
   });
   render(<DocxTaskActivity projectId="app" workbenchProjectId="paper" sessionId="live-session" />);
 
-  expect(await screen.findByText(`${enEditor.agentWorkspace.save} · ${text.events.operationStarted}`)).toBeVisible();
-  const operation = screen.getByText(`${enEditor.agentWorkspace.export} · ${text.operationFailed}`);
+  const operation = await screen.findByText(`${enEditor.agentWorkspace.export} · ${text.operationFailed}`);
   expect(operation).toHaveAttribute("data-outcome", "failed");
   expect(operation).not.toHaveAttribute("data-session-revision");
   expect(screen.getByText(text.events.saved)).toBeVisible();
+  expect(screen.queryByText(enEditor.agentWorkspace.save)).toBeNull();
 });
 
 it("reports a live-session bind failure and leaves the selection ready to retry", async () => {

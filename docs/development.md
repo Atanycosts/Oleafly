@@ -274,8 +274,9 @@ may match a verified OFL pack, but opens, checks and Agent preparation never
 start a download. After an explicit install, the store revision triggers a fresh
 native probe and public `setFonts()` without reopening the document. A missing
 catalog source, failed download or unreadable face remains visible. The preview
-maps a short list of Latin families, following
-[Fontconfig's metric aliases](https://github.com/fontconfig/fontconfig/blob/fbe1d59967aabb7b05e785c7a86704a1ece8fa6f/conf.d/30-metric-aliases.conf).
+maps a short list of known families, following
+[Fontconfig's metric aliases](https://github.com/fontconfig/fontconfig/blob/fbe1d59967aabb7b05e785c7a86704a1ece8fa6f/conf.d/30-metric-aliases.conf)
+for Latin faces and labeling other substitutions as similar, not equivalent.
 The working editor keeps exact faces first. Preview mappings are never written
 to DOCX or added to the renderer's exact-face cache. The checker keeps its
 existing comparison rules. Oleafly passes the application font-cache roots to Workbench,

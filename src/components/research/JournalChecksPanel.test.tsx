@@ -396,9 +396,12 @@ it("distinguishes a saved check for another journal version from no check", asyn
   fireEvent.change(select, { target: { value: "world-old" } });
   await waitFor(() => expect(select).toHaveValue("world-old"));
 
+  const savedForAnotherVersion = text.checkForOtherVersion.replace("{{version}}", "2");
+  expect(screen.queryByText(savedForAnotherVersion)).not.toBeInTheDocument();
   expect(screen.queryByText(text.workspace.notChecked)).not.toBeInTheDocument();
   expect(within(workspace).queryByLabelText(text.results)).not.toBeInTheDocument();
   expect(within(workspace).getByTestId("journal-run-check-empty")).toBeInTheDocument();
+  expect(within(workspace).queryByText(text.readyToCheck)).not.toBeInTheDocument();
   await openHistory(workspace);
   expect(within(workspace).getByRole("button", { name: /Example Journal · v1/ })).toBeInTheDocument();
   expect(within(workspace).getByRole("button", { name: /Example Journal · v2/ })).toBeInTheDocument();
@@ -676,7 +679,11 @@ it("shows retained document fonts before the first check has run", async () => {
   const workspace = screen.getByTestId("journal-workspace");
   const panel = await within(workspace).findByTestId("docx-fonts-panel");
   expect(panel).toHaveTextContent("Preview Face");
+  expect(within(workspace).queryByLabelText(text.results)).not.toBeInTheDocument();
+  expect(sidebar().queryByText(text.workspace.notChecked)).not.toBeInTheDocument();
+  expect(within(workspace).queryByText(text.readyToCheck)).not.toBeInTheDocument();
   expect(api.request).toHaveBeenCalledWith("/api/manuscript-source?project_id=manuscript&baseline_id=baseline");
+  await waitFor(() => expect(sidebar().getByRole("button", { name: text.runCheck })).toBeEnabled());
 });
 
 it("shows template font requirements before a project or check exists", async () => {

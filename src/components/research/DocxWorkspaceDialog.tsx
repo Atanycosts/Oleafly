@@ -6,12 +6,13 @@ import { useDocxEditor, useEditorState, useFonts, useScopedChromeAnchor } from "
 import type { DocxEditorInstance, FontMeasurementState } from "@docx-editor.dev/core/editor";
 import type { EditorSnapshot } from "@docx-editor.dev/core/contracts/editor";
 import type { DocxFormatReadQuery, DocxFormatReadResult, DocxSaveResult, DocxTemplateCheckResult } from "@oleafly/ai-tools";
-import { Check, Download, PanelRight, Save, Sigma, Sparkles, Square, Type, Undo2, X } from "lucide-react";
+import { Check, Download, FileText, History, Save, Sigma, Sparkles, Type, X } from "lucide-react";
 import "@docx-editor.dev/core/styles/editor.css";
 import { AuthoringToolbarIconButton } from "@/components/editor/AuthoringToolbar";
 import { Button } from "@/components/ui/button";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
+import { Tooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useDocxFontReport } from "@/hooks/use-docx-font-report";
 import { base64ToBytes } from "@/lib/base64";
@@ -49,8 +50,8 @@ import {
   type DocxRecoveryApplied,
   type DocxRecoveryReceipt,
   type DocxRecoveryOperation,
-  type DocxRecoverySaveOperation,
   type DocxRecoveryRefusal,
+  type DocxRecoverySaveOperation,
 } from "@/lib/docx-recovery";
 import { loadDocxSource, prepareDocxSave, type DocxSave, type DocxSource } from "@/lib/docx-workbench";
 import { journalBindingChange, journalRequest, JournalWorkbenchError, type JournalBinding, type JournalCheck, type JournalProject, type JournalState, type JournalWorld } from "@/lib/journal-workbench";
@@ -59,10 +60,13 @@ import { registerProjectLeaveGuard } from "@/lib/project-leave-guards";
 import { registerEditorMutationOwner } from "@/lib/editor-mutation-lease";
 import { useDocxWorkspaceStore, type DocxWorkspaceRequest } from "@/store/docx-workspace";
 import { useFontPacksStore } from "@/store/font-packs";
+import { useSettingsStore } from "@/store/settings";
 import { ensureAiProviderOrOpenSettings, handoffToAssistant } from "@/features/assistant-handoff";
 import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
-import { useSettingsStore } from "@/store/settings";
+import { useZenStore } from "@/store/zen";
+import { useFilesStore } from "@/store/files";
 import { useAgentWorkspaceStore, type AgentWorkspaceSelection } from "@/store/agent-workspace";
+import { matchesShortcut } from "@/store/shortcuts";
 import { bindDocxTask, settleDocxTaskActivity, type DocxActivity, type DocxDocumentIdentity, type DocxProposalOutcome } from "@/lib/docx-task-activity";
 import { DocxActivitySource, DocxTaskActivity } from "./DocxTaskActivity";
 import { DocxFormatCandidatePanel, type FormatCandidateState } from "./DocxFormatCandidatePanel";
@@ -70,9 +74,7 @@ import { DocxRenderPanel, type DocxRenderPreview } from "./DocxRenderPanel";
 import { MaterialPdfView } from "@/components/materials/MaterialPdfView";
 import { MaterialViewContext } from "@/components/materials/MaterialViewContext";
 import type { MaterialDocument } from "@/lib/material-surface";
-import { useFilesStore } from "@/store/files";
 import { DocxFontsPanel, type DocxFontPreviewEdit } from "./DocxFontsPanel";
-import { matchesShortcut } from "@/store/shortcuts";
 import { DocxEquationPanel } from "./DocxEquationPanel";
 import { DocxMaterialTools, type DocxMaterialView } from "@/components/materials/DocxMaterialTools";
 import { WordSurface, WordToolbarPortal } from "@/components/materials/WordSurface";
@@ -108,6 +110,8 @@ interface Suggestion {
   proposed: string;
   phase: "streaming" | "reviewing" | "withdrawn" | "applied";
 }
+
+type DocxSidePanel = "fonts" | "equation" | "activity" | "suggestion";
 
 export function DocxWorkspaceHost() {
   const request = useDocxWorkspaceStore((state) => state.request);
@@ -209,9 +213,12 @@ function SuggestionOverlay({ suggestion, accept, stop }: { suggestion: Suggestio
   const visible = suggestion?.phase === "streaming" || suggestion?.phase === "reviewing";
   return <div ref={anchor.ref} style={anchor.style} className="pointer-events-none z-20 w-96" hidden={!visible} data-testid="docx-inline-suggestion">
     {visible && <div className="rounded-lg border border-primary/30 bg-background p-3 text-xs text-foreground shadow-lg">
-      <p className="font-medium">{text.phases[suggestion.phase]}</p>
-      <p className="my-2 line-clamp-3 whitespace-pre-wrap">{suggestion.proposed || text.loading}</p>
-      {suggestion.phase === "reviewing" ? <Button className="pointer-events-auto" size="sm" onClick={accept}>{text.accept}</Button> : <Button className="pointer-events-auto" size="sm" variant="outline" onClick={stop}>{text.stop}</Button>}
+      {suggestion.proposed && <p className="mb-2 line-clamp-3 whitespace-pre-wrap">{suggestion.proposed}</p>}
+      {suggestion.phase === "reviewing"
+        ? <Button className="pointer-events-auto" size="sm" onClick={accept}>{text.accept}</Button>
+        : <Button className="pointer-events-auto" size="sm" variant="outline" aria-busy="true" onClick={stop}>
+          <Spinner size="xs" aria-hidden="true" />{text.stop}
+        </Button>}
     </div>}
   </div>;
 }
@@ -240,14 +247,14 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
   const [fontToolbar, setFontToolbar] = useState<HTMLDivElement | null>(null);
   const activeSurface = useWorkspaceSurfaceStore((state) => state.active);
+  const zen = useZenStore((state) => state.active);
   const initialProject = useRef(project);
   const initialRecovery = useRef(recovery);
   const sourceMismatchMessage = useRef(text.recovery.sourceChanged);
   const editorLocale = useRef(i18n.language);
   const [baselineId, setBaselineId] = useState(recovery?.baseBaselineId ?? project.baseline_id);
   const [error, setError] = useState<string | null>(null);
-  const [toolsOpen, setToolsOpen] = useState(!!recovery?.taskState);
-  const [equationSession, setEquationSession] = useState<string | null>(null);
+  const [sidePanel, setSidePanel] = useState<DocxSidePanel | null>(recovery?.taskState ? "activity" : null);
   const [focusEquationRequest, setFocusEquationRequest] = useState(0);
   const [formatCandidate, setFormatCandidate] = useState<FormatCandidateState | null>(null);
   const [reviewLoaded, setReviewLoaded] = useState(false);
@@ -436,9 +443,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const selectedTemplate = catalog.find((item) => item.version_id === world?.version_id);
   const boundTemplate = catalog.find((item) => item.version_id === boundTemplateId);
   const activeTemplate = selectedTemplate ?? boundTemplate;
-  const activeTemplateLabel = activeTemplate
-    ? `${activeTemplate.journal_name} · v${activeTemplate.version_ordinal}${activeTemplate.template_preparation.state === "unsupported" ? ` · ${text.formatCandidate.templateUnavailable}` : ""}`
-    : null;
+  const activeTemplateLabel = world?.journal_name ?? activeTemplate?.journal_name;
   const activeTemplateWorldId = world?.template ? world.version_id : undefined;
   useEffect(() => {
     if (!world?.template && !project.binding) return;
@@ -468,6 +473,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const canSave = !saveBlocked && (dirty || !!pendingSave);
   const checkCurrent = check?.validity === "CURRENT" && !dirty && !pendingSave &&
     check.baseline_id === baselineId && check.world_version_id === world?.version_id;
+  const hasSuggestion = !!suggestion && ["streaming", "reviewing"].includes(suggestion.phase);
   const closeBlocked = saving || adopting || checking || discarding || (pendingReceipts > 0 && !fixedSavePending.current);
   const recordMaterialSelection = useCallback((surface: "working" | "original", selection: DocxMaterialSelection | null) => {
     if (surface === "working") setWorkingMaterialSelection(selection);
@@ -588,7 +594,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const updateSuggestion = useCallback((next: Suggestion | null) => {
     suggestionRef.current = next;
     setSuggestion(next);
-    if (next?.phase === "streaming" || next?.phase === "reviewing") setToolsOpen(true);
+    if (next?.phase === "streaming" || next?.phase === "reviewing") setSidePanel("suggestion");
+    else if (!next) setSidePanel((current) => current === "suggestion" ? null : current);
   }, []);
 
   useEffect(() => {
@@ -1113,7 +1120,6 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     signal?.throwIfAborted();
     checkInFlight.current = true;
     setChecking(true);
-    setError(null);
     try {
       const state = await journalRequest<JournalState>("/api/state");
       const current = state.projects.find((item) => item.project_id === source.project_id);
@@ -1557,15 +1563,24 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
 
   closeAction.current = close;
   const originalInFront = materialView === "original" || (materialView === "compare" && stackForeground === "previous");
+  const showAuthoringToolbar = !zen && !originalInFront && !showPdf && !showCandidate;
   const canPreviewFonts = editorReady && activeSurface === "word" && !originalInFront && !showPdf && !formatCandidate && !saving && !adopting && !checking && !discarding;
   fontPreviewAllowed.current = canPreviewFonts;
+  const sideLabel = sidePanel === "fonts" ? text.fonts.title : sidePanel === "equation" ? text.equationTools.title
+    : sidePanel === "activity" ? text.taskActivity.title : text.suggestionTitle;
+  const visiblePanel = !formatCandidate && !showPdf && !!sidePanel && (sidePanel !== "suggestion" || !!suggestion);
+  const visibleMaterialSelection = originalInFront ? originalMaterialSelection : workingMaterialSelection;
+
+  function showPanel(panel: DocxSidePanel) {
+    setShowPdf(false);
+    setSidePanel((previous) => previous === panel && !showPdf ? null : panel);
+  }
   const equationAvailable = activeSurface === "word" && !originalInFront && !showPdf && !formatCandidate;
-  const equationOpen = equationSession === sessionId && equationAvailable;
+  const equationOpen = sidePanel === "equation" && equationAvailable;
   const equationBlocked = saving || adopting || checking || discarding;
   const canEditEquation = editorReady && !equationBlocked && !!(workingViewSelection?.paraId || workingViewSelection?.paragraphRef);
-  const visibleMaterialSelection = originalInFront ? originalMaterialSelection : workingMaterialSelection;
   const pdfDocument = useMemo<MaterialDocument | null>(() => {
-    if (!showPdf || !preview?.bytes || preview.error || !source) return null;
+    if (!showPdf || !preview || !source) return null;
     return {
       projectId: appProjectId,
       documentId: `docx-render:${preview.projectId}:${preview.render.baseline_id}:${preview.render.bundle_id}`,
@@ -1599,26 +1614,24 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   return <>
       <section
         ref={interactionRoot}
-        className="flex h-full min-h-0 min-w-0 flex-col gap-2 p-3"
+        className="flex h-full min-h-0 min-w-0 flex-col"
         aria-label={text.title}
         data-testid="docx-workspace"
         data-docx-history={originalInFront || showPdf || showCandidate ? "readonly" : "working"}
       >
+        {showAuthoringToolbar && <div ref={setToolbarTarget} className="shrink-0 empty:hidden" data-testid="docx-formatting-tools" />}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-3">
         <div className="flex shrink-0 flex-wrap items-center gap-2 text-xs">
-          <h2 className="mr-auto truncate text-sm font-semibold">{project.name}</h2>
-          <span role="status" data-testid="docx-save-state" className="text-muted-foreground">
+          <div className="mr-auto min-w-0">
+            <h2 className="truncate text-sm font-semibold">{project.name}</h2>
+            {activeTemplateLabel && <p className="truncate text-muted-foreground" data-testid="docx-template-status" data-status={activeTemplate?.template_preparation.state}>{activeTemplateLabel}</p>}
+          </div>
+          <div role="status" data-testid="docx-save-state" className="text-muted-foreground">
             {dirty || pendingSave ? text.unsaved : editorReady ? text.saved : null}
-          </span>
-          {activeTemplate && <span className={activeTemplate.template_preparation.state === "ready" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"} data-testid="docx-template-status" data-status={activeTemplate.template_preparation.state}>
-            {activeTemplateLabel}
-          </span>}
-          {activeTemplate?.template_preparation.state === "pending_refresh" && <Button variant="ghost" size="sm" disabled={saving || adopting || checking || formatCandidate?.phase === "running"} onClick={() => void refreshTemplate()}>{text.formatCandidate.refreshTemplate}</Button>}
-          {world?.template || boundTemplate ? <Button size="sm" variant="outline" data-testid="docx-start-format-candidate" disabled={!editorReady || !taskReady || !reviewLoaded || saving || adopting || checking || formatCandidate?.phase === "running"} onClick={() => void startFormatFromButton().catch(() => {})}>
-            <Sparkles className="size-3.5" />{text.formatCandidate.start}
-          </Button> : <Button size="sm" variant="outline" onClick={() => {
-            handoffToAssistant(t(($) => $.researchTools.workspace.reviewDocumentPrompt, { name: project.name }), { autoSend: false });
-          }}>{text.askAgent}</Button>}
-          <Button type="button" size="sm" disabled={!canSave} aria-busy={saving && !checking} data-testid="docx-save" onClick={() => void save()}>
+          </div>
+          {showPdf && <Button size="sm" variant="ghost" onClick={() => setShowPdf(false)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>}
+          <Button type="button" size="sm" variant="default" disabled={!canSave} aria-busy={saving && !checking} data-testid="docx-save"
+            onClick={() => void save()}>
             {saving && !checking ? <Spinner size="sm" /> : <Save />}{text.save}
           </Button>
           <Button size="sm" variant="outline" aria-busy={checking} data-testid="docx-check" data-check-state={checkCurrent ? "current" : check ? "earlier" : "none"}
@@ -1629,15 +1642,22 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
                 openJournalForDocument(null);
               } else if (checkCurrent) {
                 openJournalForDocument(world.version_id, check.check_id);
-              } else {
-                void checkSaved(world);
               }
+              else void checkSaved(world);
             }}>
             {checking ? <Spinner size="sm" /> : <Check />}{text.check}
           </Button>
+          {!formatCandidate && (world?.template || boundTemplate ? <Tooltip label={text.formatCandidate.start}>
+            <Button size="icon" className="size-8" variant="ghost" aria-label={text.formatCandidate.start} data-testid="docx-start-format-candidate"
+              disabled={!editorReady || !taskReady || !reviewLoaded || saving || adopting || checking} onClick={() => void startFormatFromButton().catch(() => {})}><Sparkles /></Button>
+          </Tooltip> : <Tooltip label={text.askAgent}>
+            <Button size="icon" className="size-8" variant="ghost" aria-label={text.askAgent} onClick={() => {
+              handoffToAssistant(t(($) => $.researchTools.workspace.reviewDocumentPrompt, { name: project.name }), { autoSend: false });
+            }}><Sparkles /></Button>
+          </Tooltip>)}
           {source && <div ref={setFontToolbar} className="flex min-w-0 flex-wrap items-center gap-1 empty:hidden"
             data-testid="docx-font-state" data-measurer={fontMeasurement.measurer} data-resolving={fontMeasurement.resolving} />}
-          {showPdf && <Button size="sm" variant="ghost" onClick={() => setShowPdf(false)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>}
+          {hasSuggestion && visiblePanel && sidePanel !== "suggestion" && <Button size="sm" variant="outline" onClick={() => showPanel("suggestion")}>{text.suggestionTitle}</Button>}
           <DocxMaterialTools
             view={materialView}
             onViewChange={(view) => { setShowPdf(false); setShowCandidate(false); changeMaterialView(view); }}
@@ -1647,35 +1667,37 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
             onAnnotateWhole={() => annotateDocxMaterial(false)}
             onAnnotateSelection={() => annotateDocxMaterial(true)}
           >
-            <DropdownMenuItem data-testid="docx-download" disabled={!editorReady || saving || adopting} onSelect={() => void download().catch(() => {})}>
-              <Download className="size-4" />{text.download}
-            </DropdownMenuItem>
+            <DropdownMenuItem data-testid="docx-download" disabled={!editorReady || saving || adopting} onSelect={() => void download().catch(() => {})}><Download className="size-4" />{text.download}</DropdownMenuItem>
+            {formatCandidate && "review" in formatCandidate && formatCandidate.phase !== "adopted" && <DropdownMenuItem
+              data-testid="docx-download-candidate" disabled={adopting} onSelect={() => void downloadDocxCopy(formatCandidate.review.bytes, formatCandidate.review.filename)
+                .catch((cause) => setError(String(cause)))}><Download className="size-4" />{text.formatCandidate.download}</DropdownMenuItem>}
             <DropdownMenuItem data-testid="docx-open-pdf" disabled={!source || adopting || showPdf} onSelect={() => {
               revokeDocxTurnApproval(sessionId);
               setShowPdf(true);
-            }}>
-              {text.render.open}
-            </DropdownMenuItem>
-            <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => { setEquationSession(null); setToolsOpen(true); }}>
-              <Type className="size-4" />{text.fonts.title}
-            </DropdownMenuItem>
+            }}><FileText className="size-4" />{text.render.open}</DropdownMenuItem>
+            {!formatCandidate && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => showPanel("fonts")}><Type className="size-4" />{text.fonts.title}</DropdownMenuItem>
+              <DropdownMenuItem data-testid="docx-open-activity" disabled={!source} onSelect={() => showPanel("activity")}><History className="size-4" />{text.taskActivity.title}</DropdownMenuItem>
+              {hasSuggestion && <DropdownMenuItem onSelect={() => showPanel("suggestion")}>{text.suggestionTitle}</DropdownMenuItem>}
+            </>}
             {world && <DropdownMenuItem onSelect={() => openJournalForDocument(world.version_id)}>{t(($) => $.researchTools.journal.title)}</DropdownMenuItem>}
+            {activeTemplate?.template_preparation.state === "pending_refresh" && <DropdownMenuItem
+              disabled={saving || adopting || checking || formatCandidate?.phase === "running"} onSelect={() => void refreshTemplate()}>{text.formatCandidate.refreshTemplate}</DropdownMenuItem>}
           </DocxMaterialTools>
-          {!formatCandidate && <Button size="sm" variant="ghost" aria-expanded={toolsOpen && !equationOpen} onClick={() => {
-            setEquationSession(null);
-            setToolsOpen((value) => equationOpen || !value);
-          }}><PanelRight className="mr-1 size-3.5" />{t(($) => $.researchTools.workspace.documentTools)}</Button>}
           <Button size="icon" variant="ghost" className="size-7" aria-label={t(($) => $.researchTools.workspace.closeDocument)} disabled={closeBlocked} onClick={close}><X className="size-3.5" /></Button>
         </div>
-        {recovery && <p className="text-xs text-muted-foreground">{t(($) => $.researchTools.docx.recovery.restored, { time: new Date(recovery.updatedAt).toLocaleString(), revision: recovery.revision })}</p>}
         {saveProblem && !closePrompt && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 p-2 text-xs">
           <span>{saveProblem}</span>
           <Button size="sm" variant="outline" disabled={!editorReady} onClick={() => void download().catch(() => {})}><Download />{text.download}</Button>
         </div>}
-        {error && !closePrompt && <p role="alert" className="break-words rounded border border-destructive/30 p-2 text-xs text-destructive">{error}</p>}
-        <div className={`grid min-h-0 flex-1 gap-3 ${formatCandidate ? "grid-cols-[minmax(0,1fr)_minmax(12rem,28%)]" : toolsOpen || equationOpen ? "grid-cols-[minmax(0,1fr)_16rem] max-lg:grid-cols-[minmax(0,1fr)_13rem]" : "grid-cols-1"}`}>
+        {pendingReceipts > 0 && receiptFailure.current && <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 p-2 text-xs">
+          <span>{text.taskActivity.recordFailed}</span>
+          <Button size="sm" variant="outline" disabled={saving || !!pendingSave} onClick={() => void checkpointCurrent.current().then(flushReceipts).catch((cause) => setError(String(cause)))}>{text.taskActivity.retry}</Button>
+        </div>}
+        {error && !(pendingReceipts > 0 && error === receiptFailure.current) && <p role="alert" className="break-words rounded border border-destructive/30 p-2 text-xs text-destructive">{error}</p>}
+        <div className={`grid min-h-0 flex-1 gap-3 ${formatCandidate || visiblePanel ? "grid-cols-[minmax(0,1fr)_minmax(12rem,28%)]" : "grid-cols-1"}`}>
           <div hidden={showPdf || showCandidate} className={showPdf || showCandidate ? "hidden min-h-0" : "flex min-h-0 flex-col"}>
-            <div ref={setToolbarTarget} className="shrink-0 border-b bg-background" data-testid="docx-formatting-tools" />
             <WordSurface
               view={materialView}
               onViewChange={changeMaterialView}
@@ -1695,8 +1717,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
                 colorMode="system"
                 className="h-full"
                 onFontError={(cause) => setFontLoadError(cause.message)}
-              ><WordToolbarPortal target={toolbarTarget} disabled={originalInFront || showPdf || adopting} labels={{
-                toolbar: tEditor(($) => $.editor.wordTools.toolbar),
+              >{showAuthoringToolbar && <WordToolbarPortal target={toolbarTarget} disabled={adopting} labels={{
+                toolbar: tEditor(($) => $.editor.toolbar.authoring),
                 undo: tEditor(($) => $.editor.toolbar.undo, { shortcut: "Mod+Z" }),
                 redo: tEditor(($) => $.editor.toolbar.redo, { shortcut: "Mod+Shift+Z" }),
                 bold: tEditor(($) => $.editor.toolbar.bold), italic: tEditor(($) => $.editor.toolbar.italic),
@@ -1707,10 +1729,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               }}>
                 {equationAvailable && <AuthoringToolbarIconButton label={text.equationTools.title} expanded={equationOpen} data-testid="docx-open-equation"
                   disabled={!equationOpen && !canEditEquation} onClick={() => {
-                    setEquationSession(equationOpen ? null : sessionId);
                     if (!equationOpen) setFocusEquationRequest((value) => value + 1);
+                    showPanel("equation");
                   }}><Sigma /></AuthoringToolbarIconButton>}
-              </WordToolbarPortal><SessionBridge onReady={ready} onMeasurement={setFontMeasurement} onSelection={captureWorkingSelection} /><SuggestionOverlay suggestion={suggestion} accept={accept} stop={stop} /></WordDocument> : <p className="p-6 text-sm">{text.loading}</p>}
+              </WordToolbarPortal>}<SessionBridge onReady={ready} onMeasurement={setFontMeasurement} onSelection={captureWorkingSelection} /><SuggestionOverlay suggestion={suggestion} accept={accept} stop={stop} /></WordDocument> : !error && <div className="p-6"><Spinner size="sm" role="status" aria-label={text.loading} className="text-muted-foreground" /></div>}
             </div>}
               original={originalKept && initialSourceRef.current ? <div className="h-full min-h-0 overflow-hidden rounded border bg-muted/20" data-testid="docx-original-surface" data-docx-history="readonly">
               <WordDocument
@@ -1731,21 +1753,26 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               <CandidateAnchor target={candidateTarget} />
             </WordDocument>
           </section>}
-          {showPdf && <section className="flex min-h-0 flex-col overflow-hidden rounded border" data-testid="docx-render-preview" data-docx-history="readonly">
-            <p className="shrink-0 border-b p-2 text-xs text-muted-foreground">{preview?.stale ? text.render.stale : text.render.current}</p>
+          <section hidden={!showPdf} className={showPdf ? "flex min-h-0 flex-col overflow-hidden rounded border" : "hidden"} data-testid="docx-render-preview" data-docx-history="readonly">
+            <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision}
+              fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf && activeSurface === "word"} onPreview={setPreview} />
             <div className="min-h-0 flex-1">
-              {preview?.error ? <p role="alert" className="p-4 text-sm text-destructive">{preview.error}</p> : pdfDocument && preview?.bytes ? <MaterialViewContext key={pdfDocument.documentId} document={pdfDocument} active={activeSurface === "word"} materialRole="result"><MaterialPdfView document={pdfDocument} bytes={preview.bytes} /></MaterialViewContext> : <p role="status" className="p-4 text-sm">{text.render.loading}</p>}
+              {pdfDocument && preview && <MaterialViewContext key={pdfDocument.documentId} document={pdfDocument} active={activeSurface === "word"} materialRole="result"><MaterialPdfView document={pdfDocument} bytes={preview.bytes} /></MaterialViewContext>}
             </div>
-          </section>}
+          </section>
           {formatCandidate && <DocxFormatCandidatePanel state={formatCandidate} adopting={adopting} onJump={jumpToCandidate}
             adoptDisabled={!editorReady || !taskReady || saving || checking || !!pendingSave || pendingReceipts > 0 || recoveryConflict}
             onAdopt={() => void adoptFormatCandidate()} onStop={() => candidateRun.current?.abort()} onClose={() => { setShowCandidate(false); setFormatCandidate(null); }}
-            onReformat={() => { if ("review" in formatCandidate) void startFormatFromButton(formatCandidate.review.world.version_id).catch(() => {}); }}
-            onDownload={() => {
-              if ("review" in formatCandidate) void downloadDocxCopy(formatCandidate.review.bytes, formatCandidate.review.filename)
-                .catch((cause) => setError(String(cause)));
-            }} />}
-          <aside hidden={(!toolsOpen && !equationOpen) || !!formatCandidate} className="min-h-0 overflow-y-auto" aria-label={equationOpen ? text.equationTools.title : t(($) => $.researchTools.workspace.documentTools)} data-docx-history="field">
+            onReformat={() => { if ("review" in formatCandidate) void startFormatFromButton(formatCandidate.review.world.version_id).catch(() => {}); }} />}
+          <aside hidden={!visiblePanel} className="min-h-0 space-y-2 overflow-y-auto" aria-label={sideLabel} data-docx-history="field">
+            <div className="flex justify-end">
+              <Button size="icon" variant="ghost" className="size-7" aria-label={text.closePanel} onClick={() => setSidePanel(null)}><X /></Button>
+            </div>
+            {source && fontToolbar && <DocxFontsPanel world={world} declarations={declarations} report={fontReport} status={fontStatus}
+              loadFailed={!!fontLoadError} onRefresh={editorReady ? refreshFonts : undefined} onFixStart={beginFontFix}
+              open={visiblePanel && sidePanel === "fonts"} toolbar={{ target: fontToolbar, enabled: !originalInFront && !formatCandidate && !showPdf,
+                toggle: () => showPanel("fonts") }}
+              preview={{ mappings: fontMappings, enabled: canPreviewFonts, documentKey: sessionId, update: refreshFonts }} />}
             {sessionRef.current && <div hidden={!equationOpen}><DocxEquationPanel
               key={sessionId}
               active={equationOpen}
@@ -1755,41 +1782,28 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               session={sessionRef.current}
               selection={workingViewSelection}
             /></div>}
-            <div hidden={equationOpen} className="space-y-3">
-            {source && fontToolbar && <DocxFontsPanel world={world} declarations={declarations} report={fontReport} status={fontStatus}
-              loadFailed={!!fontLoadError} onRefresh={editorReady ? refreshFonts : undefined} onFixStart={beginFontFix}
-              open={toolsOpen && !equationOpen && !showPdf && !formatCandidate}
-              toolbar={{ target: fontToolbar, enabled: !originalInFront && !formatCandidate && !showPdf, toggle: () => {
-                setEquationSession(null);
-                setToolsOpen((value) => equationOpen || !value);
-              } }}
-              preview={{ mappings: fontMappings, enabled: canPreviewFonts, documentKey: sessionId, update: refreshFonts }} />}
-            {recovery?.taskState && !taskReady && <Button size="sm" variant="outline" disabled={resuming} onClick={() => retryResume.current()}>{text.recovery.restore}</Button>}
-            {recoveredActivities.map((activity) => <div key={activity.id} className="rounded border p-2 text-xs" data-testid="docx-recovered-source">
-              <p>{text.taskActivity.events.recovered}</p><DocxActivitySource activity={activity} />
-            </div>)}
-            <DocxTaskActivity projectId={appProjectId} workbenchProjectId={project.project_id} sessionId={taskReady ? sessionId : null} />
-            {pendingReceipts > 0 && <div className="space-y-1 text-xs" role="status">
-              <p>{text.taskActivity.pending}</p>
-              <Button size="sm" variant="outline" onClick={() => void checkpointCurrent.current().then(flushReceipts).catch((cause) => setError(String(cause)))}>{text.taskActivity.retry}</Button>
-            </div>}
-            {streaming && <Button size="sm" variant="outline" onClick={stop}><Square className="mr-1 size-3" />{text.stop}</Button>}
-            {suggestion && <section className="space-y-2 rounded border p-3 text-xs" data-testid="docx-suggestion">
+            {sidePanel === "activity" && <>
+              {recovery?.taskState && !taskReady && <Button size="sm" variant="outline" disabled={resuming} onClick={() => retryResume.current()}>{text.recovery.restore}</Button>}
+              {recoveredActivities.map((activity) => <div key={activity.id} className="rounded border p-2 text-xs" data-testid="docx-recovered-source">
+                <p>{text.taskActivity.events.recovered}</p><DocxActivitySource activity={activity} />
+              </div>)}
+              <DocxTaskActivity projectId={appProjectId} workbenchProjectId={project.project_id} sessionId={taskReady ? sessionId : null} />
+            </>}
+            {sidePanel === "suggestion" && suggestion && <section className="space-y-2 rounded border p-3 text-xs" data-testid="docx-suggestion">
               {suggestion.activity && <DocxActivitySource activity={suggestion.activity} />}
-              <p className="font-medium">{text.phases[suggestion.phase]}</p>
-              <blockquote className="whitespace-pre-wrap border-l-2 pl-2 text-muted-foreground">{suggestion.target.original}</blockquote>
+              {!hasSuggestion && <p className="font-medium">{text.phases[suggestion.phase]}</p>}
+              {hasSuggestion && <blockquote className="whitespace-pre-wrap border-l-2 pl-2 text-muted-foreground">{suggestion.target.original}</blockquote>}
               <div aria-live="polite" className="min-h-8 whitespace-pre-wrap" data-testid="docx-proposed">{suggestion.proposed}</div>
-              {suggestion.phase === "withdrawn" && <p>{text.withdrawnHelp}</p>}
+              {streaming && <Button size="sm" variant="outline" aria-busy="true" onClick={stop}>
+                <Spinner size="xs" aria-hidden="true" />{text.stop}
+              </Button>}
               {suggestion.phase === "reviewing" && <div className="flex gap-2">
                 <Button size="sm" onClick={accept}><Check className="mr-1 size-3" />{text.accept}</Button>
                 <Button size="sm" variant="ghost" onClick={() => { if (suggestion.activity) recordOutcome(suggestion.activity.id, { kind: "rejected" }); updateSuggestion(null); }}><X className="mr-1 size-3" />{text.reject}</Button>
               </div>}
-              {suggestion.phase === "applied" && <p className="flex items-center gap-1"><Undo2 className="size-3" />{text.undoHelp}</p>}
             </section>}
-            <p className="text-[0.6875rem] text-muted-foreground">{text.previewHelp}</p>
-            </div>
-            <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision} fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf} onPreview={setPreview} />
           </aside>
+        </div>
         </div>
       </section>
     <Dialog open={closePrompt} onOpenChange={(open) => { if (!saving && !discarding) setClosePrompt(open); }}>

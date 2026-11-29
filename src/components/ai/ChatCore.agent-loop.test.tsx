@@ -2259,10 +2259,11 @@ describe("ChatCore agent turns", () => {
     await waitFor(() => expect(mocks.runs).toHaveLength(1));
 
     const firstRun = mocks.runs[0].options;
-    expect(firstRun.system).toContain("use the selected template or the project's existing binding");
-    expect(firstRun.system).toContain("retryable_with_same_params=false is not a candidate");
-    expect(firstRun.system).toContain("For a Word version's saved comments or revision projections");
-    expect(firstRun.system).toContain("use read_docx_template_styles for the relevant role");
+    expect(firstRun.system).toContain("start with create_docx_format_candidate, not a whole-document scan");
+    expect(firstRun.system).toContain("If retryable_with_same_params=false, explain the refusal");
+    expect(firstRun.system).toContain("Use read_docx_saved_content for saved comments or tracked changes, not unsaved edits");
+    expect(firstRun.system).toContain("use read_docx_template_styles first");
+    expect(firstRun.system).toContain("Talk to the author, not the implementation");
     await act(async () => finishRun(0, "Ready"));
     await waitFor(() => expect(activeChatRun()).toBeNull());
 
@@ -2277,7 +2278,7 @@ describe("ChatCore agent turns", () => {
     expect(secondRun.tools).not.toHaveProperty("read_docx_saved_content");
     expect(secondRun.system).not.toContain("create_docx_format_candidate");
     expect(secondRun.system).not.toContain("read_docx_saved_content");
-    expect(secondRun.system).toContain("use read_docx_template_styles for the relevant role");
+    expect(secondRun.system).toContain("use read_docx_template_styles first");
     await act(async () => finishRun(1, "Checked"));
   });
 
