@@ -1,40 +1,40 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { FileText, RefreshCw, X } from "lucide-react";
-import { PdfViewer } from "@/components/pdf/PdfViewer";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { ensureDocxRender, findDocxRenderer, loadDocxPdf, type DocxRender } from "@/lib/docx-render";
 
 export interface DocxRenderPreview {
   projectId: string;
   render: DocxRender;
-  bytes: Uint8Array | null;
+  bytes: Uint8Array;
   loading: boolean;
   error: string | null;
-  stale: boolean;
-  close(): void;
 }
 
-export function DocxRenderPanel({ projectId, baselineId, dirty, fontRevision = 0, fontsReady = true, enabled = true, onPreview }: {
+type CommittedPreview = Pick<DocxRenderPreview, "projectId" | "render" | "bytes">;
+type RenderState = "idle" | "unavailable" | "error" | "loading" | "unsaved" | "old" | "current";
+
+export function DocxRenderPanel({ projectId, baselineId, dirty, fontRevision = 0, fontsReady = true, enabled, onPreview }: {
   projectId: string;
   baselineId: string;
   dirty: boolean;
   fontRevision?: number;
   fontsReady?: boolean;
-  enabled?: boolean;
-  onPreview?(preview: DocxRenderPreview | null): void;
+  enabled: boolean;
+  onPreview(preview: DocxRenderPreview | null): void;
 }) {
   const { t } = useTranslation("researchTools");
   const text = t(($) => $.researchTools.docx.render, { returnObjects: true });
   const workspace = t(($) => $.researchTools.workspace, { returnObjects: true });
   const [executable, setExecutable] = useState("");
-  const [auto, setAuto] = useState(true);
   const [rendererUnavailable, setRendererUnavailable] = useState(false);
-  const [shown, setShown] = useState<DocxRender | null>(null);
   const [refreshRevision, setRefreshRevision] = useState(0);
-  const [open, setOpen] = useState(false);
+  const [lastPreview, setLastPreview] = useState<CommittedPreview | null>(null);
+
   useEffect(() => {
     if (!enabled || executable || rendererUnavailable) return;
     let active = true;
@@ -47,81 +47,99 @@ export function DocxRenderPanel({ projectId, baselineId, dirty, fontRevision = 0
       .catch(() => { if (active) setRendererUnavailable(true); });
     return () => { active = false; };
   }, [enabled, executable, rendererUnavailable]);
+
   const render = useQuery({
     queryKey: ["docx-render", projectId, baselineId, executable, fontRevision, refreshRevision],
     queryFn: () => ensureDocxRender(projectId, baselineId, executable, fontRevision > 0 || refreshRevision > 0),
-    enabled: enabled && auto && executable !== "" && fontsReady,
+    enabled: enabled && executable !== "" && fontsReady,
     retry: false,
     staleTime: Infinity,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
   });
-  useEffect(() => { if (render.data) setShown(render.data); }, [render.data]);
+  const candidate = render.data?.baseline_id === baselineId ? render.data : null;
   const pdf = useQuery({
-    queryKey: ["docx-render-pdf", projectId, shown?.bundle_id],
+    queryKey: ["docx-render-pdf", projectId, candidate?.bundle_id, refreshRevision],
     queryFn: () => {
-      if (!shown) throw new Error("Choose a retained DOCX render first.");
-      return loadDocxPdf(projectId, shown);
+      if (!candidate) throw new Error("DOCX render is not ready.");
+      return loadDocxPdf(projectId, candidate);
     },
-    enabled: enabled && (open || !!onPreview) && shown !== null,
+    enabled: enabled && candidate !== null,
     retry: false,
     staleTime: Infinity,
     gcTime: 0,
   });
-  const stale = shown !== null && (shown.baseline_id !== baselineId || dirty || render.data !== shown || render.isFetching || render.isError);
-  const emitPreview = useCallback(() => {
-    if (!onPreview) return;
-    onPreview(shown ? {
-      projectId,
-      render: shown,
-      bytes: pdf.data ?? null,
-      loading: pdf.isLoading || pdf.isFetching,
-      error: pdf.error ? workspace.docxRender.loadFailed : null,
-      stale,
-      close: () => setShown(null),
-    } : null);
-  }, [onPreview, pdf.data, pdf.error, pdf.isFetching, pdf.isLoading, projectId, shown, stale, workspace.docxRender.loadFailed]);
+
   useEffect(() => {
-    emitPreview();
-  }, [emitPreview]);
-  useEffect(() => () => onPreview?.(null), [onPreview]);
+    if (!candidate || !pdf.data) return;
+    setLastPreview({ projectId, render: candidate, bytes: pdf.data });
+  }, [candidate, pdf.data, projectId]);
+
+  const preview = lastPreview?.projectId === projectId ? lastPreview : null;
+  const failure = render.isError
+    ? workspace.docxRender.renderFailed
+    : candidate && pdf.isError
+      ? workspace.docxRender.loadFailed
+      : null;
+  const loading = enabled && (
+    (!executable && !rendererUnavailable)
+    || (!!executable && !fontsReady)
+    || (!!executable && fontsReady && (render.isPending || render.isFetching))
+    || (candidate !== null && (pdf.isPending || pdf.isFetching))
+  );
+  const earlierPreview = !!preview && preview.render.baseline_id !== baselineId;
+  const state: RenderState = rendererUnavailable
+    ? "unavailable"
+    : failure
+      ? "error"
+      : loading
+        ? "loading"
+        : dirty
+          ? "unsaved"
+          : earlierPreview
+            ? "old"
+            : preview
+              ? "current"
+              : "idle";
+  const pageCount = preview ? ` · ${preview.render.manifest.page_count} ${text.pages}` : "";
+  const message = state === "unavailable"
+    ? text.unavailable
+    : state === "error"
+      ? failure
+      : state === "loading"
+        ? null
+        : state === "unsaved"
+          ? text.unsaved
+          : state === "old"
+            ? `${text.stale}${pageCount}`
+            : state === "current"
+              ? `${text.current}${pageCount}`
+              : null;
+
+  const emitPreview = useCallback(() => {
+    if (!preview) {
+      onPreview(null);
+      return;
+    }
+    onPreview({ ...preview, loading: state === "loading", error: failure });
+  }, [failure, onPreview, preview, state]);
+  useEffect(() => { emitPreview(); }, [emitPreview]);
+  useEffect(() => () => onPreview(null), [onPreview]);
+
   return <section className="space-y-2 rounded border p-3 text-xs" aria-label={text.title}>
     <div className="flex items-center justify-between gap-2">
       <strong>{text.title}</strong>
-      {render.isFetching && <Spinner size="sm" aria-label={text.rendering} />}
+      {earlierPreview && state !== "old" && <Badge variant="warning" size="sm">{text.stale}</Badge>}
+      {state === "loading" && <Spinner size="sm" role="status" aria-label={text.rendering} data-testid="docx-render-busy" />}
     </div>
-    <label className="flex items-center gap-2"><input type="checkbox" checked={auto} onChange={(event) => setAuto(event.target.checked)} />{text.auto}</label>
-    {(rendererUnavailable || (!executable && render.isFetched)) && <p className="text-muted-foreground">{text.unavailable}</p>}
-    {render.error && <p role="alert" data-testid="docx-render-error" className="break-words text-destructive">{workspace.docxRender.renderFailed}</p>}
-    <div className="flex flex-wrap gap-2">
-      <Button size="sm" variant="outline" disabled={!executable || render.isFetching} onClick={() => {
-        setAuto(true);
-        setRefreshRevision((revision) => revision + 1);
-      }}><RefreshCw className="mr-1 size-3" />{text.refresh}</Button>
-      {!onPreview && <Button size="sm" variant="outline" disabled={!shown} onClick={() => setOpen(true)}><FileText className="mr-1 size-3" />{text.open}</Button>}
-    </div>
-    {shown && <>
-      <p className={stale ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"} data-testid="docx-render-state">{stale ? text.stale : text.current} · {shown.manifest.page_count} {text.pages}</p>
-      <p className="text-[0.625rem] text-muted-foreground">
-        {t(($) => $.researchTools.workspace.docxRender.generatedBy, {
-          engine: shown.manifest.render_record.renderer_engine || shown.manifest.render_record.renderer_version,
-        })}
+    {message && <div className="flex items-center justify-between gap-2">
+      <p role={state === "error" ? "alert" : "status"} data-testid="docx-render-state" data-state={state}
+        className={state === "error" ? "break-words text-destructive" : state === "unsaved" || state === "old" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground"}>
+        {message}
       </p>
-    </>}
-    <p className="text-[0.625rem] text-muted-foreground">{text.help}</p>
-    {open && shown && <section className="flex h-[70vh] min-h-80 flex-col overflow-hidden rounded border" data-testid="docx-render-preview">
-      <div className="flex items-center justify-between border-b px-3 py-2">
-        <div>
-          <p className="font-medium">{text.title}</p>
-          <p className="text-muted-foreground">{stale ? text.stale : text.current}</p>
-        </div>
-        <Button size="sm" variant="ghost" aria-label={workspace.docxRender.close} onClick={() => setOpen(false)}><X className="size-3.5" /></Button>
-      </div>
-      <div className="min-h-0 flex-1 p-2">
-        {pdf.error ? <p role="alert" className="text-sm text-destructive">{String(pdf.error)}</p> : pdf.data && shown ? <div className="relative min-h-0 flex-1 overflow-auto" data-pdf-scroll-root>
-          <PdfViewer data={pdf.data} documentIdentity={`docx-render:${shown.bundle_id}`} registerGlobalController={false} scale={1} />
-        </div> : <p role="status">{text.loading}</p>}
-      </div>
-    </section>}
+      {state === "error" && <Button size="sm" variant="outline" onClick={() => setRefreshRevision((revision) => revision + 1)}>
+        <RefreshCw className="mr-1 size-3" />{text.refresh}
+      </Button>}
+    </div>}
   </section>;
 }

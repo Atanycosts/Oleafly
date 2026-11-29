@@ -94,8 +94,11 @@ pnpm tauri dev
 Interactive development uses `~/.oleafly-dev` by default, so reset and seed tools
 cannot touch the library used by an installed Oleafly app. Set
 `OLEAFLY_DATA_DIR` explicitly when you need a different isolated library. The
-fetched sidecars under `src-tauri/binaries/` are git-ignored and must not be
-committed.
+`pnpm tauri dev` launcher keeps usage visible but does not enforce the overall
+Agent time, step, cost or research run-count budgets. Manual stop and per-call
+timeouts still apply. Set `OLEAFLY_ACCEPTANCE_DISABLE_RESEARCH_BUDGET_STOP=0` to
+check normal budget behavior, or `=1` to disable those budgets in a packaged
+acceptance instance. Fetched sidecars under `src-tauri/binaries/` are git-ignored.
 
 On Windows, `stage-windows-vcruntime.mjs` copies Microsoft's
 `vcruntime140.dll` into `src-tauri/binaries/`. Typst and TexLab need it and
@@ -124,9 +127,41 @@ not fetch or require any sidecar.
 The optional Journal checks integration uses the Python service in
 [`services/research-workbench`](../services/research-workbench/README.md). Install
 [uv](https://docs.astral.sh/uv/) and run `pnpm workbench:setup` from this repository root.
-This creates a Python 3.12 environment and installs the module with its development extras.
-`pnpm tauri dev` selects it automatically; `OLEAFLY_WORKBENCH_PYTHON` can select another
-installation. Packaged applications retain their existing Python selector and saved library.
+This creates a Python 3.12 environment and installs the module with its development and bundle
+extras. `pnpm tauri dev` selects it through `OLEAFLY_WORKBENCH_PYTHON`.
+
+Local and internal builds on Apple Silicon stage a self-contained engine with
+`pnpm workbench:bundle`; for those builds the normal Tauri hook does this by default and runs the
+packaged readiness/isolation test. The engine is a PyInstaller onedir bundle at
+`src-tauri/resources/research-workbench/`; its generated files are ignored, and its
+`THIRD_PARTY_NOTICES.txt` records the bundled Python and dependency licences. The staging
+step seals the bundled Python framework with `APPLE_SIGNING_IDENTITY` when available, or
+with an ad-hoc signature for local builds, before Tauri signs the application. The
+[macOS bundle file mapping](../src-tauri/tauri.macos.conf.json) copies the directory
+as a tree, preserving the signed framework's symlinks.
+
+The public release workflow sets `OLEAFLY_WORKBENCH_BUNDLE_POLICY=public-unbundled`. It
+clears any local staging directory, packages no Workbench engine, and verifies that the app
+contains neither `rfw-workbench` nor a MuPDF/PyMuPDF library. This is deliberate: bundling
+PyMuPDF/MuPDF in a public binary needs either the exact corresponding source and complete
+AGPL notices/offer or written commercial clearance, plus a release check that ties that
+evidence to the shipped version. Neither path is approved in this checkout. Local bundles
+must not be uploaded as public release artifacts. See [Releasing](releasing.md#public-workbench-engine).
+
+Packaged builds start only the engine inside their own application resources. They do not
+read `workbench-python.json`, accept `OLEAFLY_WORKBENCH_PYTHON`, attach to a service on a known
+port, or fall back to system Python. Intel macOS, Windows and Linux builds, and the current
+public Apple Silicon build, show an explicit unavailable state. That state keeps the existing
+`<OLEAFLY_DATA_DIR>/journal-library` in place and does not migrate or rewrite it. To inspect
+that data without changing the original, copy the directory and open the copy with a trusted
+development checkout; see the
+[Workbench development guide](../services/research-workbench/docs/engineering/development-guide.md#oleafly-application-and-mcp-connection).
+
+For a local daily installation, set `VITE_LOCAL_WORKBENCH=1` when building the
+macOS release. This disables the upstream updater in that build so an upstream
+release cannot replace the local Workbench integration. Rebuild from this
+checkout to update the local installation. Public releases use their own signing
+and update configuration.
 
 The Python module keeps its own `pyproject.toml`, tests and contracts. It does not join the
 Cargo or pnpm workspaces. Application data remains outside source control; the source merge
@@ -135,11 +170,12 @@ separate environment-bound acceptance checks.
 
 The journal panel can explicitly adopt `.doc` or `.docx` templates. Legacy Word conversion
 uses the existing local LibreOffice locator with a private profile and temporary directory.
-Only Transitional DOCX is supported by this format adapter. Strict OOXML is rejected with
-an instruction to resave it. The selected template retains original and normalized bytes,
-conversion provenance, complete package parts and a source-bound effective-format snapshot
-from the pinned DOCX core. Workbench owns storage, role/region comparison, coverage gaps and
-bounded raw/snapshot/finding queries. See the [journal contract](../services/research-workbench/contracts/journals/world-contract.json)
+Strict OOXML imports directly through the same Workbench DOCX normalization used for opening
+manuscripts; Transitional bytes pass through unchanged. The selected template retains original
+and normalized bytes, conversion provenance, complete package parts and a source-bound
+effective-format snapshot from the pinned DOCX core. Workbench owns storage, role/region
+comparison, coverage gaps and bounded raw/snapshot/finding queries. See the
+[journal contract](../services/research-workbench/contracts/journals/world-contract.json)
 and [template architecture](agent/architecture.md#word-模板与有效格式2026-11-14).
 
 The retained DOCX working-copy editor pins `@docx-editor.dev/core`, `react` and
@@ -151,14 +187,16 @@ paragraph-frame, format-execution, unchanged-entry preservation and OMML
 recognition patches. Format execution adds frame/column edits, disjoint font spans
 and selected style dependency imports through the existing transaction and fragment
 machinery. The OMML patches give the bounded reader and painter matrix, delimiter,
-equation-array, function and mathematical alphabet models. Compact editing still refuses
+equation-array, function, mathematical alphabet and accent models. Compact editing still refuses
 source it cannot preserve; controlled LaTeX writes replace a validated complete formula
 through the same transaction and source binding. Unknown math retains a located fallback. Keep readable sources,
 installed ESM/CJS patch, declarations and public-API regressions together; see the
 [rebuild instructions](../patches/docx-core/README.md) before upgrading.
 After upgrading those packages, run `pnpm docx:notices` and check the generated
 upstream notices with `node scripts/sync-docx-notices.mjs --check`. Vite lowers
-HarfBuzz's async initialization through `vite-plugin-top-level-await`; its scoped
+HarfBuzz's async initialization through `vite-plugin-top-level-await`. The shared
+Word view supplies the packaged WASM URL before opening an editor, so Vite's dev
+prebundling cannot redirect the shaper to a missing binary. The async plugin's scoped
 SWC pin follows the upstream compatibility issue linked in `pnpm-workspace.yaml`.
 The same workspace file explicitly permits SWC's native-binding installation check
 alongside esbuild, so a fresh pnpm install completes without an ignored-build error.
@@ -176,9 +214,10 @@ of retaining every chunk's AST at once. Provider/search icons import their
 rendered variants directly so unused brands and UI components never enter the
 build graph. After updating the async plugin, regenerate its pnpm patch and
 verify async dependency loading with `src/lib/vite-config.test.ts`.
-Large desktop builds still need a larger Node heap; use
-`NODE_OPTIONS=--max-old-space-size=6144 pnpm build`. This limits the JavaScript
-heap, not the build process's total memory.
+`pnpm build` starts desktop Vite with an 8192 MiB Node heap limit by default.
+`pnpm tauri build` uses the same script. An explicit heap limit in
+`NODE_OPTIONS` takes precedence, as on smaller CI runners. The limit applies
+to the JavaScript heap, not to the build process's total memory.
 The project file remains a read-only source. Opening an unmanaged document
 imports it into a Workbench working copy and records the path-to-workbench
 mapping. **Save** commits the current editor bytes as a new baseline;
@@ -214,33 +253,45 @@ The font package is excluded from Vite's development dependency optimizer: its
 `import.meta.url` assets must resolve beside the installed package, rather than
 under `.vite/assets` where missing fonts can return the HTML fallback with status 200.
 The development regression verifies actual font bytes, not the response status alone.
-The editor's exact-font origin reuses native `system_fonts`/fontdb and the existing
-application font-pack caches. It supplies static standalone TTF/OTF bytes through
-FontResolver, requiring the requested family, weight and style. TTC, variable fonts
-and oblique faces are currently unavailable through this origin. Do not substitute
-another family or nearest face to satisfy a journal font requirement. The host sets
-the public shaping ceiling to 64 MiB, matching the per-face admission ceiling.
+The editor's exact-font origin reuses native `system_fonts`,
+[fontdb](https://github.com/RazrFalcon/fontdb) and the existing application font-pack
+caches. It supplies static standalone TTF/OTF bytes through FontResolver, requiring
+the requested family, weight and style. The word font inventory returns family
+status without copying font bytes to the webview or writing renderer caches.
+Both paths recognize localized family names. They exclude the derived `resolved-fonts`
+directory as an installation source. A known family without a supported static
+regular face, such as a TTC or variable-only family, is not reported as absent.
+The host sets the public shaping ceiling to 64 MiB, matching the per-face admission
+ceiling. The probe is family-level, not a guarantee of glyph or face coverage.
 
 Confirmed journal body-font requirements carry exact family names and source evidence
 through the existing world/review/version contract. Settings downloads and the Word
 panel share catalog, progress and revision state through `useFontPacksStore`.
 Concurrent catalog loads are shared; installations and removals run serially.
-The DOCX editor automatically acquires an exact catalog family through the
-existing font-pack service and refreshes its FontResolver with public `setFonts()`
-without reopening the document. A missing catalog source, failed download or
-unreadable face remains visible. Font availability does not establish manuscript
-compliance. Oleafly passes the application font-cache roots to Workbench,
+The existing bounded Core reader separates effective fonts in the live or saved
+working copy from unused declarations. A document family or journal requirement
+may match a verified OFL pack, but opens, checks and Agent preparation never
+start a download. After an explicit install, the store revision triggers a fresh
+native probe and public `setFonts()` without reopening the document. A missing
+catalog source, failed download or unreadable face remains visible. The preview
+maps a short list of known families, following
+[Fontconfig's metric aliases](https://github.com/fontconfig/fontconfig/blob/fbe1d59967aabb7b05e785c7a86704a1ece8fa6f/conf.d/30-metric-aliases.conf)
+for Latin faces and labeling other substitutions as similar, not equivalent.
+The working editor keeps exact faces first. Preview mappings are never written
+to DOCX or added to the renderer's exact-face cache. The checker keeps its
+existing comparison rules. Oleafly passes the application font-cache roots to Workbench,
 which copies current TTF/OTF bytes into each conversion's private `profile/user/fonts` directory.
 Native exact face resolution also retains those original bytes and metadata in
 `assets/resolved-fonts`, including system-only Latin fonts. Rendering waits for editor
 initialization and settled font resolution before snapshotting those caches. Multiple
 versions of the same face still require inspecting the actual PDF font evidence.
-An editor font refresh also regenerates the saved PDF; explicit PDF refresh forces conversion,
+An exact-font refresh can regenerate the saved PDF when that panel is enabled;
+changing a working preview mapping does not invalidate the saved render. Explicit PDF refresh forces conversion,
 while an ordinary reopen recovers the latest compatible retained render. Native download/font/round-trip acceptance uses the isolated runner
 in [E2E](../e2e/README.md#native-docx-fonts-and-layout). Do not install substitute fonts
 as an acceptance prerequisite. Existing Noto installations remain valid when that exact
 family is requested.
-The exact Microsoft SimSun, SimHei and KaiTi sources reuse the Fontist-pinned Office for Mac
+The exact Microsoft SimSun, SimHei and KaiTi sources in Settings reuse the Fontist-pinned Office for Mac
 15.11.1 package. DengXian uses Microsoft's standalone East Asian package. Package extraction
 requires `7zz` or `7z` and `tar`; on this Mac use `brew install sevenzip` and the existing tar.
 The application checks for 7-Zip before downloading a package. These are local setup prerequisites,
@@ -319,7 +370,7 @@ detailed references.
 
 ```bash
 pnpm tauri dev          # run the app with hot reload (frontend) + cargo incremental (backend)
-pnpm build              # typecheck + build the frontend (tsc -b && vite build)
+pnpm build              # typecheck + build the frontend
 pnpm tauri build        # produce a distributable bundle
 ```
 
@@ -503,8 +554,10 @@ Private-manuscript and real-model acceptance remain opt-in and are not enabled
 by this job.
 The frontend test job separately runs `pnpm exec vitest run --config e2e/vitest.config.ts`
 for the retained Word acceptance helpers, including the independent XML oracle
-and the live-provider relay's fixed forwarding route. These checks use synthetic
-inputs and local HTTP servers; they do not launch an app or call a model.
+and the live-provider relay's fixed forwarding route. The node-address regression
+uses the Python 3.12 Workbench runtime (`pnpm workbench:setup` locally) to retain
+a real format snapshot and read its addresses through loopback HTTP. These checks
+use synthetic inputs; they do not launch an app or call a model.
 
 ### The Rust toolchain pin
 
@@ -602,17 +655,20 @@ matrix, integrity checks, CLI modes, and license obligations.
 7. All engines stream normalized log/error events. Rust returns compile metadata through JSON IPC. The PDF itself is fetched separately as raw binary IPC rather than embedded as base64 in the result.
 8. The frontend renders PDF bytes with pdf.js and publishes normalized diagnostics to CodeMirror.
 
-Engine descriptors model compilation policy plus formatting/source-preflight
-profiles and feature/export/template-kind sets. Frontend consumers use the
-fail-closed files-store descriptor rather than guessing from extensions. See
-the [document engine matrix](document-engines.md).
+Engine descriptors define project compilation policy, source preflight,
+features, and exports. The frontend waits for the files-store descriptor
+before exposing project operations. Editor insertions instead use
+`formattingProfileForPath`: a Markdown tab in a LaTeX project takes Markdown
+markup without changing the project compiler. See the
+[document engine matrix](document-engines.md) and the
+[editing surfaces](Editor.md#editing-surfaces).
 
 Typst reports `supports_synctex=true` and `supports_offline=true`, so source
 and PDF sync (through Tinymist) and the offline compiler toggle work for Typst
 projects. It reports `supports_isolated_compile=false`: its figure tools render
 CeTZ or fletcher as Typst snippets instead of compiling an isolated LaTeX
-document. Add engine-specific behaviour only once the backend capability says
-so. Do not add extension-based UI exceptions.
+document. Gate new project-level operations on backend capabilities. Keep
+file-local syntax in the editor profile.
 
 ## Where state lives
 

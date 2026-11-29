@@ -13,8 +13,7 @@ import {
   Undo2,
 } from "lucide-react";
 import { useEditorCommand, useEditorValueCommand, useFontFamily } from "@docx-editor.dev/react";
-import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
+import { AuthoringToolbar, AuthoringToolbarDivider, AuthoringToolbarIconButton } from "@/components/editor/AuthoringToolbar";
 import { cn } from "@/lib/utils";
 
 export type WordSurfaceView = "working" | "original" | "compare";
@@ -182,6 +181,7 @@ export interface WordFormattingToolbarProps {
   disabled?: boolean;
   compact?: boolean;
   className?: string;
+  children?: ReactNode;
 }
 
 const FONT_SIZES = [18, 20, 21, 22, 24, 28, 32, 36, 48] as const;
@@ -195,6 +195,7 @@ export function WordFormattingToolbar({
   disabled = false,
   compact = true,
   className,
+  children,
 }: WordFormattingToolbarProps) {
   const [expanded, setExpanded] = useState(false);
   const undo = useEditorCommand("history.undo");
@@ -215,58 +216,40 @@ export function WordFormattingToolbar({
     label: string,
     icon: ReactNode,
     command: typeof bold,
+    toggle = true,
   ) => (
-    <Tooltip label={command.disabledReason ?? label}>
-      <Button
-        type="button"
-        size="icon"
-        variant={command.isActive ? "secondary" : "ghost"}
-        className="size-7"
-        aria-label={label}
-        aria-pressed={command.isActive}
-        disabled={disabled || !command.isEnabled}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => command.execute()}
-      >
-        {icon}
-      </Button>
-    </Tooltip>
+    <AuthoringToolbarIconButton
+      label={label}
+      tooltip={command.disabledReason ?? label}
+      pressed={toggle ? command.isActive : undefined}
+      disabled={disabled || !command.isEnabled}
+      onClick={() => command.execute()}
+    >
+      {icon}
+    </AuthoringToolbarIconButton>
   );
 
   return (
-    <section
-      aria-label={labels.toolbar}
-      className={cn(
-        "flex shrink-0 flex-none flex-wrap items-center gap-1 border-b bg-background px-2 py-1",
-        className,
-      )}
-      data-testid="word-formatting-toolbar"
-    >
-      {button(labels.undo, <Undo2 />, undo)}
-      {button(labels.redo, <Redo2 />, redo)}
-      <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
+    <AuthoringToolbar label={labels.toolbar} className={className} data-testid="word-formatting-toolbar">
+      {button(labels.undo, <Undo2 />, undo, false)}
+      {button(labels.redo, <Redo2 />, redo, false)}
+      <AuthoringToolbarDivider />
       {button(labels.bold, <Bold />, bold)}
       {button(labels.italic, <Italic />, italic)}
+      {children}
       {compact && (
-        <Tooltip label={expanded ? labels.fewerTools : labels.moreTools}>
-          <Button
-            type="button"
-            size="icon"
-            variant="ghost"
-            className="size-7"
-            aria-label={expanded ? labels.fewerTools : labels.moreTools}
-            aria-expanded={expanded}
-            disabled={disabled}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            {expanded ? <ChevronUp /> : <ChevronDown />}
-          </Button>
-        </Tooltip>
+        <AuthoringToolbarIconButton
+          label={expanded ? labels.fewerTools : labels.moreTools}
+          expanded={expanded}
+          disabled={disabled}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? <ChevronUp /> : <ChevronDown />}
+        </AuthoringToolbarIconButton>
       )}
       {showFormatting && (
         <>
-          <span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
+          <AuthoringToolbarDivider />
           <select
             aria-label={labels.fontFamily}
             className="h-7 min-w-28 max-w-40 rounded-md border border-input bg-background px-1.5 text-xs text-foreground disabled:opacity-50"
@@ -292,7 +275,7 @@ export function WordFormattingToolbar({
           {button(labels.alignRight, <AlignRight />, alignRight)}
         </>
       )}
-    </section>
+    </AuthoringToolbar>
   );
 }
 

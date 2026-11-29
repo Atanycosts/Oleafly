@@ -185,12 +185,12 @@ describe("Preflight document suggestion checkpoint", () => {
     render(<PreflightPanel />);
 
     fireEvent.click(screen.getByRole("button", { name: "Run Compile & layout" }));
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith("compile"));
     expect(usePreflightStore.getState().ran.compile).toBe(true);
     expect(usePreflightStore.getState().open?.compile).toBe(true);
 
     fireEvent.click(screen.getByText("Run 6 enabled checks"));
-    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(run).toHaveBeenNthCalledWith(2, "all"));
     expect(Object.values(usePreflightStore.getState().ran)).toEqual(
       Array(6).fill(true),
     );

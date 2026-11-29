@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
   close: vi.fn(),
@@ -15,8 +15,9 @@ const mocks = vi.hoisted(() => ({
   infoUnique: vi.fn(),
   successUnique: vi.fn(),
   errorUnique: vi.fn(),
+  pickerOpen: true,
   picker: {
-    open: true,
+    projectId: "project-1",
     source: "manual" as "manual" | "compile-failure",
     findings: [] as { id: string; level: string; title: string; detail: string }[],
   },
@@ -34,11 +35,13 @@ const mocks = vi.hoisted(() => ({
   fixes: false,
 }));
 
-vi.mock("@/store/engine-picker", () => ({
-  dismissEngineHint: mocks.dismissEngineHint,
-  useEnginePickerStore: (selector: (state: unknown) => unknown) =>
-    selector({ ...mocks.picker, close: mocks.close }),
-}));
+vi.mock("@/store/engine-picker", () => {
+  const getState = () => ({ request: mocks.pickerOpen ? mocks.picker : null, close: mocks.close });
+  return {
+    dismissEngineHint: mocks.dismissEngineHint,
+    useEnginePickerStore: Object.assign((selector: (state: unknown) => unknown) => selector(getState()), { getState }),
+  };
+});
 vi.mock("@/store/files", () => ({
   engineSwitchToastKey: (projectId: string) => `engine-switch:${projectId}`,
   useFilesStore: Object.assign(
@@ -115,9 +118,8 @@ beforeEach(() => {
   });
   mocks.install.mockReset().mockResolvedValue(undefined);
   mocks.setShellEscape.mockReset().mockResolvedValue(undefined);
-  mocks.picker.open = true;
-  mocks.picker.source = "manual";
-  mocks.picker.findings = [];
+  mocks.pickerOpen = true;
+  mocks.picker = { projectId: "project-1", source: "manual", findings: [] };
   mocks.files.projectId = "project-1";
   mocks.files.engine = { id: "latex", allow_shell_escape: false };
   mocks.engine.info = { latexmk: "/usr/bin/latexmk" };
@@ -128,7 +130,7 @@ beforeEach(() => {
 
 describe("EnginePickerModal states", () => {
   it("renders nothing while it is closed", () => {
-    mocks.picker.open = false;
+    mocks.pickerOpen = false;
     const { container } = render(<EnginePickerModal />);
     expect(container).toBeEmptyDOMElement();
   });
@@ -179,6 +181,44 @@ describe("EnginePickerModal states", () => {
       ),
     );
     expect(mocks.success).not.toHaveBeenCalled();
+  });
+
+  it("does not apply an install result after the project changes", async () => {
+    mocks.engine.info = null;
+    let finishInstall!: () => void;
+    mocks.install.mockReturnValue(new Promise<void>((resolve) => { finishInstall = resolve; }));
+    const { rerender } = render(<EnginePickerModal />);
+    fireEvent.click(screen.getByRole("button", { name: copy.tinytex.download }));
+    expect(mocks.install).toHaveBeenCalledOnce();
+
+    mocks.files.projectId = "project-2";
+    rerender(<EnginePickerModal />);
+    expect(screen.queryByTestId("engine-picker-modal")).not.toBeInTheDocument();
+    await act(async () => {
+      mocks.engine.info = { latexmk: "/opt/tinytex/latexmk" };
+      finishInstall();
+    });
+    expect(mocks.setEngine).not.toHaveBeenCalled();
+    expect(mocks.setShellEscape).not.toHaveBeenCalled();
+    expect(mocks.recompile).not.toHaveBeenCalled();
+  });
+
+  it("does not recompile or close a newer request when a switch finishes", async () => {
+    mocks.picker.source = "compile-failure";
+    let finishSwitch!: () => void;
+    mocks.setEngine.mockReturnValue(new Promise<void>((resolve) => { finishSwitch = resolve; }));
+    const { rerender } = render(<EnginePickerModal />);
+    fireEvent.click(screen.getByTestId("engine-picker-use-system"));
+    expect(mocks.setEngine).toHaveBeenCalledOnce();
+
+    mocks.picker = { ...mocks.picker };
+    rerender(<EnginePickerModal />);
+    await act(async () => {
+      mocks.files.engine.id = "latexmk";
+      finishSwitch();
+    });
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.recompile).not.toHaveBeenCalled();
   });
 
   it("confirms a plain switch with one toast", async () => {

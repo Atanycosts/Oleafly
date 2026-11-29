@@ -70,6 +70,7 @@ export type RailTab =
   | "search"
   | "source"
   | "review"
+  | "journal"
   | "preflight"
   | "refs"
   | "research"

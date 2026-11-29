@@ -7,10 +7,12 @@ import en from "@/i18n/locales/en/researchTools.json" with { type: "json" };
 
 const mocks = vi.hoisted(() => ({ ensure: vi.fn(), find: vi.fn(), pdf: vi.fn() }));
 vi.mock("@/lib/docx-render", () => ({ ensureDocxRender: mocks.ensure, findDocxRenderer: mocks.find, loadDocxPdf: mocks.pdf }));
-vi.mock("@/components/pdf/PdfViewer", () => ({ PdfViewer: ({ documentIdentity }: { documentIdentity: string }) => <output data-testid="render-pdf">{documentIdentity}</output> }));
 import { DocxRenderPanel } from "./DocxRenderPanel";
 
 const text = en.docx.render;
+const PDF_ONE = Uint8Array.from([37, 80, 68, 70, 49]);
+const PDF_TWO = Uint8Array.from([37, 80, 68, 70, 50]);
+const PDF_FONT = Uint8Array.from([37, 80, 68, 70, 51]);
 const record = (baseline = "baseline-1", bundleId = `render-${baseline}`): DocxRender => ({
   bundle_id: bundleId, baseline_id: baseline, registered_at: "2026-11-11T00:00:00Z",
   manifest: {
@@ -23,131 +25,153 @@ const record = (baseline = "baseline-1", bundleId = `render-${baseline}`): DocxR
     },
   },
 });
-function mount() {
+
+type PanelState = { enabled: boolean; dirty: boolean; fontRevision: number; fontsReady: boolean; baselineId: string };
+
+function mount(initial: Partial<PanelState> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = (baseline = "baseline-1", dirty = false, fontRevision = 0, fontsReady = true) => <QueryClientProvider client={client}><DocxRenderPanel projectId="paper" baselineId={baseline} dirty={dirty} fontRevision={fontRevision} fontsReady={fontsReady} /></QueryClientProvider>;
+  const onPreview = vi.fn();
+  const props: PanelState = { enabled: true, dirty: false, fontRevision: 0, fontsReady: true, baselineId: "baseline-1", ...initial };
+  const view = () => <QueryClientProvider client={client}>
+    <DocxRenderPanel projectId="paper" baselineId={props.baselineId} dirty={props.dirty} fontRevision={props.fontRevision}
+      fontsReady={props.fontsReady} enabled={props.enabled} onPreview={onPreview} />
+  </QueryClientProvider>;
   const rendered = render(view());
-  return { ...rendered, update: (baseline: string, dirty: boolean, fontRevision = 0) => rendered.rerender(view(baseline, dirty, fontRevision)) };
+  return {
+    ...rendered,
+    onPreview,
+    update: (next: Partial<PanelState>) => {
+      Object.assign(props, next);
+      rendered.rerender(view());
+    },
+  };
 }
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.find.mockResolvedValue("/opt/soffice");
   mocks.ensure.mockImplementation(async (_project: string, baseline: string) => record(baseline));
-  mocks.pdf.mockResolvedValue(Uint8Array.from([37, 80, 68, 70]));
+  mocks.pdf.mockImplementation(async (_project: string, render: DocxRender) =>
+    render.baseline_id === "baseline-1" ? PDF_ONE : PDF_TWO);
 });
+
 describe("saved DOCX render panel", () => {
-  it("waits for a visible PDF or tools request and retains the previous result while inactive", async () => {
-    const onPreview = vi.fn();
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const view = (enabled: boolean, baselineId = "baseline-1") => <QueryClientProvider client={client}>
-      <DocxRenderPanel projectId="paper" baselineId={baselineId} dirty={false} enabled={enabled} onPreview={onPreview} />
-    </QueryClientProvider>;
-    const panel = render(view(false));
+  it("does nothing until the controlled preview is enabled, then emits the rendered PDF", async () => {
+    const panel = mount({ enabled: false });
     expect(mocks.find).not.toHaveBeenCalled();
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(mocks.pdf).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("docx-render-state")).not.toBeInTheDocument();
 
-    panel.rerender(view(true));
-    await waitFor(() => expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
-      render: record(), bytes: Uint8Array.from([37, 80, 68, 70]), loading: false, stale: false,
+    panel.update({ enabled: true });
+    await waitFor(() => expect(panel.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      projectId: "paper", render: record(), bytes: PDF_ONE, loading: false, error: null,
     })));
     expect(mocks.find).toHaveBeenCalledTimes(1);
-    expect(mocks.ensure).toHaveBeenCalledTimes(1);
-    expect(mocks.pdf).toHaveBeenCalledTimes(1);
-
-    panel.rerender(view(false, "baseline-2"));
-    await waitFor(() => expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
-      render: record(), bytes: Uint8Array.from([37, 80, 68, 70]), stale: true,
-    })));
-    expect(mocks.ensure).toHaveBeenCalledTimes(1);
-    expect(mocks.pdf).toHaveBeenCalledTimes(1);
-
-    panel.rerender(view(true, "baseline-2"));
-    await waitFor(() => expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
-      render: record("baseline-2"), loading: false, stale: false,
-    })));
-    expect(mocks.ensure).toHaveBeenCalledTimes(2);
-    expect(mocks.pdf).toHaveBeenCalledTimes(2);
-  });
-  it("waits until native font resolution has supplied its bytes before converting", async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const view = (fontsReady: boolean) => <QueryClientProvider client={client}><DocxRenderPanel projectId="paper" baselineId="baseline-1" dirty={false} fontsReady={fontsReady} /></QueryClientProvider>;
-    const panel = render(view(false));
-    await waitFor(() => expect(mocks.find).toHaveBeenCalled());
-    expect(mocks.ensure).not.toHaveBeenCalled();
-    panel.rerender(view(true));
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
     expect(mocks.ensure).toHaveBeenCalledExactlyOnceWith("paper", "baseline-1", "/opt/soffice", false);
-  });
-  it("keeps the old PDF identified while rendering the next saved version and while typing", async () => {
-    const panel = mount();
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
-    let finish!: (result: DocxRender) => void;
-    mocks.ensure.mockReturnValueOnce(new Promise<DocxRender>((resolve) => { finish = resolve; }));
-    panel.update("baseline-2", false);
-    await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith("paper", "baseline-2", "/opt/soffice", false));
-    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.stale);
-    await act(async () => finish(record("baseline-2")));
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
-    panel.update("baseline-2", true);
-    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.stale);
-  });
-  it("publishes the embedded preview to the central workspace without a PDF dialog", async () => {
-    const onPreview = vi.fn();
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(<QueryClientProvider client={client}>
-      <DocxRenderPanel projectId="paper" baselineId="baseline-1" dirty={false} onPreview={onPreview} />
-    </QueryClientProvider>);
-    await waitFor(() => expect(onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
-      projectId: "paper",
-      render: record(),
-      bytes: Uint8Array.from([37, 80, 68, 70]),
-      loading: false,
-      error: null,
-      stale: false,
-    })));
-    expect(mocks.pdf).toHaveBeenCalledWith("paper", record());
-    expect(screen.queryByRole("button", { name: text.open })).not.toBeInTheDocument();
+    expect(mocks.pdf).toHaveBeenCalledExactlyOnceWith("paper", record());
+    const state = screen.getByTestId("docx-render-state");
+    expect(state).toHaveAttribute("data-state", "current");
+    expect(state).toHaveTextContent(`${text.current} · 3 ${text.pages}`);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     expect(screen.queryByText("/opt/soffice")).not.toBeInTheDocument();
-    expect(screen.queryByText("baseline-1")).not.toBeInTheDocument();
-    const close = onPreview.mock.lastCall?.[0].close as (() => void) | undefined;
-    act(() => close?.());
-    await waitFor(() => expect(onPreview).toHaveBeenLastCalledWith(null));
+    expect(screen.queryByText(text.help)).not.toBeInTheDocument();
+    expect(panel.onPreview.mock.lastCall?.[0]).not.toHaveProperty("stale");
+    expect(panel.onPreview.mock.lastCall?.[0]).not.toHaveProperty("close");
   });
-  it("forces a replacement render when the font revision changes", async () => {
+
+  it("keeps conversion gated until native font bytes are ready", async () => {
+    const panel = mount({ fontsReady: false });
+    await waitFor(() => expect(mocks.find).toHaveBeenCalledTimes(1));
+    expect(mocks.ensure).not.toHaveBeenCalled();
+    expect(mocks.pdf).not.toHaveBeenCalled();
+    expect(screen.getByTestId("docx-render-busy")).toHaveAccessibleName(text.rendering);
+    expect(screen.queryByTestId("docx-render-state")).not.toBeInTheDocument();
+    expect(screen.queryByText(text.rendering)).not.toBeInTheDocument();
+    expect(screen.queryByText(text.loading)).not.toBeInTheDocument();
+
+    panel.update({ fontsReady: true });
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current"));
+    expect(screen.queryByTestId("docx-render-busy")).not.toBeInTheDocument();
+    expect(mocks.ensure).toHaveBeenCalledExactlyOnceWith("paper", "baseline-1", "/opt/soffice", false);
+    expect(mocks.pdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels unsaved edits and an earlier saved version without claiming either is current", async () => {
     const panel = mount();
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current"));
+
+    panel.update({ dirty: true });
+    expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "unsaved");
+    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.unsaved);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+    panel.update({ dirty: false, enabled: false, baselineId: "baseline-2" });
+    expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "old");
+    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(`${text.stale} · 3 ${text.pages}`);
+    expect(mocks.ensure).toHaveBeenCalledTimes(1);
+    expect(mocks.pdf).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { stage: "conversion", request: mocks.ensure, message: en.workspace.docxRender.renderFailed, pdfReads: 1 },
+    { stage: "PDF read", request: mocks.pdf, message: en.workspace.docxRender.loadFailed, pdfReads: 2 },
+  ])("keeps the previous PDF after a $stage failure and replaces it on retry", async ({ request, message, pdfReads }) => {
+    const panel = mount();
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current"));
+
+    request.mockRejectedValueOnce(new Error("Unavailable"));
+    panel.update({ baselineId: "baseline-2" });
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "error"));
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+    expect(screen.getByText(text.stale)).toBeVisible();
+    expect(panel.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      render: record(), bytes: PDF_ONE, loading: false, error: message,
+    }));
+    expect(mocks.pdf).toHaveBeenCalledTimes(pdfReads);
+
+    fireEvent.click(screen.getByRole("button", { name: text.refresh }));
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current"));
+    expect(screen.queryByText(text.stale)).not.toBeInTheDocument();
+    expect(panel.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      render: record("baseline-2"), bytes: PDF_TWO, loading: false, error: null,
+    }));
+    expect(mocks.ensure).toHaveBeenLastCalledWith("paper", "baseline-2", "/opt/soffice", true);
+  });
+
+  it("forces a replacement render on a font revision while keeping the previous PDF during loading", async () => {
+    const panel = mount();
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current"));
+
     let finish!: (result: DocxRender) => void;
     mocks.ensure.mockReturnValueOnce(new Promise<DocxRender>((resolve) => { finish = resolve; }));
+    mocks.pdf.mockImplementation(async () => PDF_FONT);
+    panel.update({ fontRevision: 1 });
 
-    panel.update("baseline-1", false, 1);
-
-    await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith("paper", "baseline-1", "/opt/soffice", true));
-    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.stale);
-    await act(async () => finish(record("baseline-1", "render-after-font-refresh")));
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
-  });
-  it("retains the old preview after failure and retries the explicit new version", async () => {
-    const panel = mount();
-    await waitFor(() => expect(screen.getByRole("button", { name: text.open })).toBeEnabled());
-    mocks.ensure.mockRejectedValueOnce(new Error("Conversion failed"));
-    panel.update("baseline-2", false);
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(
-      en.workspace.docxRender.renderFailed,
+    await waitFor(() => expect(mocks.ensure).toHaveBeenCalledWith(
+      "paper", "baseline-1", "/opt/soffice", true,
     ));
-    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.stale);
-    fireEvent.click(screen.getByRole("button", { name: text.open }));
-    await waitFor(() => expect(screen.getByTestId("render-pdf")).toHaveTextContent("render-baseline-1"));
-    expect(mocks.pdf).toHaveBeenCalledWith("paper", record());
-    fireEvent.click(screen.getByRole("button", { name: "Close PDF preview" }));
-    fireEvent.click(screen.getByRole("button", { name: text.refresh }));
-    await waitFor(() => expect(mocks.ensure).toHaveBeenLastCalledWith("paper", "baseline-2", "/opt/soffice", true));
-    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.current));
+    expect(screen.getByTestId("docx-render-busy")).toHaveAccessibleName(text.rendering);
+    expect(screen.queryByTestId("docx-render-state")).not.toBeInTheDocument();
+    expect(panel.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      render: record(), bytes: PDF_ONE, loading: true, error: null,
+    }));
+
+    await act(async () => finish(record("baseline-1", "render-after-font-refresh")));
+    await waitFor(() => expect(panel.onPreview).toHaveBeenLastCalledWith(expect.objectContaining({
+      render: record("baseline-1", "render-after-font-refresh"), bytes: PDF_FONT, loading: false, error: null,
+    })));
+    expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current");
   });
-  it("reports missing capability without starting a conversion", async () => {
+
+  it("reports unavailable rendering capability without starting a conversion", async () => {
     mocks.find.mockResolvedValue(null);
     mount();
-    await waitFor(() => expect(screen.getByText(/Install LibreOffice/)).toBeVisible());
+    await waitFor(() => expect(screen.getByTestId("docx-render-state")).toHaveAttribute("data-state", "unavailable"));
+    expect(screen.getByTestId("docx-render-state")).toHaveTextContent(text.unavailable);
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(mocks.ensure).not.toHaveBeenCalled();
+    expect(mocks.pdf).not.toHaveBeenCalled();
   });
 });

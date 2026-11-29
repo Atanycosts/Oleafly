@@ -3,7 +3,7 @@ import type { FontResolutionRequest } from "@docx-editor.dev/core/editor";
 
 const transport = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: transport.invoke }));
-import { createDocxFontResolver, hasExactDocxFont } from "./docx-fonts";
+import { createDocxFontResolver, probeDocxFontFamilies } from "./docx-fonts";
 
 const request = (family: string, weight = 400, style: "normal" | "italic" = "normal") => ({ family, weight, style });
 const face = (family: string, weight = 400) => ({ requested: request(family, weight), family, weight, style: "normal" as const,
@@ -73,11 +73,33 @@ it("updates accumulated missing faces when a later probe provides their exact by
   expect(options.onStatus.mock.calls[1][0].missing).not.toContainEqual(request("SimSun"));
 });
 
-it("checks regular-face availability using exact axes", async () => {
-  transport.invoke.mockResolvedValueOnce({ faces: [{ ...face("Example", 500), requested: request("Example") }], missing: [] })
-    .mockResolvedValueOnce({ faces: [face("Example")], missing: [] });
-  expect(await hasExactDocxFont("Example")).toBe(false);
-  expect(await hasExactDocxFont("Example")).toBe(true);
+it("probes family inventory without loading font bytes or conflating unsupported with missing", async () => {
+  transport.invoke.mockImplementation(async (_command, { families }) => families.map((family: string) => ({
+    family, status: family === "TTC" ? "unsupported" : "missing",
+  })));
+  const inventory = await probeDocxFontFamilies([" ttc ", "TTC", ...Array.from({ length: 256 }, (_, index) => `Family ${index}`)]);
+  expect(transport.invoke.mock.calls.map(([command, request]) => [command, request.families.length])).toEqual([
+    ["probe_docx_font_families", 256], ["probe_docx_font_families", 1],
+  ]);
+  expect(inventory).toHaveLength(257);
+  expect(inventory.slice(0, 2)).toEqual([{ family: "TTC", status: "unsupported" }, { family: "Family 0", status: "missing" }]);
+});
+
+it("adds opted-in matching replacement faces for the preview without satisfying or caching the requested family", async () => {
+  transport.invoke.mockResolvedValueOnce({ faces: [face("Arial", 700)], missing: [] })
+    .mockResolvedValueOnce({ faces: [face("Liberation Sans"), face("Liberation Sans", 700)], missing: [] });
+  const options = hooks();
+  const resolver = createDocxFontResolver({ ...options, previewMappings: [{ from: "Arial", to: "Liberation Sans" }] });
+  const result = await resolver(resolution(["Arial"]));
+  expect(result?.substitutions).toEqual([{ from: request("Arial"), to: request("Liberation Sans") }]);
+  expect(transport.invoke.mock.calls[1]).toEqual(["resolve_system_font_faces", { cacheForPdf: false,
+    requests: [request("Liberation Sans"), request("Liberation Sans", 400, "italic"), request("Liberation Sans", 700, "italic")] }]);
+  expect(options.onStatus).toHaveBeenCalledWith(expect.objectContaining({
+    missing: expect.arrayContaining([request("Arial")]), aliases: [], loaded: [{ family: "Arial", version: null, sha256: "a".repeat(64) }],
+  }));
+  transport.invoke.mockResolvedValueOnce({ faces: [], missing: [] });
+  expect((await createDocxFontResolver({ cacheForPdf: false })(resolution(["Arial"])))?.substitutions).toEqual([]);
+  expect(transport.invoke).toHaveBeenCalledTimes(3);
 });
 
 it("does no work when every requested face is already covered", async () => {

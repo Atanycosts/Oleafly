@@ -166,7 +166,7 @@ describe("Settings search", () => {
     fireEvent.click(tab);
   }
 
-  it("opens a section's default tab for a row on it when another tab is open", async () => {
+  it("opens LaTeX and expands the default compiler preference from search", async () => {
     renderSettings();
     fireEvent.click(screen.getByTestId("settings-section-engine"));
     await screen.findByTestId("engines-tab-typst");
@@ -179,7 +179,9 @@ describe("Settings search", () => {
       expect(screen.getByTestId("engines-tab-latex")).toHaveAttribute("aria-selected", "true"),
     );
     const heading = await screen.findByRole("heading", { name: "Default compile engine" });
-    await waitFor(() => expect(heading).toHaveAttribute("data-settings-search-hit"));
+    await waitFor(() => expect(heading.closest("summary")).toHaveAttribute("data-settings-search-hit"));
+    expect(heading.closest("details")).toHaveAttribute("open");
+    expect(screen.getByRole("button", { name: /^Tectonic \(built in\)/ })).toBeVisible();
   });
 
   it("opens the Local tab for storage usage when Data is on the Cloud tab", async () => {

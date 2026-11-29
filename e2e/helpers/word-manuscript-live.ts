@@ -43,9 +43,10 @@ import {
 export type Page = TauriPage | BrowserPageAdapter;
 
 export const PROVIDER = "word-manuscript-live";
-export const MODEL = "gpt/gpt-6.1-sol";
+export const MODEL = process.env.OLEAFLY_WORD_MANUSCRIPT_MODEL ?? "gpt/gpt-6.2-sol";
 export const MODEL_EFFORT = "max" as const;
 export const TASK_LIMIT_MINUTES = 20;
+export const TASK_OBSERVATION_TIMEOUT_MS = (TASK_LIMIT_MINUTES * 60 + 5 * 60 + 90) * 1_000;
 
 export interface WordManuscriptSourceHashes {
   template: string;
@@ -286,7 +287,7 @@ export async function waitForTask(page: Page, projectId: string, taskId: string)
     }
     return latest && terminal.has(latest.status) ? latest.status : null;
   }, {
-    timeout: (TASK_LIMIT_MINUTES * 60 + 90) * 1_000,
+    timeout: TASK_OBSERVATION_TIMEOUT_MS,
     intervals: [1_000, 2_000],
   }).not.toBeNull();
   return latest!;
@@ -339,10 +340,11 @@ export async function runJournalCheck(
   await expect.poll(() => worldSelect.inputValue()).toBe(worldVersionId);
   const previous = (await journalRequest<JournalState>(page, "/api/state"))
     .projects.find((item) => item.project_id === projectId)?.latest_check?.check_id;
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled({
+  const runCheck = panel.getByTestId("journal-sidebar-check");
+  await expect(runCheck).toBeEnabled({
     timeout: 90_000,
   });
-  await panel.getByText("Run check", { exact: true }).click();
+  await runCheck.click();
   let checkId: string | undefined;
   await expect.poll(async () => {
     const current = (await journalRequest<JournalState>(page, "/api/state"))
@@ -359,6 +361,7 @@ export async function runJournalCheck(
     return false;
   }, { timeout: 300_000 }).toBe(true);
   await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
+  await expect(runCheck).toHaveCount(0);
   return journalRequest<JournalCheck>(
     page,
     `/api/check?check_id=${encodeURIComponent(checkId!)}`,

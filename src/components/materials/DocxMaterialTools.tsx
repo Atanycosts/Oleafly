@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Eye, MessageSquarePlus } from "lucide-react";
+import { Ellipsis, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Tooltip } from "@/components/ui/tooltip";
 
 export type DocxMaterialView = "working" | "original" | "compare";
 
@@ -11,6 +13,8 @@ interface Props {
   onViewChange(view: DocxMaterialView): void;
   selectionAvailable: boolean;
   disabled?: boolean;
+  showAnnotation?: boolean;
+  children?: ReactNode;
   onAnnotateWhole(): Promise<void>;
   onAnnotateSelection(): Promise<void>;
 }
@@ -20,10 +24,12 @@ export function DocxMaterialTools({
   onViewChange,
   selectionAvailable,
   disabled = false,
+  showAnnotation = true,
   onAnnotateWhole,
   onAnnotateSelection,
+  children,
 }: Readonly<Props>) {
-  const { t } = useTranslation("editor");
+  const { t } = useTranslation(["editor", "researchTools"]);
   const [capturing, setCapturing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -39,29 +45,38 @@ export function DocxMaterialTools({
     }
   }
 
+  const annotation = selectionAvailable ? t(($) => $.editor.materials.annotateSelection) : t(($) => $.editor.materials.annotateWhole);
+  const more = t(($) => $.researchTools.docx.more);
   return <>
-    <Select value={view} onValueChange={(value) => onViewChange(value as DocxMaterialView)}>
-      <SelectTrigger className="h-8 w-40 text-xs" aria-label={t(($) => $.editor.materials.viewMode)}>
-        <span className="flex min-w-0 items-center gap-1.5"><Eye className="size-3.5" /><SelectValue /></span>
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value="working">{t(($) => $.editor.materials.docxWorking)}</SelectItem>
-        <SelectItem value="original">{t(($) => $.editor.materials.docxOriginal)}</SelectItem>
-        <SelectItem value="compare">{t(($) => $.editor.materials.docxCompare)}</SelectItem>
-      </SelectContent>
-    </Select>
-    <Button type="button" size="sm" variant="outline" disabled={disabled || capturing}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => void capture(onAnnotateWhole)}>
-      <MessageSquarePlus className="mr-1 size-3.5" />{t(($) => $.editor.materials.annotateWhole)}
-    </Button>
-    <Button type="button" size="sm" variant="outline"
-      title={selectionAvailable ? undefined : t(($) => $.editor.materials.selectionMissing)}
-      disabled={disabled || capturing || !selectionAvailable}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => void capture(onAnnotateSelection)}>
-      <MessageSquarePlus className="mr-1 size-3.5" />{t(($) => $.editor.materials.annotateSelection)}
-    </Button>
+    {showAnnotation && <Tooltip label={annotation}>
+      <Button type="button" size="icon" className="size-8" variant="ghost" disabled={disabled || capturing}
+        aria-label={annotation} onMouseDown={(event) => event.preventDefault()}
+        onClick={() => void capture(selectionAvailable ? onAnnotateSelection : onAnnotateWhole)}>
+        <MessageSquarePlus />
+      </Button>
+    </Tooltip>}
+    <DropdownMenu>
+      <Tooltip label={more}>
+        <DropdownMenuTrigger asChild>
+          <Button type="button" size="icon" className="size-8" variant="ghost" aria-label={more} data-testid="docx-more">
+            <Ellipsis />
+          </Button>
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <DropdownMenuContent align="end">
+        {children}
+        {showAnnotation && selectionAvailable && <DropdownMenuItem disabled={disabled || capturing} onSelect={() => void capture(onAnnotateWhole)}>
+          <MessageSquarePlus className="size-4" />{t(($) => $.editor.materials.annotateWhole)}
+        </DropdownMenuItem>}
+        {children && <DropdownMenuSeparator />}
+        <DropdownMenuLabel>{t(($) => $.researchTools.docx.versions)}</DropdownMenuLabel>
+        <DropdownMenuRadioGroup value={view} onValueChange={(value) => onViewChange(value as DocxMaterialView)}>
+          <DropdownMenuRadioItem value="working" disabled={disabled}>{t(($) => $.editor.materials.docxWorking)}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="original" disabled={disabled}>{t(($) => $.editor.materials.docxOriginal)}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="compare" disabled={disabled}>{t(($) => $.editor.materials.docxCompare)}</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
     {error && <span role="alert" className="max-w-80 text-xs text-destructive">{error}</span>}
   </>;
 }

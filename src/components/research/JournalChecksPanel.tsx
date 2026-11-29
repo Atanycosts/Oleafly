@@ -5,22 +5,24 @@ import { BookOpenCheck, FileUp, PanelRightOpen, Play, RefreshCw, Sparkles } from
 import { SidebarPanelHeader } from "@/components/layout/SidebarSection";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ensureAiProviderOrOpenSettings, handoffToAssistant } from "@/features/assistant-handoff";
 import { useFilesStore } from "@/store/files";
 import { useDocxWorkspaceStore } from "@/store/docx-workspace";
+import { useMaterialViewerStore } from "@/store/material-viewer";
 import { useResearchTasksStore } from "@/store/research-tasks";
-import { useSettingsStore, type RailTab } from "@/store/settings";
-import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
+import { useSettingsStore } from "@/store/settings";
+import { type JournalDocumentTarget, useWorkspaceSurfaceStore } from "@/store/workspace-surface";
 import { getResearchWorkspace } from "@/lib/research-workspace";
-import { pickOpenPaths } from "@/lib/tauri";
 import type { AnnotationTarget } from "@/lib/task-collaboration";
 import {
   capturedJournalFile,
   formatJournalValue as formatGeometry,
   connectJournalWorkbench,
   journalAnalysisPrompt,
+  journalBindingChange,
   journalCoverageMessage,
   journalMessage,
   journalQuery,
@@ -30,6 +32,7 @@ import {
   linkJournalProject,
   loadJournalTarget,
   type JournalAnnotationObject,
+  type JournalBinding,
   type JournalCheck,
   type JournalConnection,
   type JournalDiff,
@@ -42,8 +45,12 @@ import {
   type JournalWorld,
   type ManuscriptRead,
 } from "@/lib/journal-workbench";
-import { checkJournalTemplate, importJournalTemplate, startTemplateWorkingCopy } from "@/lib/docx-template-client";
+import { checkJournalTemplate, importJournalTemplate, prepareJournalTemplate, startTemplateWorkingCopy } from "@/lib/docx-template-client";
+import { loadDocxSource } from "@/lib/docx-workbench";
+import { readDocxFontDeclarations, type DocxFontDeclaration } from "@/lib/docx-font-declarations";
+import { useDocxFontReport } from "@/hooks/use-docx-font-report";
 import { JournalAnnotations } from "./JournalAnnotations";
+import { DocxFontsPanel } from "./DocxFontsPanel";
 import { JournalTemplatePanel } from "./JournalTemplatePanel";
 import { JournalObjectView } from "./JournalObjectView";
 
@@ -112,6 +119,8 @@ export function JournalWorkspaceHost() {
 function JournalProjectPanel({ projectId }: { projectId: string }) {
   const { t, i18n } = useTranslation("researchTools");
   const journalSidebarTarget = useWorkspaceSurfaceStore((state) => state.journalSidebarTarget);
+  const journalDocument = useWorkspaceSurfaceStore((state) => state.journalDocument);
+  const activeSurface = useWorkspaceSurfaceStore((state) => state.active);
   const openDocxRequest = useDocxWorkspaceStore((state) => state.request);
   const openDocxAppProjectId = useDocxWorkspaceStore((state) => state.request?.appProjectId ?? null);
   const openDocxProjectId = useDocxWorkspaceStore(
@@ -123,19 +132,22 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   const openDocxContextWorldVersionId = useDocxWorkspaceStore(
     (state) => state.context?.world?.version_id ?? null,
   );
+  const draftCheck = useDocxWorkspaceStore((state) => state.draftCheck);
   const savedVersion = useDocxWorkspaceStore((state) => state.savedVersion);
   const setJournalBusy = useWorkspaceSurfaceStore((state) => state.setJournalBusy);
   const text = t(($) => $.researchTools.journal, { returnObjects: true });
+  const fontText = t(($) => $.researchTools.docx.fonts, { returnObjects: true });
   const detailId = useId();
   const [connection, setConnection] = useState<JournalConnection | null>(null);
-  const [python, setPython] = useState("");
-  const [snapshot, setSnapshot] = useState<JournalState>({
-    projects: [],
-    worlds: [],
-  });
+  const [snapshot, setSnapshot] = useState<JournalState | null>(null);
   const [linkedId, setLinkedId] = useState<string | null>(null);
   const [world, setWorld] = useState<JournalWorld | null>(null);
   const [check, setCheck] = useState<JournalCheck | null>(null);
+  const [fontDeclarationState, setFontDeclarationState] = useState<{
+    scope: string;
+    status: "loading" | "ready" | "failed";
+    declarations: DocxFontDeclaration[] | null;
+  }>();
   const [history, setHistory] = useState<JournalCheck[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -172,9 +184,25 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     if (item.expected.kind === "section") return text.template.snapshot;
     return text.template.roles[item.expected.role as keyof typeof text.template.roles] ?? text.template.snapshot;
   };
-  const project = snapshot.projects.find((item) => item.project_id === linkedId) ?? null;
+  const project = snapshot?.projects.find((item) => item.project_id === linkedId) ?? null;
+  const checkingOpenDraft = !!project && openDocxAppProjectId === projectId && openDocxProjectId === project.project_id;
+  const draftNeedsSave = checkingOpenDraft && !!draftCheck?.dirty;
   const visibleCheck = check?.world_version_id === world?.version_id ? check : null;
-  const bindingCurrent = project?.binding?.baseline_id === project?.baseline_id;
+  const documentUpdated = !!visibleCheck && (draftNeedsSave || visibleCheck.baseline_id !== project?.baseline_id);
+  const historicalCheck = documentUpdated || visibleCheck?.validity === "STALE";
+  const checkStatus = documentUpdated ? text.staleDocument : historicalCheck ? text.stale : text.current;
+  const fontCheckId = visibleCheck?.check_id ?? null;
+  const fontProjectId = visibleCheck?.project_id ?? project?.project_id ?? null;
+  const fontBaselineId = visibleCheck?.baseline_id ?? project?.baseline_id ?? null;
+  const fontScope = fontProjectId && fontBaselineId
+    ? JSON.stringify([fontProjectId, fontBaselineId])
+    : null;
+  const fontDeclarations = fontDeclarationState?.scope === fontScope
+    ? fontDeclarationState.declarations
+    : null;
+  const fontDeclarationsFailed = !!fontScope && fontDeclarationState?.scope === fontScope
+    && fontDeclarationState.status === "failed";
+  const fontReport = useDocxFontReport(fontDeclarations, world, fontCheckId ?? undefined);
   const annotationReference = (kind: "rule" | "source" | "check" | "world", objectId: string) => ({
     libraryRoot: connection?.libraryRoot ?? "",
     workbenchProjectId: linkedId ?? "",
@@ -189,6 +217,26 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
       if (sequence === loadSequence.current) setReferencedObject(object);
     });
   };
+
+  useEffect(() => {
+    if (!fontScope || !fontProjectId || !fontBaselineId) {
+      setFontDeclarationState(undefined);
+      return;
+    }
+    let active = true;
+    setFontDeclarationState({ scope: fontScope, status: "loading", declarations: null });
+    void loadDocxSource(fontProjectId, fontBaselineId)
+      .then((source) => readDocxFontDeclarations(source.bytes))
+      .then((declarations) => {
+        if (active) setFontDeclarationState({ scope: fontScope, status: "ready", declarations });
+      })
+      .catch(() => {
+        if (active) setFontDeclarationState({ scope: fontScope, status: "failed", declarations: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [fontBaselineId, fontProjectId, fontScope]);
 
   const beginRequest = useCallback(() => {
     const sequence = ++loadSequence.current;
@@ -217,26 +265,30 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
 
   const load = useCallback(async (
     selectedId: string | null,
-    versionId: string | undefined,
+    versionId: string | null | undefined,
     sequence: number,
+    target?: JournalDocumentTarget,
   ) => {
+    const current = () => sequence === loadSequence.current &&
+      (!target || target === useWorkspaceSurfaceStore.getState().journalDocument);
     const next = await journalRequest<JournalState>("/api/state");
-    if (sequence !== loadSequence.current) return;
+    if (!current()) return;
     const selected = next.projects.find((item) => item.project_id === selectedId);
-    const worldId = versionId
-      ?? selected?.binding?.world_version_id
-      ?? (selected ? worldVersionRef.current : null);
+    const worldId = versionId === undefined
+      ? selected?.binding?.world_version_id ?? (selected ? worldVersionRef.current : null)
+      : versionId;
     const [nextWorld, records] = await Promise.all([
       worldId ? journalRequest<JournalWorld>(journalQuery("/api/world", { version_id: worldId })) : null,
       selected
         ? journalRequest<{ checks: JournalCheck[] }>(journalQuery("/api/history", { project_id: selected.project_id }))
         : null,
     ]);
-    if (sequence !== loadSequence.current) return;
+    if (!current()) return;
+    const checkId = target?.checkId;
     setSnapshot(next);
-    setLinkedId(selectedId);
+    setLinkedId(selected?.project_id ?? null);
     setWorld(nextWorld);
-    setCheck(selected?.latest_check ?? null);
+    setCheck(checkId ? records?.checks.find((record) => record.check_id === checkId) ?? null : selected?.latest_check ?? null);
     setHistory(records?.checks ?? []);
     setReview(null);
     setRule(null);
@@ -245,33 +297,31 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     setComparison(null);
   }, []);
 
+  const openWorkspace = useCallback(async (sequence: number) => {
+    const [connected, workspace] = await Promise.all([connectJournalWorkbench(), getResearchWorkspace(projectId)]);
+    if (sequence !== loadSequence.current) return;
+    setConnection(connected);
+    const { request: opened, context } = useDocxWorkspaceStore.getState();
+    const openedHere = opened?.appProjectId === projectId ? opened : null;
+    const initialProjectId = openedHere?.project.project_id ?? workspace.journalProjectId ?? null;
+    const initialWorldId = openedHere ? context?.world?.version_id : undefined;
+    if (openedHere) {
+      fileTreeSync.current = `${projectId}:${initialProjectId}:${openedHere.world?.version_id ?? ""}`;
+      handledContextWorld.current = initialWorldId ?? null;
+    }
+    if (useWorkspaceSurfaceStore.getState().journalDocument?.appProjectId !== projectId) {
+      await load(initialProjectId, initialWorldId, sequence);
+    }
+  }, [load, projectId]);
+
   useEffect(() => {
-    let active = true;
     const sequence = beginRequest();
-    void Promise.all([connectJournalWorkbench(), getResearchWorkspace(projectId)])
-      .then(async ([connected, workspace]) => {
-        if (!active) return;
-        setConnection(connected);
-        setPython(connected.python);
-        const opened = useDocxWorkspaceStore.getState().request;
-        const openedHere = opened?.appProjectId === projectId ? opened : null;
-        const initialProjectId = openedHere?.project.project_id ?? workspace.journalProjectId ?? null;
-        const initialWorldId = openedHere?.world?.version_id;
-        if (openedHere) {
-          fileTreeSync.current = `${projectId}:${initialProjectId}:${initialWorldId ?? ""}`;
-        }
-        await load(initialProjectId, initialWorldId, sequence);
-      })
+    void openWorkspace(sequence)
       .catch((cause) => {
-        if (active && sequence === loadSequence.current) setError(String(cause));
+        if (sequence === loadSequence.current) setError(String(cause instanceof Error ? cause.message : cause));
       })
-      .finally(() => {
-        if (active) finishRequest(sequence);
-      });
-    return () => {
-      active = false;
-    };
-  }, [beginRequest, finishRequest, projectId, load]);
+      .finally(() => finishRequest(sequence));
+  }, [beginRequest, finishRequest, openWorkspace]);
 
   useEffect(() => {
     linkedIdRef.current = linkedId;
@@ -281,7 +331,10 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     setJournalBusy(busy);
   }, [busy, setJournalBusy]);
 
-  useEffect(() => () => setJournalBusy(false), [setJournalBusy]);
+  useEffect(() => () => {
+    loadSequence.current += 1;
+    setJournalBusy(false);
+  }, [setJournalBusy]);
 
   useEffect(() => {
     worldVersionRef.current = world?.version_id ?? null;
@@ -301,6 +354,12 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     if (fileTreeSync.current === signature) return;
     fileTreeSync.current = signature;
     if (openDocxWorldVersionId) handledContextWorld.current = openDocxWorldVersionId;
+    const surface = useWorkspaceSurfaceStore.getState();
+    const target = surface.journalDocument;
+    if (target?.appProjectId === projectId) {
+      if (target.manuscriptId === openDocxProjectId) return;
+      surface.settleJournalDocument(target);
+    }
     if (
       linkedIdRef.current === openDocxProjectId &&
       (!openDocxWorldVersionId || worldVersionRef.current === openDocxWorldVersionId)
@@ -341,6 +400,8 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
       return;
     }
     handledContextWorld.current = openDocxContextWorldVersionId;
+    const target = useWorkspaceSurfaceStore.getState().journalDocument;
+    if (target?.appProjectId === projectId && target.manuscriptId === openDocxProjectId) return;
     if (linkedIdRef.current === openDocxProjectId &&
         worldVersionRef.current === openDocxContextWorldVersionId) {
       return;
@@ -369,38 +430,38 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   ]);
 
   useEffect(() => {
-    if (savedVersion === handledSavedVersion.current) return;
+    const target = journalDocument?.appProjectId === projectId ? journalDocument : undefined;
+    const saved = savedVersion !== handledSavedVersion.current;
     handledSavedVersion.current = savedVersion;
-    if (!connection || !linkedId) return;
-    const versionId = pendingWorldSelection.current ?? world?.version_id;
-    let active = true;
+    if (!connection || (!target && !saved)) return;
+    const selectedId = target?.manuscriptId ?? linkedIdRef.current;
+    if (!selectedId || (target && useWorkspaceSurfaceStore.getState().journalDocument !== target)) return;
+    const { request, context } = useDocxWorkspaceStore.getState();
+    if (target) pendingWorldSelection.current = null;
+    const versionId = target ? target.versionId : pendingWorldSelection.current ?? (request?.appProjectId === projectId && request.project.project_id === selectedId
+      ? context?.world?.version_id : worldVersionRef.current ?? undefined);
     const sequence = beginRequest();
-    void load(linkedId, versionId, sequence)
+    void load(selectedId, versionId, sequence, target)
       .catch((cause) => {
-        if (active && sequence === loadSequence.current) setError(String(cause));
+        if (sequence === loadSequence.current && (!target || target === useWorkspaceSurfaceStore.getState().journalDocument)) {
+          setError(String(cause));
+        }
       })
       .finally(() => {
-        if (active) {
-          if (
-            sequence === loadSequence.current &&
-            pendingWorldSelection.current === versionId
-          ) {
-            pendingWorldSelection.current = null;
-          }
-          finishRequest(sequence);
+        if (sequence === loadSequence.current) {
+          if (pendingWorldSelection.current === versionId) pendingWorldSelection.current = null;
+          if (target) useWorkspaceSurfaceStore.getState().settleJournalDocument(target);
         }
+        finishRequest(sequence);
       });
-    return () => {
-      active = false;
-    };
   }, [
     beginRequest,
     connection,
     finishRequest,
-    linkedId,
+    journalDocument,
     load,
+    projectId,
     savedVersion,
-    world?.version_id,
   ]);
 
   async function chooseWorld(versionId: string, sequence: number) {
@@ -429,6 +490,17 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
         pendingWorldSelection.current = null;
       }
     }
+  }
+
+  function syncOpenWorkspaceWorld(next: JournalWorld) {
+    const store = useDocxWorkspaceStore.getState();
+    if (
+      store.request?.appProjectId !== projectId ||
+      store.request.project.project_id !== linkedId ||
+      !store.context
+    ) return;
+    handledContextWorld.current = next.version_id;
+    store.updateContext({ ...store.context, world: next });
   }
 
   async function openEvidence(selectedRule: JournalRule | null, sequence: number) {
@@ -513,32 +585,84 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   const linkedFragments = review?.fragments.filter((fragment) => evidenceIds.has(fragment.fragment_id)) ?? [];
   const fragmentParents = new Set(linkedFragments.map((fragment) => fragment.parent_fragment_id));
   const contextFragments = review?.fragments.filter((fragment) => fragmentParents.has(fragment.fragment_id)) ?? [];
+  const worlds = snapshot?.worlds ?? [];
   const latestWorld =
     world &&
-    snapshot.worlds
+    worlds
       .filter((item) => item.journal_id === world.journal_id)
       .sort((a, b) => b.version_ordinal - a.version_ordinal)[0];
-  const otherVersions = snapshot.worlds
+  const otherVersions = worlds
     .filter((item) => item.journal_id === world?.journal_id && item.version_id !== world?.version_id)
     .sort((a, b) => b.version_ordinal - a.version_ordinal);
+  const checkEnabled = !!project && !!world && (!checkingOpenDraft || (!!draftCheck && !draftCheck.disabled));
+  const currentCheck = project?.latest_check?.validity === "CURRENT"
+    && !draftNeedsSave
+    && project.latest_check.baseline_id === project.baseline_id
+    && project.latest_check.world_version_id === world?.version_id
+    ? project.latest_check
+    : null;
+  const currentResultVisible = activeSurface === "journal"
+    && !!currentCheck
+    && visibleCheck?.check_id === currentCheck.check_id;
+  const runCheck = () => {
+    if (busy || !checkEnabled || !project || !world) return;
+    if (currentCheck) {
+      const surface = useWorkspaceSurfaceStore.getState();
+      if (surface.active === "journal" && visibleCheck?.check_id === currentCheck.check_id) return;
+      surface.openJournal({
+        appProjectId: projectId,
+        manuscriptId: project.project_id,
+        versionId: currentCheck.world_version_id,
+        checkId: currentCheck.check_id,
+      });
+      return;
+    }
+    const store = useDocxWorkspaceStore.getState();
+    if (store.request?.appProjectId === projectId && store.request.project.project_id === project.project_id) {
+      if (!store.draftCheck || store.draftCheck.disabled) return;
+      if (store.context?.world?.version_id !== world.version_id) syncOpenWorkspaceWorld(world);
+      void store.draftCheck.run(world);
+      return;
+    }
+    const startingSurface = useWorkspaceSurfaceStore.getState().active;
+    void perform(async (sequence) => {
+      let preparedWorld = world;
+      if (world.template) {
+        const prepared = await prepareJournalTemplate(project.project_id, project.baseline_id, world.version_id);
+        await checkJournalTemplate({ ...project, binding: prepared.binding }, prepared.world.version_id);
+        preparedWorld = prepared.world;
+      } else {
+        const changed = t(($) => $.researchTools.docx.newBaseline);
+        const change = journalBindingChange(project, world.version_id);
+        if (change) {
+          const state = await journalRequest<JournalState>("/api/state");
+          if (sequence !== loadSequence.current) return;
+          if (state.projects.find((item) => item.project_id === project.project_id)?.baseline_id !== project.baseline_id) throw new Error(changed);
+          const binding = await journalRequest<JournalBinding>("/api/bind", change);
+          if (sequence !== loadSequence.current) return;
+          if (binding.baseline_id !== project.baseline_id || binding.world_version_id !== world.version_id) throw new Error(changed);
+          setSnapshot({ ...state, projects: state.projects.map((item) => item.project_id === project.project_id ? { ...item, binding } : item) });
+        }
+        const checked = await journalRequest<JournalCheck>("/api/check", { project_id: project.project_id });
+        if (checked.baseline_id !== project.baseline_id || checked.world_version_id !== world.version_id) throw new Error(changed);
+      }
+      if (sequence !== loadSequence.current) return;
+      await load(project.project_id, preparedWorld.version_id, sequence);
+      const surface = useWorkspaceSurfaceStore.getState();
+      if (sequence === loadSequence.current && surface.active === startingSurface && useFilesStore.getState().projectId === projectId) {
+        surface.openJournal();
+      }
+    });
+  };
 
   const navigation = journalSidebarTarget ? createPortal(
     <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">{text.scope}</p>
       {notice && (
         <p role="status" className="rounded-md bg-muted p-2 text-xs">
           {text[notice]}
         </p>
       )}
-      {!connection ? (
-        <section className={panelClass}>
-          <p className="text-sm font-medium">{text.workspace.connectTitle}</p>
-          <p className="text-xs text-muted-foreground">{text.workspace.connectHelp}</p>
-          <Button size="sm" onClick={() => useWorkspaceSurfaceStore.getState().openJournal()}>
-            {text.workspace.openWorkspace}
-          </Button>
-        </section>
-      ) : (
+      {snapshot && (
         <>
           <section className={panelClass}>
             <div className="flex items-center justify-between gap-2">
@@ -596,11 +720,10 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                   size="sm"
                   variant="outline"
                   disabled={busy}
+                  data-testid="journal-edit-manuscript"
                   onClick={() => {
                     if (openDocxRequest) {
-                      if (openDocxProjectId === project.project_id) {
-                        useDocxWorkspaceStore.getState().restore();
-                      }
+                      useDocxWorkspaceStore.getState().restore();
                       return;
                     }
                     void perform(async () => {
@@ -710,112 +833,52 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                 {text.startTemplate}
               </Button>
             )}
-            <p className="truncate text-xs text-muted-foreground">
-              {world
-                ? `${world.journal_name} · v${world.version_ordinal}`
-                : text.workspace.noJournal}
-            </p>
           </section>
-          <section className={panelClass}>
-            <p className="text-sm font-semibold">{text.steps.check}</p>
-            <Button
-              size="sm"
-              disabled={
-                busy || !project || !world ||
-                (!world.template && (!project.binding || !bindingCurrent || project.binding.world_version_id !== world.version_id))
-              }
-              onClick={() =>
-                void perform(async (sequence) => {
-                  if (project && world?.template) await checkJournalTemplate(project, world.version_id);
-                  else await journalRequest<JournalCheck>("/api/check", { project_id: project?.project_id });
-                  await load(linkedId, world?.version_id, sequence);
-                  useWorkspaceSurfaceStore.getState().openJournal();
-                })
-              }
-            >
-              <Play className="mr-1 size-3.5" />
-              {text.runCheck}
-            </Button>
-            <p className="text-xs text-muted-foreground">
-              {visibleCheck
-                ? `${visibleCheck.validity === "CURRENT" ? text.current : text.stale} · ${
-                    Object.values(visibleCheck.summary).reduce((total, count) => total + count, 0)
-                  }`
-                : text.workspace.notChecked}
-            </p>
-          </section>
+          {!currentResultVisible && (
+            <section className={panelClass}>
+              <p className="text-sm font-semibold">{text.steps.check}</p>
+              <Button
+                size="sm"
+                disabled={busy || !checkEnabled}
+                data-testid="journal-sidebar-check"
+                onClick={runCheck}
+              >
+                <Play className="mr-1 size-3.5" />
+                {text.runCheck}
+              </Button>
+            </section>
+          )}
         </>
       )}
     </div>,
     journalSidebarTarget,
   ) : null;
 
+  const opening = (!snapshot && !error) || (connection && journalDocument?.appProjectId === projectId);
   return (
     <div className="flex h-full min-h-0 flex-col" aria-busy={busy}>
       {navigation}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {!connection ? (
-          <div className="mx-auto max-w-3xl space-y-5 p-6">
-            <div>
-              <h2 className="text-xl font-semibold">{text.title}</h2>
-              <p className="mt-1 text-sm text-muted-foreground">{text.scope}</p>
-            </div>
-            {error && (
-              <p role="alert" className="rounded-md border border-destructive/30 p-3 text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            <section className="space-y-3 rounded-xl border p-5">
-              <p className="font-medium">{text.connect}</p>
-              <p className="text-sm text-muted-foreground">{text.runtimeHelp}</p>
-              <Input
-                value={python}
-                onChange={(event) => setPython(event.target.value)}
-                aria-label={text.python}
-                placeholder={text.python}
-              />
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() =>
-                    void perform(async () => {
-                      const paths = await pickOpenPaths({ title: text.python });
-                      if (paths?.[0]) setPython(paths[0]);
-                    })
-                  }
-                >
-                  {text.browse}
-                </Button>
-                <Button
-                  disabled={busy || !python.trim()}
-                  onClick={() =>
-                    void perform(async (sequence) => {
-                      const connected = await connectJournalWorkbench(python.trim());
-                      setConnection(connected);
-                      const workspace = await getResearchWorkspace(projectId);
-                      await load(workspace.journalProjectId ?? null, undefined, sequence);
-                    })
-                  }
-                >
-                  {text.connect}
-                </Button>
-              </div>
-            </section>
+        {opening ? (
+          <div role="status" aria-label={text.working} className="flex justify-center p-6">
+            <Spinner size="sm" className="text-muted-foreground" aria-hidden="true" />
+          </div>
+        ) : !snapshot ? (
+          <div className="mx-auto max-w-3xl space-y-3 p-6">
+            <h2 className="text-sm font-semibold">{text.connect}</h2>
+            <p role="alert" className="break-words text-sm text-destructive">{error}</p>
+            <Button size="sm" disabled={busy} onClick={() => void perform(openWorkspace)}>
+              {text.retry}
+            </Button>
           </div>
         ) : (
           <div className="mx-auto max-w-5xl space-y-6 p-6">
             <header className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  {text.workspace.eyebrow}
-                </p>
                 <h2 className="mt-1 text-2xl font-semibold">
                   {world ? world.journal_name : text.title}
                 </h2>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  {project ? project.name : text.scope}
-                </p>
+                {project && <p className="mt-1 text-sm text-muted-foreground">{project.name}</p>}
               </div>
               <Button
                 variant="outline"
@@ -849,15 +912,29 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                 {text[notice]}
               </p>
             )}
+            {(project || world) && (
+              <>
+                <DocxFontsPanel
+                  world={world}
+                  declarations={fontDeclarations}
+                  report={fontReport}
+                  compact
+                />
+                {fontDeclarationsFailed && !fontReport.failed && (
+                  <p className="text-xs text-muted-foreground" data-testid="journal-font-unavailable">
+                    {fontText.probeFailed}
+                  </p>
+                )}
+              </>
+            )}
             {!journalSidebarTarget && (
               <section className="rounded-xl border bg-muted/30 p-4">
                 <p className="font-medium">{text.workspace.sidebarMissing}</p>
-                <p className="mt-1 text-sm text-muted-foreground">{text.workspace.sidebarMissingHelp}</p>
                 <Button
                   className="mt-3"
                   size="sm"
                   onClick={() => {
-                    useSettingsStore.getState().setRailTab("journal" as RailTab);
+                    useSettingsStore.getState().setRailTab("journal");
                     useSettingsStore.getState().setShowTree(true);
                     useWorkspaceSurfaceStore.getState().openJournal();
                   }}
@@ -870,9 +947,6 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
               <>
                 <section className="rounded-xl border border-dashed p-8 text-center">
                   <h3 className="font-semibold">{text.workspace.startTitle}</h3>
-                  <p className="mx-auto mt-2 max-w-xl text-sm text-muted-foreground">
-                    {text.guide.title} {text.guide.manuscriptHelp} {text.guide.templateHelp}
-                  </p>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
                     <Button variant="outline" size="sm" onClick={() => {
                       setError(null);
@@ -888,7 +962,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                     </Button>
                   </div>
                 </section>
-                {world && <JournalTemplateSummary world={world} project={project} check={visibleCheck} />}
+                {world && <JournalTemplateSummary world={world} project={project} check={visibleCheck} appProjectId={projectId} />}
               </>
             ) : (
               <>
@@ -896,45 +970,73 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                   <section className="space-y-4 rounded-xl border p-5" aria-label={text.results}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="font-semibold">{text.results}</h3>
-                      <span className={
-                        visibleCheck.validity === "STALE"
-                          ? "text-sm font-medium text-amber-600 dark:text-amber-400"
-                          : "text-sm font-medium text-emerald-600 dark:text-emerald-400"
-                      }>
-                        {visibleCheck.validity === "STALE" ? text.stale : text.current}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          data-testid="journal-check-state"
+                          className={
+                            historicalCheck
+                              ? "text-sm font-medium text-amber-600 dark:text-amber-400"
+                              : "text-sm font-medium text-emerald-600 dark:text-emerald-400"
+                          }
+                        >
+                          {checkStatus}
+                        </span>
+                        {historicalCheck && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy || !checkEnabled}
+                            data-testid="journal-rerun-check"
+                            onClick={runCheck}
+                          >
+                            <RefreshCw className="mr-1 size-3.5" />
+                            {text.runCheck}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                     <time className="text-sm text-muted-foreground">
                       {new Date(visibleCheck.created_at).toLocaleString()}
                     </time>
-                    {visibleCheck.validity === "STALE" && (
-                      <p className="text-sm text-muted-foreground">{text.staleHelp}</p>
-                    )}
-                    <div className="grid gap-2 sm:grid-cols-3">
+                    <div className="flex flex-wrap gap-2">
                       {Object.entries(visibleCheck.summary)
                         .filter(([, count]) => count > 0)
                         .map(([verdict, count]) => (
-                          <div key={verdict} className="rounded-lg bg-muted/60 p-3">
-                            <p className="text-xs text-muted-foreground">
+                          <div key={verdict} className="flex items-baseline gap-1.5 rounded-md bg-muted/60 px-2.5 py-1.5">
+                            <span className="text-xs text-muted-foreground">
                               {text.verdicts[verdict as keyof typeof text.verdicts]}
-                            </p>
-                            <p className="mt-1 text-xl font-semibold">{count}</p>
+                            </span>
+                            <strong className="text-sm">{count}</strong>
                           </div>
                         ))}
                     </div>
-                    <JournalAnnotations
-                      projectId={projectId}
-                      reference={annotationReference("check", visibleCheck.check_id)}
-                      onOpenTarget={openAnnotationTarget}
-                    />
+                    <details className="rounded-md border p-3">
+                      <summary className="cursor-pointer text-sm">{text.annotations.title}</summary>
+                      <div className="mt-2">
+                        <JournalAnnotations
+                          projectId={projectId}
+                          reference={annotationReference("check", visibleCheck.check_id)}
+                          onOpenTarget={openAnnotationTarget}
+                        />
+                      </div>
+                    </details>
                   </section>
                 ) : (
                   <section className="rounded-xl border border-dashed p-8 text-center">
                     <h3 className="font-semibold">{text.steps.check}</h3>
-                    <p className="mt-2 text-sm text-muted-foreground">{text.workspace.readyToCheck}</p>
+                    <Button
+                      className="mt-4"
+                      size="sm"
+                      disabled={busy || !checkEnabled}
+                      data-testid="journal-run-check-empty"
+                      onClick={runCheck}
+                    >
+                      <Play className="mr-1 size-3.5" />
+                      {text.runCheck}
+                    </Button>
                   </section>
                 )}
-                <JournalTemplateSummary world={world} project={project} check={visibleCheck} />
+                <JournalTemplateSummary world={world} project={project} check={visibleCheck} appProjectId={projectId} />
                 <section className="space-y-3" aria-label={text.rules}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-semibold">
@@ -960,34 +1062,10 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                           {text.compareVersions}
                         </Button>
                       )}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy || bindingCurrent && project.binding?.world_version_id === world.version_id}
-                        onClick={() =>
-                          void perform(async (sequence) => {
-                            await journalRequest("/api/bind", {
-                              project_id: project.project_id,
-                              world_version_id: world.version_id,
-                              expected_binding_id: project.binding?.binding_id ?? null,
-                            });
-                            await load(linkedId, world.version_id, sequence);
-                          })
-                        }
-                      >
-                        {bindingCurrent && project.binding?.world_version_id === world.version_id
-                          ? text.bound
-                          : text.bind}
-                      </Button>
                     </div>
                   </div>
                   {latestWorld && latestWorld.version_ordinal > world.version_ordinal && (
-                    <p className="text-sm text-amber-600 dark:text-amber-400">{text.newVersion}</p>
-                  )}
-                  {project.binding && (!bindingCurrent || project.binding.world_version_id !== world.version_id) && (
-                    <p className="text-sm text-muted-foreground">
-                      {!bindingCurrent ? text.rebindAfterUpdate : text.viewingUnboundVersion}
-                    </p>
+                    <p className="text-xs text-muted-foreground">{text.newVersion}</p>
                   )}
                   {world.rules.length === 0 && <p className="text-sm text-muted-foreground">{text.noRules}</p>}
                   <div className="grid gap-2 md:grid-cols-2">
@@ -995,6 +1073,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                       const checkedResult = visibleCheck?.rule_results.find(
                         (record) => record.rule_id === item.rule_id,
                       );
+                      const templateObservation = item.property === "object_format";
                       return (
                         <button
                           key={item.rule_id}
@@ -1007,15 +1086,19 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                             <strong className="text-sm">
                               {templateRuleLabel(item)}
                             </strong>
-                            {item.property === "object_format"
+                            {templateObservation
                               ? item.expected && typeof item.expected === "object" && item.expected.kind !== "section" && (
                                   <span className="text-sm">{text.template.snapshot}</span>
                                 )
                               : <span className="text-sm">{item.label ?? formatGeometry(item.expected, item.unit)}</span>}
                           </span>
                           <span className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                            <span>{text.bases[item.basis_status]}</span>
-                            <span className={checkedResult?.verdict === "violation" && visibleCheck?.validity === "CURRENT" ? "text-destructive" : ""}>
+                            <span>
+                              {templateObservation
+                                ? text.template.observationBasis
+                                : text.bases[item.basis_status]}
+                            </span>
+                            <span className={checkedResult?.verdict === "violation" && !historicalCheck ? "text-destructive" : ""}>
                               {checkedResult ? text.verdicts[checkedResult.verdict] : text.verdicts.not_checked}
                             </span>
                           </span>
@@ -1038,9 +1121,11 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                   </section>
                 )}
                 {history.length > 0 && (
-                  <section className="space-y-3">
-                    <h3 className="font-semibold">{text.history}</h3>
-                    <div className="space-y-2">
+                  <details className="space-y-3">
+                    <summary className="cursor-pointer font-semibold">
+                      {text.history} · {history.length}
+                    </summary>
+                    <div className="mt-2 space-y-2">
                       {[...history].reverse().map((record) => (
                         <button
                           type="button"
@@ -1058,12 +1143,12 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                           <span>{`${record.world.journal_name} · v${record.world.version_ordinal}`}</span>
                           <span className="text-muted-foreground">
                             {new Date(record.created_at).toLocaleString()} ·{" "}
-                            {record.validity === "CURRENT" ? text.current : text.stale}
+                            {record.baseline_id !== project.baseline_id ? text.staleDocument : record.validity === "CURRENT" ? text.current : text.stale}
                           </span>
                         </button>
                       ))}
                     </div>
-                  </section>
+                  </details>
                 )}
               </>
             )}
@@ -1085,7 +1170,9 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
               await linkJournalProject(projectId, manuscript.project_id);
               await load(manuscript.project_id, world?.version_id, sequence);
             } else if (form === "world" || form === "template") {
-              await load(linkedId, (imported as JournalWorld).version_id, sequence);
+              const nextWorld = imported as JournalWorld;
+              await load(linkedId, nextWorld.version_id, sequence);
+              if (sequence === loadSequence.current) syncOpenWorkspaceWorld(nextWorld);
             } else {
               await load(linkedId, world?.version_id, sequence);
             }
@@ -1117,7 +1204,9 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
           {rule && world && (
             <>
               <p className="text-sm">
-                {text.bases[rule.basis_status]}
+                {rule.property === "object_format"
+                  ? text.template.observationBasis
+                  : text.bases[rule.basis_status]}
                 {rule.property !== "object_format" && ` · ${formatGeometry(rule.expected, rule.unit)}`}
                 {" · "}
                 {result ? text.verdicts[result.verdict] : text.verdicts.not_checked}
@@ -1136,18 +1225,22 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                 <summary>{text.annotations.title}</summary>
                 <div className="mt-3"><JournalAnnotations projectId={projectId} reference={annotationReference("rule", rule.rule_id)} onOpenTarget={openAnnotationTarget} /></div>
               </details>}
-              {visibleCheck?.validity === "STALE" && (
-                <p className="text-sm text-amber-600 dark:text-amber-400">{text.staleHelp}</p>
+              {historicalCheck && (
+                <p className="text-sm text-amber-600 dark:text-amber-400">{checkStatus}</p>
               )}
-              <h3 className="text-sm font-semibold">{text.guideEvidence}</h3>
-              {rule.evidence.map((evidence) => (
-                <div className="rounded-md border p-3 text-sm" key={`${evidence.source_id}-${evidence.locator}`}>
-                  <p className="font-medium">
-                    {world?.sources.find((source) => source.source_id === evidence.source_id)?.name}
-                  </p>
-                  <blockquote className="mt-1 whitespace-pre-wrap border-l-2 pl-3">{evidence.quote}</blockquote>
+              <details className="rounded-md border p-3 text-sm">
+                <summary className="font-semibold">{text.guideEvidence}</summary>
+                <div className="mt-2 space-y-2">
+                  {rule.evidence.map((evidence) => (
+                    <div className="rounded-md border p-3 text-sm" key={`${evidence.source_id}-${evidence.locator}`}>
+                      <p className="font-medium">
+                        {world?.sources.find((source) => source.source_id === evidence.source_id)?.name}
+                      </p>
+                      <blockquote className="mt-1 whitespace-pre-wrap border-l-2 pl-3">{evidence.quote}</blockquote>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              </details>
               {contextFragments.length > 0 && (
                 <details className="text-sm">
                   <summary>{text.context}</summary>
@@ -1195,6 +1288,8 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                         reason: revisionReason,
                       });
                       await load(linkedId, revised.version_id, sequence);
+                      if (sequence !== loadSequence.current) return;
+                      syncOpenWorkspaceWorld(revised);
                       setNotice("versionCreated");
                     });
                   }}
@@ -1254,7 +1349,6 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                   ))}
                   <section className="space-y-2 rounded-md border p-3 text-sm">
                     <h3 className="font-semibold">{text.handling}</h3>
-                    <p className="text-xs text-muted-foreground">{text.handlingHelp}</p>
                     {visibleCheck?.dispositions
                       .filter((item) => item.rule_id === rule.rule_id)
                       .map((item) => (
@@ -1567,7 +1661,7 @@ function JournalImportDialog({
       <DialogContent closeDisabled={busy} className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{mode === "template" ? text.templateHelp : mode === "world" ? text.importJournalHelp : text.captureHelp}</DialogDescription>
+          {isJournal && <DialogDescription>{mode === "template" ? text.templateHelp : text.importJournalHelp}</DialogDescription>}
         </DialogHeader>
         <form
           className="space-y-3"
@@ -1628,6 +1722,7 @@ function JournalImportDialog({
                   content_base64: captured.content_base64,
                   reason,
                   request_id: `request-${crypto.randomUUID()}`,
+                  source_upload: true,
                 });
               return journalRequest<JournalProject>("/api/projects", {
                 name,
@@ -1791,12 +1886,23 @@ function JournalImportDialog({
   );
 }
 
-function JournalTemplateSummary({ world, project, check }: {
+function JournalTemplateSummary({ world, project, check, appProjectId }: {
   world: JournalWorld;
   project: JournalProject | null;
   check: JournalCheck | null;
+  appProjectId: string;
 }) {
-  return world.template
-    ? <div data-testid="journal-template-summary"><JournalTemplatePanel world={world} project={project} check={check} /></div>
-    : null;
+  if (!world.template) return null;
+  const revision = check?.template_comparison?.source_sha256;
+  return <div data-testid="journal-template-summary"><JournalTemplatePanel world={world} project={project} check={check}
+    onJump={check && project && typeof revision === "string" ? ({ para_id, label }) => {
+      if (!para_id) return;
+      useMaterialViewerStore.getState().open({
+        projectId: appProjectId, documentId: `docx:${check.project_id}`, title: project.name,
+        kind: "docx", role: "checked", revision,
+        anchor: { kind: "object", id: `paragraph:${para_id}`, label },
+        load: async () => (await loadDocxSource(check.project_id, check.baseline_id)).bytes,
+      });
+    } : undefined} />
+  </div>;
 }

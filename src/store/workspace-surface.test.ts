@@ -10,7 +10,7 @@ import { useWorkspaceSurfaceStore } from "./workspace-surface";
 beforeEach(() => {
   useDocxWorkspaceStore.setState({ request: null, context: null, minimized: false, closingBlocked: false });
   useMaterialAnnotationsStore.getState().close();
-  useWorkspaceSurfaceStore.setState({ active: "files", journalOpen: false, journalBusy: false, journalSidebarTarget: null });
+  useWorkspaceSurfaceStore.setState({ active: "files", journalOpen: false, journalDocument: null, journalBusy: false, journalSidebarTarget: null });
   useSettingsStore.setState({ workspaceHidden: false, assistantOpen: true });
 });
 
@@ -59,4 +59,19 @@ it("keeps journal work and its sidebar host across surface navigation until thei
   workspace.setJournalSidebarTarget(null);
   workspace.setJournalBusy(false);
   expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ journalSidebarTarget: null, journalBusy: false });
+});
+
+it("settles only the journal navigation that finished", () => {
+  const workspace = useWorkspaceSurfaceStore.getState();
+  const earlier = { appProjectId: "paper", manuscriptId: "draft", versionId: "template-one" };
+  const latest = { ...earlier, versionId: "template-two", checkId: "check" };
+  workspace.openJournal(earlier);
+  workspace.openJournal(latest);
+  workspace.settleJournalDocument(earlier);
+  expect(useWorkspaceSurfaceStore.getState().journalDocument).toBe(latest);
+  workspace.settleJournalDocument(latest);
+  expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ active: "journal", journalDocument: null });
+  workspace.openJournal(earlier);
+  workspace.closeJournal();
+  expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ active: "files", journalDocument: null });
 });

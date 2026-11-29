@@ -27,7 +27,10 @@ vi.mock("@/lib/toast", () => ({ notifyError: mocks.notifyError }));
 import enShell from "@/i18n/locales/en/shell.json" with { type: "json" };
 import { TinytexGuards } from "./TinytexGuards";
 import { useEngineStore } from "@/store/engine";
+import { useFilesStore } from "@/store/files";
 import { useTypstToolchainStore } from "@/store/typst-toolchain";
+
+const build = { projectId: "paper", mainDocument: "main.tex", projectRevision: 0, requestGeneration: 1 };
 
 beforeEach(() => {
   mocks.events.clear();
@@ -38,11 +41,12 @@ beforeEach(() => {
   mocks.typstToolchainStatus.mockReset();
   mocks.typstToolchainStatus.mockResolvedValue(null);
   useTypstToolchainStore.setState({ status: null, install: null, loading: false, loadFailed: false });
+  useFilesStore.setState({ projectId: build.projectId });
   useEngineStore.setState({
     installing: true,
     installWaitNoticeOpen: false,
     installWaitNoticeShown: false,
-    compileQueuedDuringInstall: false,
+    queuedCompile: null,
   });
 });
 
@@ -82,7 +86,7 @@ describe("TinytexGuards compile queued during an install", () => {
   it("shows the queued compile notice once per install", async () => {
     render(<TinytexGuards />);
     act(() => {
-      useEngineStore.getState().queueCompileAfterInstall();
+      useEngineStore.getState().queueCompileAfterInstall(build);
     });
     await screen.findByText(enShell.tinytexGuards.wait.title);
     fireEvent.click(screen.getByRole("button", { name: /^OK/ }));
@@ -91,11 +95,11 @@ describe("TinytexGuards compile queued during an install", () => {
     );
     act(() => {
       for (let attempt = 0; attempt < 5; attempt++) {
-        useEngineStore.getState().queueCompileAfterInstall();
+        useEngineStore.getState().queueCompileAfterInstall(build);
       }
     });
     expect(screen.queryByText(enShell.tinytexGuards.wait.title)).toBeNull();
-    expect(useEngineStore.getState().compileQueuedDuringInstall).toBe(true);
+    expect(useEngineStore.getState().queuedCompile?.identity).toEqual(build);
     expect(mocks.notifyError).not.toHaveBeenCalled();
   });
 });

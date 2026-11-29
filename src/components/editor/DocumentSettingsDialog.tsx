@@ -131,7 +131,8 @@ export function DocumentSettingsDialog({ onClose }: Readonly<{ onClose: () => vo
   const [busy, setBusy] = useState(false);
   const [fonts, setFonts] = useState<FontFamilies>({ status: "idle" });
   const live = useRef(true);
-  const variants = useTypstVariantsDraft(projectId, provider.id === "typst" && !!projectId);
+  const supportsVariants = context.engineId === "typst";
+  const variants = useTypstVariantsDraft(projectId, supportsVariants && !!projectId);
   const sharedViewer = useCollabSettingsLocked(projectId);
 
   useEffect(() => {
@@ -186,7 +187,7 @@ export function DocumentSettingsDialog({ onClose }: Readonly<{ onClose: () => vo
     return keys;
   }, [changes, provider]);
   const settingsChanged = Object.keys(changes).length > 0;
-  const variantsChanged = provider.id === "typst" && variants.dirty;
+  const variantsChanged = supportsVariants && variants.dirty;
   const changed = settingsChanged || variantsChanged;
 
   const apply = async () => {
@@ -321,7 +322,7 @@ export function DocumentSettingsDialog({ onClose }: Readonly<{ onClose: () => vo
               {section.fields.map(field)}
             </section>
           ))}
-          {fields && provider.id === "typst" && (
+          {fields && supportsVariants && (
             <section data-testid="document-settings-variants" className="space-y-3">
               <SectionHeading>{t(($) => $.editor.typstVariants.title)}</SectionHeading>
               <p className="text-xs text-muted-foreground">{t(($) => $.editor.typstVariants.intro)}</p>

@@ -21,6 +21,9 @@ pub enum AgentEvent {
         name: String,
         arguments: String,
     },
+    ToolRequestExpired {
+        id: String,
+    },
     ToolOutcome {
         id: String,
         output: String,

@@ -10,7 +10,7 @@ import type { HtmlPreviewSnapshot } from "../../src/lib/notebook-commands";
 import type { ResearchTask } from "../../src/lib/research-tasks";
 import type { AnnotationContext } from "../../src/lib/task-collaboration";
 import { expect, test } from "../fixtures";
-import { clickCompile, createBlankProject, fillTextarea, openRailTab } from "../helpers";
+import { chooseDocxAction, chooseDocxView, clickCompile, createBlankProject, DOCX_VIEW_LABELS, fillTextarea, openRailTab } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
@@ -62,28 +62,6 @@ async function readDocx(page: Page): Promise<DocxDocumentRead> {
   return page.evaluate<DocxDocumentRead>(
     `window.__oleaflyE2EImport('/src/lib/docx-agent-host.ts').then(m => m.DOCX_AGENT_HOST.readDocument())`,
   );
-}
-
-async function chooseDocxView(page: Page, label: string) {
-  const opened = await page.evaluate<boolean>(`(() => {
-    const trigger = document.querySelector('[data-testid="docx-workspace"] [aria-label="Display"]');
-    if (!(trigger instanceof HTMLButtonElement) || trigger.disabled) return false;
-    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-    return true;
-  })()`);
-  if (!opened) throw new Error("The DOCX display selector is unavailable.");
-  await expect.poll(() => page.evaluate<boolean>(
-    `Array.from(document.querySelectorAll('[role="option"]')).some(option => option.textContent?.trim() === ${scriptValue(label)})`,
-  )).toBe(true);
-  const chosen = await page.evaluate<boolean>(`(() => {
-    const option = Array.from(document.querySelectorAll('[role="option"]')).find(
-      item => item.textContent?.trim() === ${scriptValue(label)}
-    );
-    if (!(option instanceof HTMLElement)) return false;
-    option.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    return true;
-  })()`);
-  if (!chosen) throw new Error(`The DOCX view option is unavailable: ${label}`);
 }
 
 async function probeHtmlFrame(page: Page) {
@@ -915,7 +893,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
   expect(change.document.sessionRevision).toBeGreaterThan(mainSession.sessionRevision);
   expect(change.document.savedRevision).toBe(mainSession.savedRevision);
 
-  await chooseDocxView(page, "Version before this session");
+  await chooseDocxView(page, "original");
   await expect(page.getByTestId("docx-original-surface")).toBeVisible();
   await expect(page.getByTestId("docx-editor-surface")).toBeHidden();
   expect((await readDocx(page)).document).toMatchObject({
@@ -924,12 +902,12 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
     dirty: true,
   });
 
-  await chooseDocxView(page, "Stack versions");
+  await chooseDocxView(page, "compare");
   await page.evaluate(`window.__oleaflyE2EImport('/src/store/settings.ts').then(m => m.useSettingsStore.getState().setAssistantOpen(true))`);
   await expect(page.getByTestId("research-assistant")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId("docx-original-surface")).toBeVisible();
   await expect(page.getByTestId("docx-editor-surface")).toBeHidden();
-  await clickText(page, '[data-testid="docx-workspace"] [data-testid="word-surface"]', "Working copy");
+  await clickText(page, '[data-testid="docx-workspace"] [data-testid="word-surface"]', DOCX_VIEW_LABELS.working);
   await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
   await expect(page.getByTestId("docx-original-surface")).toBeHidden();
   expect(await page.evaluate(`(() => {
@@ -947,7 +925,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
     dirty: true,
   });
   await webviewScreenshot(page, testInfo.outputPath("docx-main-shared-surface.png"));
-  await clickText(page, '[data-testid="docx-workspace"] [data-testid="word-surface"]', "Version before this session");
+  await clickText(page, '[data-testid="docx-workspace"] [data-testid="word-surface"]', DOCX_VIEW_LABELS.original);
   expect(await page.evaluate<boolean>(`document.querySelector('[data-testid="word-surface"] [data-word-surface-layer="current"]').inert`)).toBe(true);
   expect((await readDocx(page)).document.sessionId).toBe(mainSession.sessionId);
   const historyContext = await page.evaluate<{ viewed: { role: string }; selectionWriteTarget: unknown }>(
@@ -957,7 +935,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
   expect(historyContext.selectionWriteTarget).toBeNull();
   await webviewScreenshot(page, testInfo.outputPath("docx-main-original-in-front.png"));
 
-  await chooseDocxView(page, "Working copy");
+  await chooseDocxView(page, "working");
   await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
   await expect(page.getByTestId("docx-original-surface")).toBeHidden();
   const followFlowId = "native-word-follow";
@@ -973,7 +951,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
   expect(await applyFollowFormat(18)).toMatchObject({ ok: true });
   await expect(page.getByTestId("workspace-agent-operation")).toContainText("Updating formatting · Completed");
   await expect(page.getByTestId("sidebar-agent-operation")).toContainText("Updating formatting · Completed");
-  await chooseDocxView(page, "Version before this session");
+  await chooseDocxView(page, "original");
   await expect.poll(() => page.evaluate<boolean>(`window.__oleaflyE2EImport('/src/store/agent-workspace.ts').then(m => m.useAgentWorkspaceStore.getState().paused)`)).toBe(true);
   expect(await applyFollowFormat(18.5)).toMatchObject({ ok: true });
   await expect(page.getByTestId("docx-original-surface")).toBeVisible();
@@ -1009,7 +987,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
   );
   expect(cancelledExport.result.status).toBe("cancelled");
   await expect(page.getByTestId("workspace-agent-operation")).toContainText("Cancelled");
-  await chooseDocxView(page, "Working copy");
+  await chooseDocxView(page, "working");
   await clickText(page, '[data-testid="docx-workspace"]', "Annotate whole material");
   await expect(page.getByTestId("material-annotations")).toBeVisible();
   const captured = await page.evaluate<MaterialReference>(`window.__oleaflyE2EImport('/src/store/material-annotations.ts').then(m => {
@@ -1249,7 +1227,7 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
     );
     expect(restoredFormat.paragraph?.font.size).toBe(19);
     expect(restored.paragraphs.some((item) => item.text.startsWith("Updated paragraph"))).toBe(true);
-    await clickText(page, '[data-testid="docx-workspace"]', "Save version");
+    await page.getByTestId("docx-save").click();
     await expect.poll(async () => (await readDocx(page)).document.dirty, { timeout: 60_000 }).toBe(false);
     const saved = (await readDocx(page)).document;
     expect(saved.sessionId).toBe(mainSession.sessionId);
@@ -1278,14 +1256,14 @@ test("DOCX Main keeps one session across Original, Compare, formatting and mater
     }
     const savedExportPath = testInfo.outputPath("word-task-saved.docx");
     await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(savedExportPath)})`);
-    await clickText(page, '[data-testid="docx-workspace"]', "Download DOCX copy");
+    await chooseDocxAction(page, "docx-download");
     await expect.poll(async () => readFile(savedExportPath).then(bytes => bytes.length).catch(() => 0)).toBeGreaterThan(0);
     const downloadedPackage = unzipSync(new Uint8Array(await readFile(savedExportPath)));
     const savedPackage = unzipSync(new Uint8Array(savedSource.bytes));
     expect(new TextDecoder().decode(downloadedPackage["word/document.xml"]))
       .toBe(new TextDecoder().decode(savedPackage["word/document.xml"]));
 
-    await clickText(page, '[data-testid="docx-workspace"]', "Open PDF");
+    await chooseDocxAction(page, "docx-open-pdf");
     await expect.poll(() => page.evaluate<boolean>(`!!document.querySelector('[data-testid="docx-render-preview"] .textLayer span')`), { timeout: 90_000 }).toBe(true);
     const pdfContext = await page.evaluate<DocxWorkspaceContext>(`window.__oleaflyE2EImport('/src/lib/docx-agent-host.ts').then(m => m.getDocxWorkspaceContext())`);
     expect(pdfContext.viewed).toMatchObject({kind: "pdf", role: "result"});

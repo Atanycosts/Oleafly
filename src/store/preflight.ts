@@ -5,6 +5,7 @@ import type { DocumentEngineDescriptor, TexFlavor } from "@/lib/tauri";
 import { buildProjectContext, buildRefsContext, type PreflightContextInput } from "@/lib/preflight-context";
 import { i18n } from "@/i18n";
 import { logError } from "@/lib/log";
+import { resolveEffectiveMainDoc } from "@/lib/tex-root";
 import { engineErrorMessage, useFilesStore } from "@/store/files";
 import { isCompileCheckpointCurrent, useCompileStore } from "@/store/compile";
 import { useIndexStore } from "@/store/project-index";
@@ -19,10 +20,12 @@ export function preflightEngineFor(
   return "unknown";
 }
 
-function contextInput(files: ReturnType<typeof useFilesStore.getState>): PreflightContextInput {
+type FilesState = ReturnType<typeof useFilesStore.getState>;
+
+function contextInput(files: FilesState, mainDoc: string): PreflightContextInput {
   const indexState = useIndexStore.getState();
   return {
-    mainDoc: files.mainDoc,
+    mainDoc,
     treePaths: files.tree.filter((f) => !f.is_dir).map((f) => f.path),
     indexTexts: indexState.texts,
     openTexts: Object.fromEntries(Object.entries(files.files).map(([path, state]) => [path, state.content])),
@@ -30,7 +33,7 @@ function contextInput(files: ReturnType<typeof useFilesStore.getState>): Preflig
   };
 }
 
-function engineNotLoadedMessage(files: ReturnType<typeof useFilesStore.getState>): string {
+function engineNotLoadedMessage(files: FilesState): string {
   if (files.engineError) return engineErrorMessage(files.engineError);
   return i18n.t(($) => $.core.engine.error.stillLoading);
 }
@@ -56,11 +59,22 @@ let preflightSeq = 0;
 
 export type CheckFlags = Record<CheckId, boolean>;
 const NO_FLAGS = Object.fromEntries(CHECK_IDS.map((id) => [id, false])) as CheckFlags;
+const IDLE_RUN = { running: false, runningCheck: null };
+const EMPTY_RESULTS = {
+  ...IDLE_RUN,
+  report: null,
+  pageText: [] as string[],
+  showReader: false,
+  error: null,
+  ran: NO_FLAGS,
+};
+const DEFAULT_OPTIONS = { enabled: null, open: null, submissionProfile: null, anonymousReview: false };
 
 interface PreflightStore {
   report: PreflightReport | null;
   pageText: string[];
   running: boolean;
+  runningCheck: CheckId | "all" | null;
   showReader: boolean;
   error: string | null;
   ran: CheckFlags;
@@ -74,21 +88,14 @@ interface PreflightStore {
   setSubmissionProfile: (profile: SubmissionProfileId) => void;
   setAnonymousReview: (value: boolean) => void;
   toggleReader: () => void;
-  run: () => Promise<void>;
+  run: (check?: CheckId | "all") => Promise<void>;
+  invalidateResults: () => void;
   reset: () => void;
 }
 
-export const usePreflightStore = create<PreflightStore>((set) => ({
-  report: null,
-  pageText: [],
-  running: false,
-  showReader: false,
-  error: null,
-  ran: NO_FLAGS,
-  enabled: null,
-  open: null,
-  submissionProfile: null,
-  anonymousReview: false,
+export const usePreflightStore = create<PreflightStore>((set, get) => ({
+  ...EMPTY_RESULTS,
+  ...DEFAULT_OPTIONS,
 
   setRan: (ran) => set({ ran }),
   setEnabled: (enabled) => set({ enabled }),
@@ -96,29 +103,34 @@ export const usePreflightStore = create<PreflightStore>((set) => ({
   setSubmissionProfile: (submissionProfile) => set({ submissionProfile }),
   setAnonymousReview: (anonymousReview) => set({ anonymousReview }),
   toggleReader: () => set((s) => ({ showReader: !s.showReader })),
-  reset: () =>
-    set({ report: null, pageText: [], running: false, showReader: false, error: null, ran: NO_FLAGS, enabled: null, open: null, submissionProfile: null, anonymousReview: false }),
+  invalidateResults: () => {
+    preflightSeq++;
+    set(EMPTY_RESULTS);
+  },
+  reset: () => {
+    preflightSeq++;
+    set({ ...EMPTY_RESULTS, ...DEFAULT_OPTIONS });
+  },
 
-  run: async () => {
+  run: async (check) => {
     const seq = ++preflightSeq;
-    const pid = useFilesStore.getState().projectId;
-    const stale = () => seq !== preflightSeq || useFilesStore.getState().projectId !== pid;
-    set({ running: true, error: null });
+    const stale = () => seq !== preflightSeq;
+    const files = useFilesStore.getState();
+    set({ running: true, runningCheck: check ?? null, error: null });
     try {
-      const files = useFilesStore.getState();
       if (!files.engineLoaded) {
-        set({ running: false, error: engineNotLoadedMessage(files) });
+        set({ ...IDLE_RUN, error: engineNotLoadedMessage(files) });
         return;
       }
-      const path = files.activePath ?? files.mainDoc;
-      const source = files.files[path]?.content ?? files.files[files.mainDoc]?.content ?? "";
+      const { mainDoc } = resolveEffectiveMainDoc();
+      const path = files.activePath ?? mainDoc;
+      const source = files.files[path]?.content ?? files.files[mainDoc]?.content ?? "";
 
-      const input = contextInput(files);
+      const input = contextInput(files, mainDoc);
       const refs = buildRefsContext(input);
       const project = buildProjectContext(input);
-      const state = usePreflightStore.getState();
-      const profileSource = files.files[files.mainDoc]?.content ?? project.files.find((file) => file.path === files.mainDoc)?.content ?? source;
-      const submissionProfile = state.submissionProfile ?? detectSubmissionProfile(profileSource);
+      const { submissionProfile, anonymousReview } = get();
+      const profileSource = project.files.find((file) => file.path === mainDoc)?.content ?? source;
       const compileState = useCompileStore.getState();
       const { outputIsCurrent, compile } = compileInputFor(compileState);
 
@@ -128,7 +140,7 @@ export const usePreflightStore = create<PreflightStore>((set) => ({
       const typst =
         sourceProfile === "typst"
           ? await import("@/store/preflight-typst").then(({ typstPreflightInputs }) =>
-              typstPreflightInputs(pid, project, files.engine),
+              typstPreflightInputs(files.projectId, project, files.engine),
             )
           : null;
       if (stale()) return;
@@ -139,35 +151,55 @@ export const usePreflightStore = create<PreflightStore>((set) => ({
         project: typst?.project ?? project,
         ...(typst ? { sourceRules: typst.sourceRules, typstVersion: typst.typstVersion } : {}),
         compile,
-        submissionProfile,
-        anonymousReview: state.anonymousReview,
+        submissionProfile: submissionProfile ?? detectSubmissionProfile(profileSource),
+        anonymousReview,
         engine,
       };
-      const produce = async (): Promise<{ report: PreflightReport; pageText: string[] } | null> => {
-        if (!bytes) {
-          const report = runPreflight(common);
-          if (stale()) return null;
-          return { report, pageText: [] };
-        }
-        const { extractForPreflight } = await import("@oleafly/preflight/pdf-extract");
-        const ex = await extractForPreflight(bytes);
-        if (stale()) return null;
-        const report = runPreflight({
-          ...common,
-          pages: ex.pages,
-          meta: { lang: ex.lang, title: ex.title, tagged: ex.tagged },
-          extraction: ex.extraction,
-          readerText: ex.pageText.join("\n"),
-          struct: ex.struct,
-          facts: ex.facts,
-        });
-        return { report, pageText: ex.pageText };
-      };
-      const produced = await produce();
-      if (produced) set({ report: produced.report, pageText: produced.pageText, running: false });
+      if (!bytes) {
+        set({ ...IDLE_RUN, report: runPreflight(common), pageText: [], showReader: false });
+        return;
+      }
+      const { extractForPreflight } = await import("@oleafly/preflight/pdf-extract");
+      if (stale()) return;
+      const extracted = await extractForPreflight(bytes);
+      if (stale()) return;
+      const report = runPreflight({
+        ...common,
+        pages: extracted.pages,
+        meta: { lang: extracted.lang, title: extracted.title, tagged: extracted.tagged },
+        extraction: extracted.extraction,
+        readerText: extracted.pageText.join("\n"),
+        struct: extracted.struct,
+        facts: extracted.facts,
+      });
+      set({ ...IDLE_RUN, report, pageText: extracted.pageText });
     } catch (e) {
-      if (!stale()) set({ running: false, error: String(e) });
+      if (!stale()) set({ ...IDLE_RUN, error: String(e) });
       void logError("preflight", e);
     }
   },
 }));
+
+function preflightEngineChanged(files: FilesState, previous: FilesState): boolean {
+  const { engine } = files;
+  const before = previous.engine;
+  return files.engineLoaded !== previous.engineLoaded ||
+    files.engineError !== previous.engineError ||
+    engine.id !== before.id ||
+    engine.tex_flavor !== before.tex_flavor ||
+    engine.capabilities.source_preflight_profile !== before.capabilities.source_preflight_profile ||
+    engine.typst_resolved?.version !== before.typst_resolved?.version;
+}
+
+let effectiveMainDoc = resolveEffectiveMainDoc().mainDoc;
+useFilesStore.subscribe((files, previous) => {
+  const mainDoc = resolveEffectiveMainDoc().mainDoc;
+  const mainChanged = mainDoc !== effectiveMainDoc;
+  effectiveMainDoc = mainDoc;
+  const preflight = usePreflightStore.getState();
+  if (files.projectId !== previous.projectId) {
+    preflight.reset();
+  } else if (mainChanged || preflightEngineChanged(files, previous)) {
+    preflight.invalidateResults();
+  }
+});

@@ -472,15 +472,16 @@ fn renderer_origin(
 
 fn format_read_query_properties() -> Value {
     json!({
-        "kind":{"type":"string","enum":["overview","paragraphs","styles","objects","nodes"]},"paragraph_ref":{"type":"string"},"part":{"type":"string"},
+        "kind":{"type":"string","enum":["overview","paragraphs","styles","objects","nodes","review"]},"paragraph_ref":{"type":"string"},"part":{"type":"string"},
         "object_kind":{"type":"string"},"role":{"type":"string"},"style_id":{"type":"string"},"object_id":{"type":"string"},"text":{"type":"string"},
         "text_offset":{"type":"integer","minimum":0},"text_limit":{"type":"integer","minimum":1,"maximum":16000},
         "path":{"type":"array","items":{"type":"integer","minimum":0}},"namespace_uri":{"type":"string"},"local_name":{"type":"string"},
+        "node_address":crate::journal_workbench::format::node_address_schema(&["xml-element-path-1"]),
         "attribute":{"type":"object","properties":{
             "namespace_uri":{"type":"string"},"local_name":{"type":"string"},"value":{"type":"string"}
         },"required":["local_name"],"additionalProperties":false},
         "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50},
-        "expected_revision":{"type":"integer","minimum":0}
+        "expected_revision":{"type":"integer","minimum":0},"expected_source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}
     })
 }
 
@@ -505,6 +506,18 @@ fn validate_format_read_query(query: Option<&Value>) -> Result<(), String> {
             "Read one to fifty format objects from non-negative offset and revision values.".into(),
         );
     }
+    if query.get("expected_source_sha256").is_some_and(|value| {
+        value.as_str().is_none_or(|hash| {
+            hash.len() != 64
+                || !hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        })
+    }) {
+        return Err(
+            "expected_source_sha256 must be a lowercase 64-character SHA-256 hex digest.".into(),
+        );
+    }
     Ok(())
 }
 
@@ -517,7 +530,7 @@ impl ApplicationTools for DocxTools {
         let mut tools = vec![
             ToolMeta::new(
                 "get_docx_workspace_context",
-                "Read the viewed material separately from this task's bound writable Word session. History and evidence selections are reference data. Only selectionWriteTarget is a verified current write address.",
+                "Refresh the viewed material and the task's bound Word working copy. Only use selectionWriteTarget for a selected passage if present. Originals, history and evidence are read-only.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
@@ -527,7 +540,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "prepare_docx_fonts",
-                "Prepare exact fonts for this task's bound working copy using the application's existing font download and refresh services. Returns actual availability and measurement state.",
+                "Refresh local fonts for the bound Word working copy. Does not download fonts, change declared fonts, or verify journal requirements.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
@@ -537,15 +550,17 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "list_docx_documents",
-                "List this task's explicitly bound live DOCX working copy. Read, format, apply, save and recheck operate on this same session. No other open documents are exposed.",
+                "List the task's bound Word working copy and its live and saved revisions. Other open documents are not exposed.",
                 schema(json!({}), &[]),
             ),
             ToolMeta::new(
                 "read_docx_document",
-                "Read a bounded paragraph page from this task's bound live DOCX session. text is display text and ranges use whole-paragraph modelText UTF-16 offsets. Each paragraph carries the route that continues its own modelText window. Math payloads expose readableMath and diagnostics rather than an image; drawing objects and fields with one embedded-image route carry read_docx_image when their pixels are available. Continue metadata with next_query, and use the returned text, atom and payload continuation fields for the exact modelText window. The live session may contain unsaved user edits.",
+                "Read live DOCX body text and separate read-only fields, equations (readableMath), drawings, notes and comments. Use modelText UTF-16 offsets for edits. For a reference, reuse reference.start.read or reference.end.read; for more text or object data, pass next_query unchanged. Use the attached read_docx_image route for pixels. See read_docx_format overview for coverage gaps.",
                 schema(
                     json!({
                         "session_id":{"type":"string"},"offset":{"type":"integer","minimum":0},
+                        "paragraph_ref":{"type":"string","minLength":1},
+                        "read_version":{"type":"string","minLength":1},
                         "limit":{"type":"integer","minimum":1,"maximum":50},
                         "expected_revision":{"type":"integer","minimum":0},
                         "text_offset":{"type":"integer","minimum":0},
@@ -558,7 +573,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "read_docx_image",
-                "Read the current embedded PNG, JPEG or GIF referenced by one DrawingML or VML drawing, or by a field whose payload contains one embedded-image route, in this task's bound live DOCX. Supply exactly the paragraph_ref, object_ref and expected_revision attached to that read_docx_image route. Arbitrary media paths and external images are refused. Document/source identity and image metadata travel as text; pixels travel as a separate image content part. This does not edit, save or export the document.",
+                "Inspect a drawing or field's embedded PNG, JPEG or GIF. Pass the read_docx_image arguments returned by read_docx_document unchanged; file paths and external images are not accepted. Pixels are returned separately from metadata.",
                 schema(
                     json!({
                         "session_id":{"type":"string"},
@@ -586,7 +601,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "write_docx_equation",
-                "Compile one LaTeX equation body with explicit math macro context into editable Word math. Insert at an exact modelText UTF-16 offset, or replace one math object with object_ref and expected_fingerprint. Replacement cannot include offset. Use adopt_source only for explicit adoption of an absent or externally changed source. Whole documents, algorithms, labels and numbering commands are refused. Conversion diagnostics are preserved. Save separately.",
+                "Write one editable Word equation. Pass only the LaTeX math body (no delimiters, labels or numbering); put any custom declarations in macros. Insert at a modelText UTF-16 offset, or replace with object_ref and expected_fingerprint, not both. Use adopt_source only when explicitly replacing an equation with missing or externally changed LaTeX source. This does not save.",
                 schema(json!({
                     "session_id":{"type":"string"},
                     "paragraph_ref":{"type":"string","minLength":1},
@@ -632,7 +647,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "read_docx_format",
-                "Read system-parsed Word text, structure, styles and effective formatting. Begin with overview for the document directory and reading routes, then page paragraphs, styles or objects. Paragraph modelText provides absolute UTF-16 font-range offsets with fields as U+FFFC. The live session and saved baseline are distinct.",
+                "Read live Word formatting. Use overview for coverage, paragraphs with paragraph_ref for effective formatting, and styles with style_id for the definition and display name. Pass nextQuery unchanged as query. modelText uses UTF-16 offsets; fields count as one U+FFFC. For an exact node use node_address without part or path. XML evidence is not a write address. Use review for fields, cross-references and numbering to check in Word/WPS; it does not update them.",
                 schema(
                     json!({
                         "query":{"type":"object","properties":format_read_query_properties(),"additionalProperties":false}
@@ -640,6 +655,7 @@ impl ApplicationTools for DocxTools {
                     &[],
                 ),
             ),
+            crate::journal_workbench::tools::docx_template_styles::task_definition(),
             ToolMeta::new(
                 "apply_docx_format",
             "Apply formatting to a paragraph, exact font range, frame or containing section/table/row/cell in the bound live DOCX at expected_revision. Scope defaults to paragraph. Use only fields for the selected scope. Styles must already exist. Save separately.",
@@ -721,7 +737,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "import_docx_template_styles",
-                "Import selected style definitions and their style/numbering dependencies from an explicit retained Word template into this bound live DOCX. Existing styles are preserved. Resolve each returned styleIdMap value using read_docx_format kind styles with style_id, then apply its exact name with paragraph.style; paragraph.style uses w:name, not w:styleId. Source theme fonts and stored color fallbacks become explicit; document defaults and the whole theme are not copied, so unspecified values use target defaults. Read effective formatting after applying. One undoable transaction; save separately.",
+                "Import styles and their style/numbering dependencies from an exact template version without overwriting existing styles. Resolve returned styleIdMap values with read_docx_format (styles, style_id); set paragraph.style to the exact display name, not the ID. Import resolves theme fonts and uses stored color fallbacks, but does not copy the whole theme or document defaults. Check effective formatting after applying. Import does not assign styles or save.",
                 schema(json!({
                     "template":{"type":"string","minLength":1},
                     "style_ids":{"type":"array","minItems":1,"maxItems":100,"uniqueItems":true,"items":{"type":"string","minLength":1}},
@@ -730,7 +746,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "save_docx_document",
-                "Save the bound live Word document through the same fixed save and recovery chain as the user. Supply its current session revision. Returns the exact new Workbench baseline and source hash. To check or recheck this saved document against a template, use check_docx_template with its explicit template world. Use export_docx_document when the task requests an exported copy. Author inputs stay read only.",
+                "Save the specified live revision as a retained working-copy version; the original stays read-only. Follow reviewRead, if returned, for fields, cross-references and numbering to check in Word/WPS. Saving does not update them.",
                 schema(
                     json!({
                         "expected_revision":{"type":"integer","minimum":0}
@@ -740,7 +756,7 @@ impl ApplicationTools for DocxTools {
             ),
             ToolMeta::new(
                 "check_docx_template",
-                "Check or recheck the task's bound live Word document (DOCX) against an explicitly selected retained template world. Save current edits first with save_docx_document. Supply that world version as template; this route uses the DOCX task binding and does not require journal_bind or a retained journal-task input. Returns the actual check tied to the exact saved manuscript and world versions.",
+                "Check the bound Word working copy against an exact template version ID. Save pending edits first. Follow the receipt's read routes to inspect results without running another check. No separate journal_bind is required.",
                 schema(
                     json!({
                         "template":{"type":"string","minLength":1}
@@ -814,6 +830,8 @@ impl ApplicationTools for DocxTools {
 #[serde(deny_unknown_fields)]
 struct Read {
     session_id: Option<String>,
+    paragraph_ref: Option<String>,
+    read_version: Option<String>,
     #[serde(default)]
     offset: usize,
     limit: Option<usize>,
@@ -844,11 +862,44 @@ impl ReadImage {
 }
 
 impl Read {
+    fn validate(&self, bound_session_id: &str) -> Result<(), String> {
+        if self
+            .session_id
+            .as_deref()
+            .is_some_and(|id| id != bound_session_id)
+            || !(1..=50).contains(&self.limit.unwrap_or(20))
+            || self.text_offset.is_some() != self.text_limit.is_some()
+            || self
+                .text_limit
+                .is_some_and(|limit| !(1..=8000).contains(&limit))
+            || self.atom_offset.is_some() && self.text_offset.is_none()
+            || self.payload_offset.is_some() && self.atom_offset.is_none()
+        {
+            return Err("Read one to fifty DOCX paragraphs, with an optional UTF-16 text window, from the bound session.".into());
+        }
+        if self.read_version.as_ref().is_some_and(|version| {
+            version.trim().is_empty()
+                || self.session_id.is_none()
+                || self.expected_revision.is_none()
+        }) || self.paragraph_ref.as_ref().is_some_and(|reference| {
+            reference.trim().is_empty() || self.offset != 0 || self.read_version.is_none()
+        }) {
+            return Err("Use the returned paragraph read arguments unchanged, including session_id, expected_revision and read_version. Do not set a nonzero offset.".into());
+        }
+        Ok(())
+    }
+
     fn renderer_arguments(&self) -> Value {
         let mut arguments = serde_json::Map::from_iter([
             ("offset".into(), json!(self.offset)),
             ("limit".into(), json!(self.limit.unwrap_or(20))),
         ]);
+        if let Some(value) = &self.paragraph_ref {
+            arguments.insert("paragraph_ref".into(), json!(value));
+        }
+        if let Some(value) = &self.read_version {
+            arguments.insert("read_version".into(), json!(value));
+        }
         if let Some(value) = self.expected_revision {
             arguments.insert("expected_revision".into(), json!(value));
         }
@@ -1243,6 +1294,19 @@ impl DocxTools {
         let bound = store
             .docx_task_binding(&self.task.project_id, &self.task.task_id)?
             .ok_or("Bind this task to a DOCX working copy from the document's task panel first.")?;
+        if name == crate::journal_workbench::tools::docx_template_styles::TOOL {
+            let query = serde_json::from_value(args).map_err(|error| error.to_string())?;
+            let workbench = self
+                .app
+                .state::<crate::journal_workbench::JournalWorkbenchState>();
+            return crate::journal_workbench::tools::docx_template_styles::read(
+                &workbench,
+                &bound.workbench_project_id,
+                &bound.session_id,
+                query,
+            )
+            .await;
+        }
         let mut arguments = args.clone();
         let operation = match name {
             "get_docx_workspace_context"
@@ -1267,20 +1331,7 @@ impl DocxTools {
             "read_docx_document" => {
                 let read: Read =
                     serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
-                if read
-                    .session_id
-                    .as_ref()
-                    .is_some_and(|id| id != &bound.session_id)
-                    || !(1..=50).contains(&read.limit.unwrap_or(20))
-                    || read.text_offset.is_some() != read.text_limit.is_some()
-                    || read
-                        .text_limit
-                        .is_some_and(|limit| !(1..=8000).contains(&limit))
-                    || read.atom_offset.is_some() && read.text_offset.is_none()
-                    || read.payload_offset.is_some() && read.atom_offset.is_none()
-                {
-                    return Err("Read one to fifty DOCX paragraphs, with an optional UTF-16 text window, from the bound session.".into());
-                }
+                read.validate(&bound.session_id)?;
                 arguments = read.renderer_arguments();
                 "read"
             }
@@ -1790,6 +1841,26 @@ mod tests {
     fn docx_read_arguments_omit_unset_optional_fields() {
         let read: Read = serde_json::from_value(json!({})).unwrap();
         assert_eq!(read.renderer_arguments(), json!({"offset": 0, "limit": 20}));
+    }
+
+    #[test]
+    fn docx_reference_read_requires_the_same_session_and_version() {
+        let route = json!({
+            "session_id": "bound", "paragraph_ref": "p2", "expected_revision": 3,
+            "read_version": "package-version", "text_offset": 42, "text_limit": 320
+        });
+        let read: Read = serde_json::from_value(route.clone()).unwrap();
+        assert!(read.validate("bound").is_ok());
+        assert!(read.validate("other").is_err());
+        assert_eq!(read.renderer_arguments()["paragraph_ref"], "p2");
+        assert_eq!(read.renderer_arguments()["read_version"], "package-version");
+        assert_eq!(read.renderer_arguments()["expected_revision"], 3);
+        for field in ["session_id", "expected_revision", "read_version"] {
+            let mut unbound = route.clone();
+            unbound.as_object_mut().unwrap().remove(field);
+            let read: Read = serde_json::from_value(unbound).unwrap();
+            assert!(read.validate("bound").is_err(), "{field}");
+        }
     }
 
     #[test]
@@ -2699,6 +2770,41 @@ mod tests {
         for revision in [json!(-1), json!(1.5), json!("2")] {
             let read: FormatRead =
                 serde_json::from_value(json!({"query":{"expected_revision":revision}})).unwrap();
+            assert!(validate_format_read_query(read.query.as_ref()).is_err());
+        }
+    }
+
+    #[test]
+    fn format_read_query_accepts_review_and_a_pinned_lowercase_hash() {
+        let properties = format_read_query_properties();
+        assert_eq!(
+            properties["kind"]["enum"],
+            json!([
+                "overview",
+                "paragraphs",
+                "styles",
+                "objects",
+                "nodes",
+                "review"
+            ])
+        );
+        assert_eq!(
+            properties["expected_source_sha256"],
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$"})
+        );
+        let read: FormatRead = serde_json::from_value(json!({"query":{
+            "kind":"review","expected_source_sha256":"ab".repeat(32)
+        }}))
+        .unwrap();
+        assert!(validate_format_read_query(read.query.as_ref()).is_ok());
+        for hash in [
+            json!("A".repeat(64)),
+            json!("a".repeat(63)),
+            json!("g".repeat(64)),
+            json!(7),
+        ] {
+            let read: FormatRead =
+                serde_json::from_value(json!({"query":{"expected_source_sha256":hash}})).unwrap();
             assert!(validate_format_read_query(read.query.as_ref()).is_err());
         }
     }

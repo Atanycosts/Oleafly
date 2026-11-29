@@ -7,8 +7,8 @@ import {
   readFileContent,
   writeFileContent,
   createFile,
-  deleteFile,
-  renameFile as renameFileCmd,
+  agentDeleteFile,
+  agentRenameFile as agentRenameFileCmd,
   listFiles,
   searchProject,
   compileIsolated,
@@ -22,12 +22,14 @@ import {
   createOleaflyTools as createOleaflyToolsCore,
   createFigureTools as createFigureToolsCore,
   type AiToolsHost,
+  type DocxToolsOptions,
   type ProjectIndexView,
   type ConfirmFn,
   type TypstFigureRender,
 } from "@oleafly/ai-tools";
 import { figureToolEngine } from "@/lib/document-engine";
 import { useFilesStore, type OpenFileOptions } from "@/store/files";
+import { isBinaryProjectPath, isReadOnlyProjectPath } from "@/lib/project-paths";
 import { codedSaveFailure } from "@/store/save-flush-error";
 import { projectFolderIsReadOnly, readOnlyFolderMessageInEnglish } from "@/store/folder-access";
 import { refreshOpenFilesFromDisk } from "@/lib/external-file-changes";
@@ -90,6 +92,13 @@ async function readToolFile(projectId: string, path: string): Promise<string> {
   toolReads.set(toolReadKey(projectId, path), text);
   return text;
 }
+
+const readEditorBuffer: NonNullable<AiToolsHost["readEditorBuffer"]> = (projectId, path) => {
+  const files = useFilesStore.getState();
+  if (files.projectId !== projectId || !files.openTabs.includes(path) ||
+      isBinaryProjectPath(path) || isReadOnlyProjectPath(path, files.manifestHome, files.tree)) return null;
+  return files.files[path] ?? null;
+};
 
 async function prepareExternalMutation(projectId: string): Promise<number> {
   forgetToolReads(projectId);
@@ -325,13 +334,13 @@ const HOST: AiToolsHost = {
   },
   deleteFile: async (projectId, path, expectedGeneration) => {
     assertFolderWritable(projectId);
-    const result = await deleteFile(projectId, path, expectedGeneration);
+    const result = await agentDeleteFile(projectId, path, expectedGeneration);
     recordMutationResult(projectId, result);
     return result;
   },
   renameFile: async (projectId, from, to, expectedGeneration) => {
     assertFolderWritable(projectId);
-    const path = await renameFileCmd(projectId, from, to, "error", expectedGeneration);
+    const path = await agentRenameFileCmd(projectId, from, to, "error", expectedGeneration);
     const generation = await projectMutationGeneration(projectId).catch(() => null);
     if (generation !== null) {
       useFilesStore.getState().recordMutationGeneration(projectId, generation);
@@ -479,13 +488,15 @@ export function initAiPdfCaptureFlag(): void {
 
 export function createOleaflyTools(opts?: {
   confirm?: ConfirmFn;
+  confirmDocx?: DocxToolsOptions["confirmDocx"];
   onImage?: (dataUrl: string) => void;
   imageSupported?: boolean;
   mutationAllowed?: () => boolean;
   runId?: () => string | null;
   signal?: AbortSignal;
+  editorReads?: boolean;
 }) {
-  const core = createOleaflyToolsCore(HOST, {
+  const core = createOleaflyToolsCore(opts?.editorReads ? { ...HOST, readEditorBuffer } : HOST, {
     ...opts,
     resolveExecCwd: agentExecCwd,
     authorizeExec: async (projectId, command, runIdOverride) => {

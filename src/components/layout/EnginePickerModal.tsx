@@ -41,9 +41,7 @@ const LEVEL_DOT: Record<ImportCompatFinding["level"], string> = {
 export function EnginePickerModal() {
   const { t } = useTranslation(["common", "shell", "errors"]);
   const displayPath = useDisplayPath();
-  const open = useEnginePickerStore((s) => s.open);
-  const source = useEnginePickerStore((s) => s.source);
-  const findings = useEnginePickerStore((s) => s.findings);
+  const request = useEnginePickerStore((s) => s.request);
   const close = useEnginePickerStore((s) => s.close);
 
   const projectId = useFilesStore((s) => s.projectId);
@@ -60,8 +58,9 @@ export function EnginePickerModal() {
   const ensureLoaded = useEngineStore((s) => s.ensureLoaded);
   const install = useEngineStore((s) => s.install);
 
-  const [switching, setSwitching] = useState(false);
+  const [switchingRequest, setSwitchingRequest] = useState<typeof request>(null);
   const titleId = useId();
+  const open = request !== null && request.projectId === projectId;
 
   useEffect(() => {
     if (open) void ensureLoaded();
@@ -69,6 +68,12 @@ export function EnginePickerModal() {
 
   if (!open) return null;
 
+  const { source, findings } = request;
+  const switching = switchingRequest === request;
+  const current = () =>
+    useEnginePickerStore.getState().request === request && useFilesStore.getState().projectId === projectId;
+  const dismiss = () => close(request);
+  const finishSwitch = () => setSwitchingRequest((active) => active === request ? null : active);
   const hasSystemTex = !!info?.latexmk;
   const alreadyLatexmk = engineId === "latexmk";
   const fixable = findings.filter((finding) => latexmkFixesFinding(finding.id));
@@ -77,8 +82,9 @@ export function EnginePickerModal() {
 
   const reportSwitchFailure = (scope: string, error: unknown, message: string) => {
     void logError(scope, error);
+    if (!current()) return;
     toast.errorUnique(
-      engineSwitchToastKey(projectId ?? ""),
+      engineSwitchToastKey(request.projectId),
       decodeAppError(error) ? describeError(error) : message,
     );
   };
@@ -94,15 +100,15 @@ export function EnginePickerModal() {
   };
 
   const pinLatexmk = async (afterInstall: boolean) => {
-    setSwitching(true);
+    if (!current()) return;
+    setSwitchingRequest(request);
     let engineSwitched = false;
     try {
       await setEngine("latexmk", needsPdflatex ? "pdflatex" : null);
-      const selected = useFilesStore.getState();
-      if (selected.projectId !== projectId || selected.engine.id !== "latexmk") return;
+      if (!current() || useFilesStore.getState().engine.id !== "latexmk") return;
       engineSwitched = true;
       const allowed = !needsShellEscape || (await allowShellEscape());
-      if (useFilesStore.getState().projectId !== projectId) return;
+      if (!current()) return;
       const engineName = needsPdflatex
         ? t(($) => $.shell.enginePicker.engineNames.pdflatexViaLatexmk)
         : t(($) => $.shell.enginePicker.engineNames.latexmk);
@@ -114,7 +120,7 @@ export function EnginePickerModal() {
       } else {
         toast.success(t(($) => $.shell.enginePicker.switched, { engine: engineName }));
       }
-      close();
+      dismiss();
       if (source === "compile-failure" && allowed) void recompileWithPreview();
     } catch (error) {
       if (engineSwitched) {
@@ -131,24 +137,26 @@ export function EnginePickerModal() {
         );
       }
     } finally {
-      setSwitching(false);
+      finishSwitch();
     }
   };
 
   const recompileHere = async () => {
     const blocked = needsShellEscape && !useFilesStore.getState().engine.allow_shell_escape;
     if (blocked) {
-      setSwitching(true);
+      setSwitchingRequest(request);
       const allowed = await applyShellEscape(true);
-      setSwitching(false);
-      if (!allowed) return;
+      finishSwitch();
+      if (!allowed || !current()) return;
     }
-    close();
+    dismiss();
     void recompileWithPreview();
   };
 
-  const chooseSystemTex = () =>
-    useFilesStore.getState().engine.id === "latexmk" ? recompileHere() : pinLatexmk(false);
+  const chooseSystemTex = () => {
+    if (!current()) return;
+    return useFilesStore.getState().engine.id === "latexmk" ? recompileHere() : pinLatexmk(false);
+  };
 
   const installThenPin = async () => {
     await install();
@@ -158,7 +166,8 @@ export function EnginePickerModal() {
   };
 
   const keepTectonic = async () => {
-    if (projectId) dismissEngineHint(projectId, findings);
+    if (!current()) return;
+    dismissEngineHint(request.projectId, findings);
     void import("@/store/compile").then(({ useCompileStore }) => {
       const { offer, dismissOffer } = useCompileStore.getState();
       if (offer?.kind === "engine-gap" && offer.projectId === projectId) dismissOffer();
@@ -174,7 +183,7 @@ export function EnginePickerModal() {
         );
       }
     }
-    close();
+    dismiss();
   };
 
   const tinytexActionLabel = () => {
@@ -258,7 +267,7 @@ export function EnginePickerModal() {
   return (
     <ModalShell
       open
-      onClose={close}
+      onClose={dismiss}
       closeLabel={t(($) => $.common.actions.close)}
       layer="nested"
       width="lg"

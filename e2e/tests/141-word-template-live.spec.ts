@@ -7,7 +7,7 @@ import type { DocxActivityPage } from "../../src/lib/docx-task-activity";
 import type { JournalProject, JournalState, JournalWorld, JournalCheck } from "../../src/lib/journal-workbench";
 import type { ResearchTask, TaskTranscriptPage, TaskTranscriptEvent } from "../../src/lib/research-tasks";
 import { test, expect } from "../fixtures";
-import { createBlankProject, openRailTab, waitLong, type Page } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong, type Page } from "../helpers";
 import { scriptValue } from "../script-value";
 
 const enabled = process.env.OLEAFLY_WORD_TEMPLATE_LIVE === "1";
@@ -243,14 +243,14 @@ test("real Sol repairs a title and section columns from retained Word template f
     await page.fill('[role="dialog"] input:not([type="file"])', `Controlled English ${Date.now()}`);
     await page.setInputFiles('[role="dialog"] input[type="file"]', [{ name: "controlled-english.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: damagedBytes }]);
     await page.click('[role="dialog"] button[type="submit"]'); await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-    await panel.getByText("Edit DOCX working copy", { exact: true }).click();
+    await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then(r=>r.document.dirty,()=>null), {timeout:120_000}).toBe(false);
     const before = await live(page);
     report.before = before.document;
     expect(before.document.sourceSha256).toBe(hash(damagedBytes));
     const initialLivePath = resolve(run!, 'word-live-initial-export.docx');
     await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(initialLivePath)})`);
-    await click(page, '[data-testid="docx-workspace"]', 'Download DOCX copy');
+    await chooseDocxAction(page, "docx-download");
     await expect.poll(async () => { try { return (await readFile(initialLivePath)).length; } catch { return 0; } }, { timeout: 60_000 }).toBeGreaterThan(0);
     const initialLiveBytes = await readFile(initialLivePath);
     report.initialLiveExport = { sourceSha256: hash(initialLiveBytes), path: initialLivePath, normalization: control('initial', damagedPath, normalizedPath, initialLivePath) };
@@ -317,7 +317,7 @@ test("real Sol repairs a title and section columns from retained Word template f
     const savedPath = resolve(run!,"word-live-repaired.docx"); await writeFile(savedPath,savedBytes);
     report.xmlVerification = control("verify",initialLivePath,normalizedPath,savedPath);
     await click(page,'[data-testid="docx-workspace"]',"Close"); await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
-    await panel.getByText("Edit DOCX working copy",{exact:true}).click();
+    await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(()=>live(page).then(r=>r.document.sourceSha256,()=>null),{timeout:120_000}).toBe(after.document.sourceSha256);
     expect((await live(page)).document.dirty).toBe(false);
     await page.screenshot({path:resolve(run!,"word-template-live-reopened.png")});

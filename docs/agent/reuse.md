@@ -110,8 +110,8 @@ HarfBuzz 初始化的 top-level await 复用 `vite-plugin-top-level-await@1.6.0`
 Workbench 复用既有 source/world/baseline/check/artifact/evidence 存储，分页 findings 与大 world 引用沿已有工具表面读取。
 这套复用覆盖原始事实和有依据的有效格式比较，不把保留 XML 等同于全部 OOXML 渲染语义已实现。
 字体解析复用公开 `defineFontResolver`／`useFonts`／`setFonts`，下载复用应用既有字体包服务和缓存。
-按准确族、字重与 style 返回实际字节及 hash，不再接入跨族替代或近似 face。
-现有 fontdb、skrifa 用于字体识别，不新增字体转换器；无法直接交给内核的 TTC／可变字体如实缺失。
+精确解析按族、字重与 style 返回实际字节及 hash；用户选用的跨族映射仅用于当前工作稿预览。
+现有 fontdb、skrifa 用于字体识别，不新增字体转换器；仅有 TTC／可变字体的家族报告为已安装但不受支持。
 期刊要求和下载后的实际字体分别核对，当前边界见[架构](architecture.md#当前接入范围2026-11-11)。
 同一发布源码的 [`semantic-layout.ts`](https://github.com/eigenpal/docx-editor/blob/86869eedede5b793c910be804db6280b036b0b50/packages/core/src/layout/semantic-layout.ts#L831)
 原版只在单栏节启用段落 frame；
@@ -185,9 +185,9 @@ EigenPal 已安装的 2.36.0 发布源码和调查时 main
 这些上游机制不能直接满足本项目的准确字体策略。
 
 GitHub 的可复用入口是 Fontist 的固定配方和官方包提取流程，已下载实际包核对以下路径。
-调查已进入应用接入：宋体、黑体和楷体选用下表 HTTPS Office 包，等线选用独立 HTTPS 包。
-沿原下载／缓存机制增加指定成员提取，准确家族规则触发获取后在同一编辑会话刷新；
-应用缓存也供给保存后的 LibreOffice 私有 profile。实际原生验收范围由[当前状态](status.md#docx-准确字体获取2026-11-13)拥有。
+宋体、黑体和楷体选用下表 HTTPS Office 包，等线选用独立 HTTPS 包。设置中的显式安装沿原下载／缓存机制提取指定成员，
+完成后刷新同一编辑会话；应用缓存也供给保存后的 LibreOffice 私有 profile。
+原生验收范围见[当时的记录](status.md#docx-准确字体获取2026-11-13)，当前 Word 的提示与安装策略见[按需安装](status.md#docx-字体探测与按需安装2026-11-25)。
 
 | 来源与固定配方 | 实际取得的字体 | 本轮核验与边界 |
 | --- | --- | --- |

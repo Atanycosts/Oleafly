@@ -3,6 +3,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en/editor.json" with { type: "json" };
+import { LATEX_ENGINE } from "@/lib/document-engine";
+import { useFilesStore } from "@/store/files";
 
 const opener = vi.hoisted(() => ({ openTypstPackages: vi.fn() }));
 
@@ -21,11 +23,12 @@ vi.mock("@/features/image-to-latex", () => ({
   imageToLatex: vi.fn(async () => {}),
 }));
 
-import { TypstToolbar } from "./TypstToolbar";
+import { EditorToolbar } from "./EditorToolbar";
 
 describe("TypstToolbar packages button", () => {
   it("opens the Typst packages browser", () => {
-    render(<TypstToolbar />);
+    useFilesStore.setState({ engineLoaded: true, activePath: "main.typ", engine: { ...LATEX_ENGINE, id: "typst", source_format: "typst", source_extensions: ["typ"] } });
+    render(<EditorToolbar profile="typst" mode="code" />);
     fireEvent.click(screen.getByRole("button", { name: en.toolbar.typstPackages }));
     expect(opener.openTypstPackages).toHaveBeenCalledOnce();
   });

@@ -480,13 +480,13 @@ describe("DOCX request cancellation", () => {
     });
     expect(confirm).toHaveBeenNthCalledWith(1, {
       tool: "prepare_docx_fonts",
-      summary: "Refresh fonts for DOCX session s1",
-      path: "DOCX#s1",
+      summary: "Refresh fonts for the Word working copy",
+      docxTarget: { sessionId: "s1" },
     });
     expect(confirm).toHaveBeenNthCalledWith(2, {
       tool: "export_docx_document",
-      summary: "Export DOCX session s1",
-      path: "DOCX#s1",
+      summary: "Export the Word working copy",
+      docxTarget: { sessionId: "s1" },
     });
     expect(prepareFonts).not.toHaveBeenCalled();
     expect(exportDocument).not.toHaveBeenCalled();

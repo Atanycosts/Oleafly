@@ -39,7 +39,7 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
   const text = docxText.taskActivity;
   const editorText = tEditor(($) => $.editor.agentWorkspace, { returnObjects: true });
   const operationLabels: Record<string, string> = {
-    read: editorText.read, read_format: editorText.readFormat, replace_range: editorText.edit,
+    read: editorText.read, read_format: editorText.readFormat, replace_range: editorText.edit, write_equation: editorText.editEquation,
     format: editorText.format,
     format_batch: editorText.format, import_styles: editorText.importStyles,
     apply: editorText.edit, save: editorText.save, check: editorText.check,
@@ -99,6 +99,7 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
     catch (cause) { setError(String(cause)); }
     finally { setBinding(false); }
   }
+  const visibleActivities = activities.filter(({ event }) => event.type !== "runtime" || event.event.kind !== "operationStarted");
   return <section className="space-y-2 rounded border p-3 text-xs" aria-label={text.title}>
     <p className="font-medium">{text.title}</p>
     <label className="block space-y-1"><span>{text.chooseTask}</span>
@@ -111,15 +112,7 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
     {bound && bound.sessionId === sessionId && <button type="button" className="block text-primary underline" onClick={() => void openDocxTaskSource(projectId, bound.taskId, "activity")}>{text.bound}</button>}
     {error && <p role="alert" className="break-words text-destructive">{error}</p>}
     <div className="max-h-72 space-y-3 overflow-y-auto">
-      {activities.map((activity) => {
-        if (activity.event.type === "runtime" && activity.event.event.kind === "operationStarted") return (
-          <article key={activity.id} className="space-y-1 border-t pt-2" data-testid="docx-task-activity">
-            <DocxActivitySource activity={activity} />
-            <p data-testid="docx-task-operation" data-operation={activity.event.event.operation} data-outcome="started">
-              {operationLabels[activity.event.event.operation] ?? text.events.operation} · {text.events.operationStarted}
-            </p>
-          </article>
-        );
+      {visibleActivities.map((activity) => {
         if (activity.event.type === "runtime" && activity.event.event.kind === "operation") {
           const event = activity.event.event;
           const receipt = resultRecord(event.result);
@@ -128,10 +121,13 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
           const check = resultRecord(result.check);
           const succeeded = receipt.ok === true;
           let outcome = succeeded ? "succeeded" : "failed";
-          let stateLabel = succeeded ? text.operationSucceeded : text.operationFailed;
+          const action = operationLabels[event.operation] ?? text.events.operation;
+          let message = `${action} · ${succeeded ? text.operationSucceeded : text.operationFailed}`;
+          if (succeeded && event.operation === "save") message = docxText.saved;
+          if (succeeded && event.operation === "check") message = editorText.checkComplete;
           if (succeeded && event.operation === "export") {
             const status = resultRecord(result.result).status;
-            stateLabel = status === "saved" ? editorText.exportSaved : status === "cancelled" ? editorText.exportCancelled : status === "download_requested" ? editorText.downloadRequested : editorText.receiptAvailable;
+            message = status === "saved" ? editorText.exportSaved : status === "cancelled" ? editorText.exportCancelled : status === "download_requested" ? editorText.downloadRequested : editorText.receiptAvailable;
             outcome = typeof status === "string" ? status : "available";
           }
           const baselineId = event.operation === "save"
@@ -151,12 +147,8 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
               data-revision={revision} data-source-sha256={sourceSha256} data-validity={validity}
               data-check-id={checkId} data-world-version-id={worldVersionId}
               data-session-revision={typeof document.sessionRevision === "number" ? document.sessionRevision : undefined}>
-              {operationLabels[event.operation] ?? text.events.operation} · {stateLabel}
+              {message}
             </p>
-            {event.operation === "save" && succeeded && <p>{text.events.saved}{revision === undefined ? "" : `: ${revision}`}</p>}
-            {event.operation === "check" && succeeded && <p>
-              {docxText.checked}
-            </p>}
           </article>;
         }
         return <article key={activity.id} className="space-y-1 border-t pt-2" data-testid="docx-task-activity">
@@ -170,7 +162,7 @@ export function DocxTaskActivity({ projectId, workbenchProjectId, sessionId }: {
         </article>;
       })}
     </div>
-    {!activities.length && <p className="text-muted-foreground">{text.empty}</p>}
+    {!visibleActivities.length && <p className="text-muted-foreground">{text.empty}</p>}
     <Button size="sm" variant="ghost" onClick={() => { void refresh(); void refreshTasks(); }}>{hasMore ? text.more : text.refresh}</Button>
   </section>;
 }

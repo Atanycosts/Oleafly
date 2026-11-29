@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   refreshOpenFilesFromDisk: vi.fn(),
   applyRemoteCompileSuccess: vi.fn(),
   preflightReset: vi.fn(),
+  preflightInvalidate: vi.fn(),
   gitRefresh: vi.fn(),
   editorUndo: vi.fn(),
   editorRedo: vi.fn(),
@@ -112,7 +113,7 @@ vi.mock("@/store/home-view", async () => {
   }));
   return { useHomeViewStore };
 });
-vi.mock("@/store/preflight", () => ({ usePreflightStore: { getState: () => ({ reset: mocks.preflightReset }) } }));
+vi.mock("@/store/preflight", () => ({ usePreflightStore: { getState: () => ({ reset: mocks.preflightReset, invalidateResults: mocks.preflightInvalidate }) } }));
 vi.mock("@/store/tours", async () => {
   const { create } = await import("zustand");
   return { useTourStore: create(() => ({ activeTourId: null as string | null })) };
@@ -716,21 +717,24 @@ describe("native events", () => {
     expect(mocks.applyRemoteCompileSuccess).toHaveBeenCalledWith({ projectId: "p1" }, "main");
   });
 
-  it("applies project state changes for the open project and resets preflight when they land", async () => {
+  it("invalidates preflight results for applied file changes without resetting preferences", async () => {
     await renderApp();
     await waitFor(() => expect(mocks.listeners.has("project-state-changed")).toBe(true));
     mocks.preflightReset.mockClear();
+    mocks.preflightInvalidate.mockClear();
     const apply = useFilesStore.getState().applyProjectStateChanged as ReturnType<typeof vi.fn>;
     emit("project-state-changed", { projectId: "other" });
     emit("project-state-changed", null);
     expect(apply).not.toHaveBeenCalled();
-    emit("project-state-changed", { projectId: "p1" });
-    await waitFor(() => expect(mocks.preflightReset).toHaveBeenCalledTimes(1));
+    emit("project-state-changed", { projectId: "p1", filesChanged: true });
+    await waitFor(() => expect(mocks.preflightInvalidate).toHaveBeenCalledOnce());
     apply.mockResolvedValueOnce(false);
-    emit("project-state-changed", { projectId: "p1" });
+    emit("project-state-changed", { projectId: "p1", filesChanged: true });
+    emit("project-state-changed", { projectId: "p1", filesChanged: false });
     await act(async () => {});
-    expect(apply).toHaveBeenCalledTimes(2);
-    expect(mocks.preflightReset).toHaveBeenCalledTimes(1);
+    expect(apply).toHaveBeenCalledTimes(3);
+    expect(mocks.preflightInvalidate).toHaveBeenCalledOnce();
+    expect(mocks.preflightReset).not.toHaveBeenCalled();
   });
 
   it("routes menu undo and redo to a focused plain field", async () => {

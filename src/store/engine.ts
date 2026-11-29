@@ -15,7 +15,7 @@ import {
 import { toast } from "@/lib/toast";
 import { logError } from "@/lib/log";
 import { i18n } from "@/i18n";
-import type { CompileOrigin } from "@/store/compile";
+import type { CompileOrigin, CompileRequestIdentity } from "@/store/compile";
 
 export type PackageErrorKind = "install" | "read" | "remove";
 
@@ -68,8 +68,7 @@ interface EngineStore {
   installPhase: InstallPhase | null;
   progress: number | null;
   partialDownloadBytes: number;
-  compileQueuedDuringInstall: boolean;
-  compileQueuedExplicitly: boolean;
+  queuedCompile: { identity: CompileRequestIdentity; origin: CompileOrigin } | null;
   installWaitNoticeOpen: boolean;
   installWaitNoticeShown: boolean;
   installed: string[];
@@ -86,7 +85,7 @@ interface EngineStore {
   remove: () => Promise<void>;
   addPackage: (name: string) => Promise<void>;
   removePackage: (name: string) => Promise<void>;
-  queueCompileAfterInstall: (origin?: CompileOrigin) => void;
+  queueCompileAfterInstall: (identity: CompileRequestIdentity, origin?: CompileOrigin) => void;
   closeInstallWaitNotice: () => void;
 }
 
@@ -97,8 +96,7 @@ export const useEngineStore = create<EngineStore>((set, get) => ({
   installPhase: null,
   progress: null,
   partialDownloadBytes: 0,
-  compileQueuedDuringInstall: false,
-  compileQueuedExplicitly: false,
+  queuedCompile: null,
   installWaitNoticeOpen: false,
   installWaitNoticeShown: false,
   installed: [],
@@ -175,7 +173,10 @@ export const useEngineStore = create<EngineStore>((set, get) => ({
     });
     try {
       const compile = await import("@/store/compile");
-      if (compile.stopRunningCompileQuietly()) get().queueCompileAfterInstall();
+      const identity = compile.useCompileStore.getState().lastAttemptIdentity;
+      if (identity && compile.isCompileOutputStillWanted(identity) && compile.stopRunningCompileQuietly()) {
+        get().queueCompileAfterInstall(identity);
+      }
     } catch (error) {
       void logError("pause compile for install", error);
     }
@@ -196,15 +197,13 @@ export const useEngineStore = create<EngineStore>((set, get) => ({
       set({ info, partialDownloadBytes: 0 });
       toast.successUnique(TINYTEX_INSTALL_TOAST_KEY, i18n.t(($) => $.core.tinytex.installed));
       void get().refreshPackages();
-      if (get().compileQueuedDuringInstall) {
-        const origin: CompileOrigin = get().compileQueuedExplicitly ? "explicit" : "automatic";
-        set({
-          compileQueuedDuringInstall: false,
-          compileQueuedExplicitly: false,
-          installWaitNoticeOpen: false,
-        });
+      if (get().queuedCompile) {
         const compile = await import("@/store/compile");
-        void compile.useCompileStore.getState().recompile({ origin });
+        const queued = get().queuedCompile;
+        set({ queuedCompile: null, installWaitNoticeOpen: false, installing: false });
+        if (queued && compile.isCompileOutputStillWanted(queued.identity)) {
+          void compile.useCompileStore.getState().recompile({ origin: queued.origin });
+        }
       }
     } catch (e) {
       void logError("install tinytex", e);
@@ -273,18 +272,16 @@ export const useEngineStore = create<EngineStore>((set, get) => ({
     }
   },
 
-  queueCompileAfterInstall: (origin = "explicit") => {
-    const explicit = origin === "explicit";
-    const compileQueuedExplicitly = get().compileQueuedExplicitly || explicit;
-    if (!explicit || get().installWaitNoticeShown) {
-      set({ compileQueuedDuringInstall: true, compileQueuedExplicitly });
-      return;
-    }
-    set({
-      compileQueuedDuringInstall: true,
-      compileQueuedExplicitly,
-      installWaitNoticeOpen: true,
-      installWaitNoticeShown: true,
+  queueCompileAfterInstall: (identity, origin = "explicit") => {
+    set((state) => {
+      const previous = state.queuedCompile;
+      const sameTarget = previous?.identity.projectId === identity.projectId &&
+        previous.identity.mainDocument === identity.mainDocument;
+      const showNotice = origin === "explicit" && !state.installWaitNoticeShown;
+      return {
+        queuedCompile: { identity, origin: sameTarget && previous.origin === "explicit" ? "explicit" : origin },
+        ...(showNotice ? { installWaitNoticeOpen: true, installWaitNoticeShown: true } : {}),
+      };
     });
   },
 

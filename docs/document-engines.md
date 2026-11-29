@@ -1,6 +1,11 @@
 # Document engines
 
-Oleafly loads one backend-owned engine descriptor when a project opens. The frontend treats that descriptor as the source of truth for formatting, preflight, compile options, diagrams, source and PDF sync, and conversion exports. Until it loads successfully those controls stay unavailable rather than guessing from a filename.
+Oleafly loads one backend-owned engine descriptor when a project opens. Project
+features such as preflight, compile options, diagrams, source and PDF sync, and
+conversion exports use its capabilities. Until the descriptor loads, the app
+does not guess those capabilities from a filename. Editing syntax follows the
+active file, so a Markdown note inside a LaTeX project still takes Markdown
+markup in the [shared editing toolbar](Editor.md#editing-surfaces).
 
 There are five engines: LaTeX through Tectonic or latexmk, Typst, Markdown through Pandoc, and Quarto and Calepin for documents that run code. The table below covers the first three. [Quarto and Calepin](#quarto-and-calepin) has a table of its own.
 
@@ -9,7 +14,7 @@ working-copy editor opened from the file tree or **Journal checks → Edit DOCX 
 live pages, manual editing, one streamed paragraph suggestion, protected ordinary-text range edits,
 bounded semantic reads with continuations, undo/redo and actual DOCX export.
 Saving creates a retained Workbench baseline, and journal checks run against that saved version.
-This surface is separate from the five project engines. See the
+Word shares the writing workspace and toolbar, not the source compiler interface. See the
 [session contract](agent/architecture.md#docx-实时工作表面),
 [component choice](agent/reuse.md#docx-编辑与实时工作机制) and
 [verified scope](agent/status.md#docx-任务活动与保存归属2026-11-12).
@@ -31,8 +36,8 @@ Packaged substitute fonts may paginate differently.
 
 DOCX UI localization currently maintains new product keys in Chinese and English. Complete
 coverage and validation for other application languages are outside this round's product scope;
-those locales fall back to English and are not pending DOCX deliverables. The upstream editor
-toolbar is English, while the application workbar has Chinese and English copy. The verified
+those locales fall back to English and are not pending DOCX deliverables. Oleafly supplies
+the editing toolbar and document actions in Chinese and English. The verified
 DOCX browser flow and packaged native recovery acceptance ran on macOS. Their exact inputs and
 boundaries are recorded in the verified scope above. Windows native validation is outside this
 round's scope.
@@ -73,6 +78,7 @@ Julia, which Oleafly never installs.
 | Code runs | Only after "Allow code in this project" | Same |
 | With code off | Renders with `--no-execute`: chunks show their code, no output. A project with filters, shortcodes, `_extensions`, render scripts or inline R code doesn't compile until code is allowed | Shows the results Calepin stored on its last run, through plain Typst. With none stored, compile asks for code to be allowed |
 | Formatting profile | Pandoc Markdown | Typst |
+| Source preflight | Not available | Not available |
 | Project index and citations | Yes | Yes |
 | Source and PDF sync | No | No |
 | Conversion exports | DOCX and HTML, rendered by Quarto | HTML, rendered by Calepin |

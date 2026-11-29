@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 
 import type { ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import common from "@/i18n/locales/en/common.json" with { type: "json" };
 import en from "@/i18n/locales/en/editor.json" with { type: "json" };
@@ -25,6 +26,9 @@ const wrapSelection = vi.hoisted(() => vi.fn());
 const controller = vi.hoisted(() => ({
   getEditorView: vi.fn(() => null),
   gotoRange: vi.fn(),
+  editorUndo: vi.fn(),
+  editorRedo: vi.fn(),
+  editorFind: vi.fn(),
 }));
 
 vi.mock("@/lib/tauri", async (importOriginal) => {
@@ -40,25 +44,9 @@ vi.mock("./CodeMirrorEditor", () => ({
 vi.mock("./diff/DiffView", () => ({ DiffView: () => <div data-testid="diff-view" /> }));
 vi.mock("./SelectionActionMenu", () => ({ SelectionActionMenu: () => null }));
 vi.mock("./ProofreadingNotifications", () => ({ ProofreadingNotifications: () => null }));
-vi.mock("./EditorToolbar", () => ({
-  EditorToolbar: ({ wysiwyg, onToggleWysiwyg }: { wysiwyg: boolean; onToggleWysiwyg: () => void }) => (
-    <button type="button" data-testid="latex-toolbar" aria-label={en.toolbar.switchToVisual} aria-pressed={wysiwyg} onClick={onToggleWysiwyg} />
-  ),
-}));
-vi.mock("./MarkdownToolbar", () => ({
-  MarkdownToolbar: ({ wysiwyg, onToggleWysiwyg, onModeChange }: {
-    wysiwyg: boolean; onToggleWysiwyg: () => void;
-    onModeChange?: (mode: "code" | "visual" | "both", layout?: "stacked" | "split") => void;
-  }) => (<>
-    <button type="button" data-testid="markdown-toolbar" aria-label={en.toolbar.switchToVisual} aria-pressed={wysiwyg} onClick={onToggleWysiwyg} />
-    {onModeChange && <>
-      <button type="button" onClick={() => onModeChange("both", "split")}>{en.toolbar.split}</button>
-      <button type="button" onClick={() => onModeChange("both", "stacked")}>{en.toolbar.stacked}</button>
-    </>}
-  </>),
-}));
+vi.mock("./ProjectInfo", () => ({ ProjectInfoButton: () => null }));
+vi.mock("@/features/synctex", () => ({ goToSyncTex: vi.fn() }));
 vi.mock("./MarkdownPreview", () => ({ MarkdownPreview: () => <div data-testid="markdown-preview" /> }));
-vi.mock("./TypstToolbar", () => ({ TypstToolbar: () => <div data-testid="typst-toolbar" /> }));
 vi.mock("./EditorContextMenu", () => ({
   EditorContextMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -87,6 +75,8 @@ const shell = en.shell;
 function engineWithProfile(profile: string, extensions: string[]): DocumentEngineDescriptor {
   return {
     ...LATEX_ENGINE,
+    id: profile,
+    source_format: profile,
     source_extensions: extensions,
     capabilities: { ...LATEX_ENGINE.capabilities, formatting_profile: profile },
   } as DocumentEngineDescriptor;
@@ -268,26 +258,22 @@ describe("Editor shell", () => {
     expect(useSettingsStore.getState().settingsInitialSection).toBe("appearance");
   });
 
-  it("picks the toolbar that matches the file and the engine", () => {
+  it("keeps one edit toolbar in the same place when the active source language changes", () => {
     openFile("main.tex");
-    const first = render(<Editor />);
-    expect(screen.getByTestId("latex-toolbar")).toBeInTheDocument();
-    first.unmount();
-
-    openFile("README.md");
-    const second = render(<Editor />);
-    expect(screen.getByTestId("markdown-toolbar")).toBeInTheDocument();
-    second.unmount();
-
-    openFile("main.typ", { engine: engineWithProfile("typst", ["typ"]) });
-    const third = render(<Editor />);
-    expect(screen.getByTestId("typst-toolbar")).toBeInTheDocument();
-    expect(screen.getByTestId("codemirror")).toBeInTheDocument();
-    third.unmount();
-
-    openFile("paper.md", { engine: engineWithProfile("markdown", ["md"]) });
     render(<Editor />);
-    expect(screen.getByTestId("markdown-toolbar")).toBeInTheDocument();
+    const toolbar = screen.getByRole("toolbar", { name: en.toolbar.authoring });
+    expect(within(toolbar).getByRole("button", { name: en.toolbar.latexPackages })).toBeInTheDocument();
+    expect(toolbar.compareDocumentPosition(screen.getByTestId("codemirror")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    act(() => openFile("README.md"));
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBe(toolbar);
+    expect(within(toolbar).getByRole("button", { name: en.toolbar.both })).toBeInTheDocument();
+    expect(within(toolbar).queryByRole("button", { name: en.toolbar.latexPackages })).not.toBeInTheDocument();
+
+    act(() => openFile("main.typ", { engine: engineWithProfile("typst", ["typ"]) }));
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBe(toolbar);
+    expect(within(toolbar).getByRole("button", { name: en.toolbar.typstPackages })).toBeInTheDocument();
+    expect(screen.getByTestId("codemirror")).toBeInTheDocument();
   });
 
   it("shows the changed-on-disk banner above a Typst file", () => {
@@ -334,6 +320,14 @@ describe("Editor shell", () => {
       shell.linkedFileReadOnly.replace("{{file}}", "shared/chapter.typ"),
     );
     expect(screen.getByTestId("codemirror")).toBeInTheDocument();
+    const toolbar = within(screen.getByRole("toolbar", { name: en.toolbar.authoring }));
+    expect(toolbar.getByRole("button", { name: /^Undo \(/ })).toBeDisabled();
+    expect(toolbar.queryByRole("button", { name: en.typstSettings.title })).not.toBeInTheDocument();
+    fireEvent.click(toolbar.getByRole("button", { name: en.toolbar.moreOptions }));
+    expect(screen.queryByRole("button", { name: en.toolbar.bold })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.codeIntelligence }));
+    expect(screen.getByText(en.toolbar.goToDefinition)).toBeInTheDocument();
+    expect(screen.queryByText(en.toolbar.renameSymbol)).not.toBeInTheDocument();
   });
 
   it("refuses to edit a file it cannot preview", () => {
@@ -413,31 +407,71 @@ describe("Editor shell", () => {
   });
 
   it.each([
-    ["LaTeX", "main.tex", "document", "latex", ["tex"], "latex-toolbar"],
-    ["LaTeX image", "main.tex", "image", "latex", ["tex"], "latex-toolbar"],
-    ["diagram", "main.tex", "diagram", "latex", ["tex"], "latex-toolbar"],
-    ["Markdown", "main.md", "document", "markdown", ["md"], "markdown-toolbar"],
-    ["Markdown in LaTeX", "README.md", "document", "latex", ["tex"], "markdown-toolbar"],
-    ["Markdown in Typst", "README.md", "document", "typst", ["typ"], "markdown-toolbar"],
+    ["LaTeX", "main.tex", "document", "latex", ["tex"]],
+    ["LaTeX image", "main.tex", "image", "latex", ["tex"]],
+    ["diagram", "main.tex", "diagram", "latex", ["tex"]],
+    ["Markdown", "main.md", "document", "markdown", ["md"]],
+    ["Markdown in LaTeX", "README.md", "document", "latex", ["tex"]],
+    ["Markdown in Typst", "README.md", "document", "typst", ["typ"]],
   ] as const)("keeps the saved Visual choice for %s even when the old experiment was disabled", async (
-    _name, path, projectKind, profile, extensions, toolbarId,
+    _name, path, projectKind, profile, extensions,
   ) => {
     localStorage.setItem("oleafly.visualEditor", "0");
     setWysiwygMode("project", true);
     openFile(path, { projectKind, mainDoc: path, engine: engineWithProfile(profile, [...extensions]) });
     const view = render(<Editor />);
 
-    expect(screen.getByTestId(toolbarId)).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: en.toolbar.switchToVisual })).toHaveAttribute("aria-pressed", "true");
     if (path.endsWith(".md")) expect(await screen.findByTestId("wysiwyg")).toBeVisible();
 
-    fireEvent.click(screen.getByTestId(toolbarId));
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.switchToSource }));
     expect(getWysiwygMode("project")).toBe(false);
     view.unmount();
     render(<Editor />);
-    expect(screen.getByTestId(toolbarId)).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: en.toolbar.switchToVisual })).toHaveAttribute("aria-pressed", "false");
 
-    fireEvent.click(screen.getByTestId(toolbarId));
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.switchToVisual }));
     expect(getWysiwygMode("project")).toBe(true);
+  });
+
+  it.each(["report.qmd", "report.Rmd"])("keeps %s in Code with Markdown tools and insights", (path) => {
+    setWysiwygMode("project", true);
+    const engine = {
+      ...engineWithProfile("markdown", ["qmd", "rmd"]),
+      id: "quarto",
+    };
+    openFile(path, { engine, mainDoc: path });
+    render(<Editor />);
+
+    const toolbar = within(screen.getByRole("toolbar", { name: en.toolbar.authoring }));
+    expect(screen.getByTestId("codemirror")).toBeVisible();
+    expect(screen.queryByTestId("wysiwyg")).not.toBeInTheDocument();
+    expect(toolbar.queryByRole("button", { name: en.toolbar.switchToVisual })).not.toBeInTheDocument();
+    expect(toolbar.queryByRole("button", { name: en.toolbar.both })).not.toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: en.typstInsights.title })).toBeInTheDocument();
+    expect(toolbar.queryByRole("button", { name: en.typstSettings.title })).not.toBeInTheDocument();
+    fireEvent.click(toolbar.getByRole("button", { name: en.toolbar.moreOptions }));
+    expect(screen.getByRole("button", { name: en.toolbar.insertLink })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.toolbar.drawDiagram })).not.toBeInTheDocument();
+  });
+
+  it("keeps the same toolbar with Calepin's Typst source tools in Code and Visual", () => {
+    const typst = engineWithProfile("typst", ["typ"]);
+    openFile("main.typ", {
+      mainDoc: "main.typ",
+      engine: { ...typst, id: "calepin", capabilities: { ...typst.capabilities, supports_synctex: false } },
+    });
+    render(<Editor />);
+
+    const bar = screen.getByRole("toolbar", { name: en.toolbar.authoring });
+    const toolbar = within(bar);
+    expect(toolbar.getByRole("button", { name: en.toolbar.typstPackages })).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: en.typstSettings.title })).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: en.typstInsights.title })).toBeInTheDocument();
+    expect(toolbar.queryByRole("button", { name: en.toolbar.goToPdfTypst })).not.toBeInTheDocument();
+    fireEvent.click(toolbar.getByRole("button", { name: en.toolbar.switchToVisual }));
+    expect(toolbar.getByRole("button", { name: en.toolbar.switchToVisual })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBe(bar);
   });
 
   it("keeps the Markdown visual surface mounted next to the source surface", async () => {
@@ -457,7 +491,9 @@ describe("Editor shell", () => {
     setWysiwygFlushController(flush);
     const source = screen.getByTestId("codemirror");
 
-    fireEvent.click(screen.getByRole("button", { name: "Split" }));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: en.toolbar.both }));
+    await user.click(screen.getByRole("menuitemradio", { name: en.toolbar.split }));
 
     expect(flush).toHaveBeenCalledOnce();
     setWysiwygFlushController(null);
@@ -467,13 +503,16 @@ describe("Editor shell", () => {
     expect(getWysiwygMode("project")).toBe(true);
     const group = source.closest("[data-group]");
     expect(group).toHaveStyle({ flexDirection: "row" });
-    fireEvent.click(screen.getByRole("button", { name: "Stacked" }));
+    const both = screen.getByRole("button", { name: en.toolbar.both });
+    both.focus();
+    await user.keyboard("{ArrowDown}");
+    await user.click(await screen.findByRole("menuitemradio", { name: en.toolbar.stacked }));
     expect(source.closest("[data-group]")).toBe(group);
     expect(group).toHaveStyle({ flexDirection: "column" });
 
     for (const path of ["main.tex", "main.typ", "notes.txt"]) {
       act(() => openFile(path));
-      expect(screen.queryByRole("button", { name: "Split" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: en.toolbar.both })).not.toBeInTheDocument();
       expect(screen.queryByTestId("markdown-preview")).not.toBeInTheDocument();
     }
     view.unmount();
@@ -513,15 +552,20 @@ describe("Editor shell", () => {
   it("edits the diagram main file on the canvas or in its source", async () => {
     setWysiwygMode("project", false);
     openFile("diagram.tex", { projectKind: "diagram", mainDoc: "diagram.tex" });
-    const source = render(<Editor />);
-    expect(screen.getByTestId("codemirror")).toBeInTheDocument();
-    source.unmount();
-
-    setWysiwygMode("project", true);
-    openFile("diagram.tex", { projectKind: "diagram", mainDoc: "diagram.tex" });
     render(<Editor />);
+    const bar = screen.getByRole("toolbar", { name: en.toolbar.authoring });
+    const toolbar = within(bar);
+    expect(screen.getByTestId("codemirror")).toBeInTheDocument();
+    expect(toolbar.getByRole("button", { name: /^Undo \(/ })).toBeInTheDocument();
+    const canvas = toolbar.getByRole("button", { name: en.toolbar.switchToVisual });
+    expect(canvas).toHaveTextContent(en.toolbar.canvas);
+    fireEvent.click(canvas);
 
     expect(await screen.findByTestId("diagram-main")).toBeInTheDocument();
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBe(bar);
+    expect(canvas).toHaveAttribute("aria-pressed", "true");
+    expect(toolbar.queryByRole("button", { name: /^Undo \(/ })).not.toBeInTheDocument();
+    expect(toolbar.queryByRole("button", { name: en.toolbar.moreOptions })).not.toBeInTheDocument();
     setWysiwygMode("project", false);
   });
 
@@ -555,26 +599,28 @@ describe("Editor shell", () => {
   it("picks the toolbar from the file language when it differs from the engine", () => {
     openFile("notes.typ");
     const typstInLatex = render(<Editor />);
-    expect(screen.getByTestId("typst-toolbar")).toBeInTheDocument();
-    expect(screen.queryByTestId("latex-toolbar")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.moreOptions }));
+    expect(screen.getByText(en.toolbar.displayMath)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.toolbar.latexPackages })).not.toBeInTheDocument();
     typstInLatex.unmount();
 
     openFile("appendix.tex", { engine: engineWithProfile("typst", ["typ"]) });
     const latexInTypst = render(<Editor />);
-    expect(screen.getByTestId("latex-toolbar")).toBeInTheDocument();
-    expect(screen.queryByTestId("typst-toolbar")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.moreOptions }));
+    expect(screen.getByText(en.toolbar.equationEnvironment)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.toolbar.typstPackages })).not.toBeInTheDocument();
     latexInTypst.unmount();
 
     openFile("README.md", { engine: engineWithProfile("typst", ["typ"]) });
     const markdownInTypst = render(<Editor />);
-    expect(screen.getByTestId("markdown-toolbar")).toBeInTheDocument();
-    expect(screen.queryByTestId("typst-toolbar")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.toolbar.moreOptions }));
+    expect(screen.getByText(en.toolbar.highlight)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: en.toolbar.typstPackages })).not.toBeInTheDocument();
     markdownInTypst.unmount();
 
     openFile("refs.bib");
     render(<Editor />);
-    expect(screen.queryByTestId("latex-toolbar")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("typst-toolbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("toolbar", { name: en.toolbar.authoring })).not.toBeInTheDocument();
   });
 
   it("formats in the file's own language when it differs from the engine", () => {
@@ -655,19 +701,19 @@ describe("Editor in Zen mode", () => {
   });
 
   it.each([
-    ["LaTeX", "main.tex", LATEX_ENGINE, "latex-toolbar"],
-    ["Markdown", "main.md", engineWithProfile("markdown", ["md"]), "markdown-toolbar"],
-    ["Typst", "main.typ", engineWithProfile("typst", ["typ"]), "typst-toolbar"],
-  ])("hides the tab strip, breadcrumbs and %s toolbar and keeps the source", (_name, path, engine, toolbar) => {
+    ["LaTeX", "main.tex", LATEX_ENGINE],
+    ["Markdown", "main.md", engineWithProfile("markdown", ["md"])],
+    ["Typst", "main.typ", engineWithProfile("typst", ["typ"])],
+  ])("hides the tab strip, breadcrumbs and %s toolbar and keeps the source", (_name, path, engine) => {
     openFile(path, { engine, openTabs: [path, "notes.bib"], tabOrder: { [path]: 1, "notes.bib": 2 } });
     render(<Editor />);
-    expect(screen.getByTestId(toolbar)).toBeInTheDocument();
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBeInTheDocument();
     expect(screen.getByTestId("sidebar-toggle")).toBeInTheDocument();
     expect(screen.getByText("notes.bib")).toBeInTheDocument();
 
     beginZen();
 
-    expect(screen.queryByTestId(toolbar)).not.toBeInTheDocument();
+    expect(screen.queryByRole("toolbar", { name: en.toolbar.authoring })).not.toBeInTheDocument();
     expect(screen.queryByTestId("sidebar-toggle")).not.toBeInTheDocument();
     expect(screen.queryByTestId("editor-breadcrumbs")).not.toBeInTheDocument();
     expect(screen.queryByText("notes.bib")).not.toBeInTheDocument();
@@ -678,9 +724,9 @@ describe("Editor in Zen mode", () => {
     openFile("main.tex");
     render(<Editor />);
     beginZen();
-    expect(screen.queryByTestId("latex-toolbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("toolbar", { name: en.toolbar.authoring })).not.toBeInTheDocument();
     act(() => useZenStore.getState().end());
-    expect(screen.getByTestId("latex-toolbar")).toBeInTheDocument();
+    expect(screen.getByRole("toolbar", { name: en.toolbar.authoring })).toBeInTheDocument();
     expect(screen.getByTestId("sidebar-toggle")).toBeInTheDocument();
   });
 

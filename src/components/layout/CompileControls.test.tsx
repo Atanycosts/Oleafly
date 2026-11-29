@@ -64,7 +64,7 @@ describe("compile offer while the preview is hidden", () => {
       engine: { ...useFilesStore.getState().engine, id: engineId },
     });
     useCompileStore.setState({ status: "error", offer });
-    useEnginePickerStore.setState({ open: false, source: "manual", findings: [] });
+    useEnginePickerStore.setState({ request: null });
   }
 
   const engineGap: CompileOffer = { kind: "engine-gap", projectId: "p1", findings: [importCompatFinding("minted")] };
@@ -82,10 +82,9 @@ describe("compile offer while the preview is hidden", () => {
     expect(offer).toHaveTextContent(enPreview.actions.chooseEngine);
     fireEvent.click(offer);
 
-    const picker = useEnginePickerStore.getState();
-    expect(picker.open).toBe(true);
-    expect(picker.source).toBe("compile-failure");
-    expect(picker.findings.map((finding) => finding.id)).toEqual(["minted"]);
+    const request = useEnginePickerStore.getState().request;
+    expect(request).toMatchObject({ projectId: "p1", source: "compile-failure" });
+    expect(request?.findings.map((finding) => finding.id)).toEqual(["minted"]);
   });
 
   it("sits left of Compile and its label has no ellipsis", () => {

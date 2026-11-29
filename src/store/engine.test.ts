@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   errorUnique: vi.fn(),
   logError: vi.fn(),
   stopRunningCompileQuietly: vi.fn(() => false),
+  isCompileOutputStillWanted: vi.fn(() => true),
+  lastAttemptIdentity: null as { projectId: string; mainDocument: string; projectRevision: number; requestGeneration: number } | null,
   recompile: vi.fn(async () => undefined),
   openUrl: vi.fn(),
 }));
@@ -34,7 +36,8 @@ vi.mock("@/store/compile", () => ({
       .filter((line) => line.startsWith("[Oleafly] "))
       .map((line) => line.slice("[Oleafly] ".length)),
   stopRunningCompileQuietly: mocks.stopRunningCompileQuietly,
-  useCompileStore: { getState: () => ({ recompile: mocks.recompile }) },
+  isCompileOutputStillWanted: mocks.isCompileOutputStillWanted,
+  useCompileStore: { getState: () => ({ recompile: mocks.recompile, lastAttemptIdentity: mocks.lastAttemptIdentity }) },
 }));
 
 import enCore from "@/i18n/locales/en/core.json" with { type: "json" };
@@ -49,6 +52,7 @@ const engine = {
   latexmk: "/test/latexmk",
   version: "test",
 };
+const build = { projectId: "paper", mainDocument: "main.tex", projectRevision: 0, requestGeneration: 1 };
 
 function trees(system: string[], user: string[]) {
   mocks.invoke.mockImplementation(async (command: string, args?: { userTree?: boolean }) => {
@@ -166,6 +170,8 @@ describe("TinyTeX install and removal notices", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.stopRunningCompileQuietly.mockReturnValue(false);
+    mocks.isCompileOutputStillWanted.mockReturnValue(true);
+    mocks.lastAttemptIdentity = build;
     useEngineStore.setState({
       info: null,
       installing: false,
@@ -173,8 +179,7 @@ describe("TinyTeX install and removal notices", () => {
       installPhase: null,
       progress: null,
       partialDownloadBytes: 0,
-      compileQueuedDuringInstall: false,
-      compileQueuedExplicitly: false,
+      queuedCompile: null,
       installWaitNoticeOpen: false,
       installWaitNoticeShown: false,
     });
@@ -230,7 +235,7 @@ describe("TinyTeX install and removal notices", () => {
     expect(mocks.stopRunningCompileQuietly).toHaveBeenCalledOnce();
     expect(mocks.recompile).toHaveBeenCalledExactlyOnceWith({ origin: "explicit" });
     expect(useEngineStore.getState()).toMatchObject({
-      compileQueuedDuringInstall: false,
+      queuedCompile: null,
       installWaitNoticeOpen: false,
     });
     expectNoPlainToasts();
@@ -244,15 +249,15 @@ describe("TinyTeX install and removal notices", () => {
       return null;
     });
     const running = useEngineStore.getState().install();
-    useEngineStore.getState().queueCompileAfterInstall();
+    useEngineStore.getState().queueCompileAfterInstall(build);
     expect(useEngineStore.getState().installWaitNoticeOpen).toBe(true);
     useEngineStore.getState().closeInstallWaitNotice();
     for (let attempt = 0; attempt < 5; attempt++) {
-      useEngineStore.getState().queueCompileAfterInstall();
+      useEngineStore.getState().queueCompileAfterInstall(build);
     }
     expect(useEngineStore.getState()).toMatchObject({
       installWaitNoticeOpen: false,
-      compileQueuedDuringInstall: true,
+      queuedCompile: { identity: build, origin: "explicit" },
     });
     install.resolve(engine);
     await running;
@@ -265,7 +270,7 @@ describe("TinyTeX install and removal notices", () => {
       return null;
     });
     const again = useEngineStore.getState().install();
-    useEngineStore.getState().queueCompileAfterInstall();
+    useEngineStore.getState().queueCompileAfterInstall(build);
     expect(useEngineStore.getState().installWaitNoticeOpen).toBe(true);
     next.resolve(engine);
     await again;
@@ -279,14 +284,28 @@ describe("TinyTeX install and removal notices", () => {
       return null;
     });
     const running = useEngineStore.getState().install();
-    useEngineStore.getState().queueCompileAfterInstall("automatic");
+    useEngineStore.getState().queueCompileAfterInstall(build, "automatic");
     expect(useEngineStore.getState()).toMatchObject({
       installWaitNoticeOpen: false,
-      compileQueuedDuringInstall: true,
+      queuedCompile: { identity: build, origin: "automatic" },
     });
     install.resolve(engine);
     await running;
     expect(mocks.recompile).toHaveBeenCalledExactlyOnceWith({ origin: "automatic" });
+  });
+
+  it("does not resume a queued compile after leaving its document", async () => {
+    const install = deferred<typeof engine>();
+    mocks.invoke.mockImplementation(async (command: string) => command === "install_tinytex" ? install.promise : []);
+    const running = useEngineStore.getState().install();
+    useEngineStore.getState().queueCompileAfterInstall(build);
+
+    mocks.isCompileOutputStillWanted.mockReturnValue(false);
+    install.resolve(engine);
+    await running;
+    expect(mocks.isCompileOutputStillWanted).toHaveBeenCalledWith(build);
+    expect(mocks.recompile).not.toHaveBeenCalled();
+    expect(useEngineStore.getState().queuedCompile).toBeNull();
   });
 
   it("clears a notice left open by a failed install when the next install starts", async () => {
@@ -480,6 +499,8 @@ describe("TinyTeX install progress and failures", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.stopRunningCompileQuietly.mockReturnValue(false);
+    mocks.isCompileOutputStillWanted.mockReturnValue(true);
+    mocks.lastAttemptIdentity = build;
     useEngineStore.setState({
       info: null,
       installing: false,
@@ -487,8 +508,7 @@ describe("TinyTeX install progress and failures", () => {
       installPhase: null,
       progress: null,
       partialDownloadBytes: 0,
-      compileQueuedDuringInstall: false,
-      compileQueuedExplicitly: false,
+      queuedCompile: null,
     });
   });
 

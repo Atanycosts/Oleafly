@@ -129,6 +129,19 @@ describe("loadDocumentInsights without a project", () => {
 });
 
 describe("loadDocumentInsights for Typst", () => {
+  it("reads Calepin source without requesting compiled Typst insights", async () => {
+    mocks.files.mainDoc = "main.typ";
+    mocks.files.engine = { id: "calepin", source_format: "typst" };
+    mocks.texts = { "main.typ": '#import "/.calepin/calepin.typ": *\n= Analysis\n// TODO: verify\n' };
+
+    const loaded = await loadDocumentInsights("typst");
+
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    expect(loaded).toMatchObject({ engine: "typst", insights: { compiled: null } });
+    expect(loaded.insights.headings[0]).toMatchObject({ text: "Analysis", page: null, location: { path: "main.typ", line: 2 } });
+    expect(loaded.insights.todos[0]?.text).toBe("TODO: verify");
+  });
+
   it("asks the compiler for elements and reads only Typst sources it already has", async () => {
     mocks.files.mainDoc = "main.typ";
     mocks.files.engine = { id: "typst", source_format: "typst" };

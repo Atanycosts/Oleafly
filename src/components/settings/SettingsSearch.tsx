@@ -67,6 +67,7 @@ const FOCUSABLE = [
   "select:not([disabled])",
   "textarea:not([disabled])",
   "a[href]",
+  "summary",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
@@ -125,7 +126,7 @@ function visibleStandIn(container: HTMLElement, heading: HTMLElement): HTMLEleme
 
 function revealTarget(container: HTMLElement, element: HTMLElement): HTMLElement | null {
   if (element.closest(".sr-only")) return visibleStandIn(container, element);
-  const row = element.closest<HTMLElement>(ROW_SELECTOR);
+  const row = element.closest<HTMLElement>(`${ROW_SELECTOR}, summary`);
   return row && container.contains(row) ? row : element;
 }
 
@@ -137,6 +138,8 @@ export function revealSettingsRow(container: HTMLElement, label: string): HTMLEl
     if (!element || element.closest("[hidden]")) continue;
     const target = revealTarget(container, element);
     if (!target) continue;
+    const disclosure = target.closest<HTMLDetailsElement>("details");
+    if (disclosure) disclosure.open = true;
     clearHits(container);
     target.setAttribute(HIT_ATTRIBUTE, "");
     target.scrollIntoView?.({ block: "center" });

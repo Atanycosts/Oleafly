@@ -19,17 +19,22 @@ const python = process.env.OLEAFLY_WORKBENCH_PYTHON ?? resolve(repository, "serv
 const liveTask = Boolean(process.env.OLEAFLY_DOCX_LIVE_URL);
 const attributionRecovery = process.env.OLEAFLY_DOCX_ATTRIBUTION_RECOVERY === "1";
 const fontLayout = process.env.OLEAFLY_DOCX_FONT_LAYOUT === "1";
+const microsoftFontCache = fontLayout && process.env.OLEAFLY_DOCX_MICROSOFT_FONT_CACHE === "1";
 const templateAcceptance = process.env.OLEAFLY_DOCX_TEMPLATE === "1";
 const templateLive = process.env.OLEAFLY_WORD_TEMPLATE_LIVE === "1";
 const manuscriptLive = process.env.OLEAFLY_WORD_MANUSCRIPT_LIVE === "1";
 const interactionPerformance = process.env.OLEAFLY_WORD_INTERACTION_PERFORMANCE === "1";
+const candidateTimeoutMinutes = Number(process.env.OLEAFLY_WORD_FORMAT_CANDIDATE_TIMEOUT_MINUTES ?? 25);
+if (!Number.isInteger(candidateTimeoutMinutes) || candidateTimeoutMinutes < 1) {
+  throw new Error("OLEAFLY_WORD_FORMAT_CANDIDATE_TIMEOUT_MINUTES must be a positive integer.");
+}
 const templateInput = process.env.OLEAFLY_JOURNAL_TEMPLATE;
 const templateInputHash = process.env.OLEAFLY_JOURNAL_TEMPLATE_SHA256;
 const englishInput = process.env.OLEAFLY_NATIVE_DOCX_EN;
 const englishInputHash = process.env.OLEAFLY_NATIVE_DOCX_EN_SHA256;
 const chineseInput = process.env.OLEAFLY_NATIVE_DOCX_ZH;
 const chineseInputHash = process.env.OLEAFLY_NATIVE_DOCX_ZH_SHA256;
-const fontPackages = fontLayout || templateAcceptance ? process.env.OLEAFLY_FONT_SOURCE_EVIDENCE : undefined;
+const fontPackages = templateAcceptance || microsoftFontCache ? process.env.OLEAFLY_FONT_SOURCE_EVIDENCE : undefined;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const exists = async (path) => lstat(path).then(() => true, (error) => { if (error.code === "ENOENT") return false; throw error; });
 
@@ -71,6 +76,7 @@ export async function startLiveRelay(upstream, wire, forwarded) {
         entry.status = incoming.statusCode;
         response.writeHead(incoming.statusCode, incoming.headers);
         let partial = "";
+        const calledTools = new Map();
         incoming.on("data", chunk => {
           partial += chunk.toString();
           const lines = partial.split("\n");
@@ -81,10 +87,21 @@ export async function startLiveRelay(upstream, wire, forwarded) {
               const value = JSON.parse(line.slice(6));
               if (value.model) entry.returnedModel = value.model;
               if (value.usage) entry.usage = value.usage;
+              for (const choice of value.choices ?? []) {
+                for (const call of choice.delta?.tool_calls ?? []) {
+                  const name = call.function?.name;
+                  if (!name) continue;
+                  const key = `${choice.index}:${call.index}`;
+                  calledTools.set(key, (calledTools.get(key) ?? "") + name);
+                }
+              }
             } catch { /* Other SSE records are passed through unchanged. */ }
           }
         });
-        incoming.on("end", () => { entry.finishedAt = new Date().toISOString(); });
+        incoming.on("end", () => {
+          entry.finishedAt = new Date().toISOString();
+          if (calledTools.size) entry.calledTools = [...calledTools.values()];
+        });
         incoming.pipe(response);
       });
       forwarded.add(upstreamRequest);
@@ -114,6 +131,18 @@ if (liveUpstream && (liveUpstream.protocol !== "http:" || !["127.0.0.1", "localh
 }
 if (process.platform !== "darwin") throw new Error("This recovery acceptance runner currently supports packaged macOS Tauri apps only.");
 if (!binary) throw new Error("Set OLEAFLY_E2E_APP_BINARY.");
+if (microsoftFontCache && !fontPackages) {
+  throw new Error("Set OLEAFLY_FONT_SOURCE_EVIDENCE for the explicit Microsoft package-cache scenario.");
+}
+if (fontLayout && process.env.OLEAFLY_FONT_SOURCE_EVIDENCE && !microsoftFontCache) {
+  throw new Error("Microsoft package seeding in font mode requires OLEAFLY_DOCX_MICROSOFT_FONT_CACHE=1.");
+}
+if (fontLayout && author && !/^[a-f0-9]{64}$/.test(expectedHash ?? "")) {
+  throw new Error("Set OLEAFLY_REAL_DOCX_SHA256 with OLEAFLY_REAL_DOCX.");
+}
+if (microsoftFontCache && !author) {
+  throw new Error("The Microsoft package-cache scenario requires OLEAFLY_REAL_DOCX.");
+}
 if (templateAcceptance) {
   if (
     !templateInput ||
@@ -126,15 +155,15 @@ if (templateAcceptance) {
     throw new Error("Set OLEAFLY_JOURNAL_TEMPLATE, OLEAFLY_NATIVE_DOCX_EN, OLEAFLY_NATIVE_DOCX_ZH and their exact lowercase SHA-256 values.");
   }
   if (!templateInput.toLowerCase().endsWith(".doc")) throw new Error("OLEAFLY_JOURNAL_TEMPLATE must name a legacy .doc file.");
-} else if (!author || !/^[a-f0-9]{64}$/.test(expectedHash ?? "")) {
+} else if (!fontLayout && (!author || !/^[a-f0-9]{64}$/.test(expectedHash ?? ""))) {
   throw new Error("Set OLEAFLY_REAL_DOCX and its exact OLEAFLY_REAL_DOCX_SHA256.");
 }
 await Promise.all([
   access(binary),
   ...(templateAcceptance
     ? [access(templateInput), access(englishInput), access(chineseInput)]
-    : [access(author)]),
-  access(renderer),
+    : fontLayout ? (author ? [access(author)] : []) : [access(author)]),
+  ...(fontLayout && !author ? [] : [access(renderer)]),
   access(python),
 ]);
 const runningApps = execFileSync("ps", ["-axo", "pid=,comm="], { encoding: "utf8" }).split("\n");
@@ -156,7 +185,7 @@ const acceptanceInputs = templateAcceptance
       { role: "english", path: resolve(englishInput), expectedHash: englishInputHash },
       { role: "chinese", path: resolve(chineseInput), expectedHash: chineseInputHash },
     ]
-  : [{ role: "author", path: resolve(author), expectedHash }];
+  : fontLayout ? (author ? [{ role: "author", path: resolve(author), expectedHash }] : []) : [{ role: "author", path: resolve(author), expectedHash }];
 const inputHashes = async () => Promise.all(acceptanceInputs.map(async (input) => ({
   ...input,
   sha256: sha256(await readFile(input.path)),
@@ -228,10 +257,21 @@ async function record() {
           ...(normalizedTemplate ? [normalizedTemplate] : []),
         ]
       : inputs,
-    ...(templateAcceptance ? {} : { author, expectedHash }),
+    ...(fontLayout ? {
+      fontLayout: {
+        realManuscript: Boolean(author),
+        microsoftPackageCache: microsoftFontCache,
+      },
+    } : {}),
+    ...(templateAcceptance || (fontLayout && !author) ? {} : { author, expectedHash }),
     binary,
     data,
     socket,
+    ...(manuscriptLive ? {
+      wordFormatCandidate: {
+        timeoutMinutes: candidateTimeoutMinutes,
+      },
+    } : {}),
     lifecycle,
     webStorage: moves,
   }, null, 2));
@@ -312,13 +352,19 @@ const environment = {
   OLEAFLY_E2E_PRODUCTION: "1",
   OLEAFLY_DOCX_RECOVERY_RUN: run,
   ...(liveTask ? { OLEAFLY_DOCX_LIVE_RUN: run } : {}),
-  ...(manuscriptLive ? { OLEAFLY_WORD_MANUSCRIPT_RUN: run } : {}),
+  ...(manuscriptLive ? {
+    OLEAFLY_WORD_MANUSCRIPT_RUN: run,
+    OLEAFLY_WORD_FORMAT_CANDIDATE_TIMEOUT_MINUTES: String(candidateTimeoutMinutes),
+  } : {}),
   ...(templateAcceptance ? {
     OLEAFLY_TEMPLATE_NATIVE_ACCEPTANCE: "1",
     OLEAFLY_NATIVE_TEMPLATE_DOC: resolve(templateInput),
     OLEAFLY_NATIVE_DOCX_EN: resolve(englishInput),
     OLEAFLY_NATIVE_DOCX_ZH: resolve(chineseInput),
     OLEAFLY_NATIVE_TEMPLATE_OUTPUT: templateOutput,
+  } : fontLayout ? {
+    ...(author ? { OLEAFLY_REAL_DOCX: resolve(author), OLEAFLY_REAL_DOCX_SHA256: expectedHash } : {}),
+    ...(microsoftFontCache ? { OLEAFLY_DOCX_MICROSOFT_FONT_CACHE: "1" } : {}),
   } : { OLEAFLY_REAL_DOCX: resolve(author) }),
   OLEAFLY_E2E_BOOT_LOCALSTORAGE: JSON.stringify(bootSeed),
   OLEAFLY_E2E_LAUNCH_LOCALSTORAGE: JSON.stringify({ "oleafly.liveCollaboration": "0", "oleafly.preview.detached.*": null }),
@@ -498,9 +544,14 @@ try {
           ? ["prepare", "restore-save", "reconcile"]
           : ["prepare", "restore", "discard"]) await runStage(stage);
   const liveEffort = manuscriptLive ? "max" : "high";
-  const completedLiveRequests = wire.filter(request => request.model === "gpt/gpt-6.1-sol" && request.reasoningEffort === liveEffort && request.status === 200 && request.finishedAt && /(^|\/)gpt-6\.1-sol$/.test(request.returnedModel ?? ""));
+  const liveModel = manuscriptLive ? (process.env.OLEAFLY_WORD_MANUSCRIPT_MODEL ?? "gpt/gpt-6.2-sol") : "gpt/gpt-6.1-sol";
+  const returnedModelLabel = liveModel.split("/").at(-1);
+  const completedLiveRequests = wire.filter(request => request.model === liveModel && request.reasoningEffort === liveEffort && request.status === 200 && request.finishedAt && request.returnedModel?.split("/").at(-1) === returnedModelLabel);
   if (liveTask && completedLiveRequests.length < (manuscriptLive ? 2 : 1)) {
-    throw new Error(`The transparent relay did not verify the required completed Sol/${liveEffort} requests and matching returned model labels.`);
+    throw new Error(`The transparent relay did not verify at least ${manuscriptLive ? 2 : 1} completed ${liveModel} (${liveEffort}) request(s) with matching returned model labels.`);
+  }
+  if (manuscriptLive && !completedLiveRequests.some((request) => request.calledTools?.includes("create_docx_format_candidate"))) {
+    throw new Error("The live model response did not call the Word candidate tool from ordinary chat.");
   }
   await assertInputsUnchanged();
   if (normalizedTemplate) {

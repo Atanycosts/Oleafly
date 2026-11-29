@@ -272,6 +272,10 @@ export async function runAgentHarness(args: {
           case "toolCallEnd":
             callArguments.set(event.id, parseJson(event.arguments));
             break;
+          case "toolRequestExpired":
+            handlers.onToolResult({ id: event.id, name: names.get(event.id) ?? "tool",
+              output: { error: "The tool request ended before the operation could finish." } });
+            break;
           case "toolOutcome": {
             if (locallyExecuted.has(event.id)) break;
             const name = names.get(event.id) ?? "tool";
@@ -318,7 +322,7 @@ export async function runAgentHarness(args: {
         }
       },
       onToolRequest: async (call) => {
-        if (args.signal.aborted) return { output: "" };
+        if (args.signal.aborted || call.signal?.aborted) return { output: "" };
         endReasoning();
         locallyExecuted.add(call.id);
         locallyExecuted.add(providerCallIdFromToolReplyId(call.id));
@@ -330,11 +334,10 @@ export async function runAgentHarness(args: {
           parsed = {};
         }
         await handlers.onToolCall({ id: call.id, name: call.name, args: parsed });
+        if (args.signal.aborted || call.signal?.aborted) return { output: "" };
         handlers.onThinking(i18n.t(($) => $.ai.turn.runningTool, { name: call.name }));
 
-        const tool = args.tools[call.name] as
-          | { execute?: (input: unknown) => Promise<unknown> }
-          | undefined;
+        const tool = args.tools[call.name];
 
         const refusal = args.guardToolCall?.({ id: call.id, name: call.name, args: parsed });
         let output: unknown;
@@ -344,13 +347,13 @@ export async function runAgentHarness(args: {
           output = { error: `Unknown tool: ${call.name}` };
         } else {
           try {
-            output = await tool.execute(parsed as Record<string, unknown>);
+            output = await tool.execute(parsed, call.signal);
           } catch (error) {
             output = { error: error instanceof Error ? error.message : String(error) };
           }
         }
 
-        if (args.signal.aborted) return { output: "" };
+        if (args.signal.aborted || call.signal?.aborted) return { output: "" };
         handlers.onToolResult({ id: call.id, name: call.name, output });
         handlers.onThinking(i18n.t(($) => $.ai.turn.processingResult));
         const images = args.takePendingImages?.() ?? [];

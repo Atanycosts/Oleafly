@@ -333,6 +333,11 @@ function geometryNodes(node: EquationGeometry): EquationGeometry[] {
       nested.push(node.sign, node.radicand, ...(node.degree ? [node.degree] : []));
       break;
     case "bar":
+    case "accent": {
+      nested.push(node.body);
+      if (node.kind === "accent") nested.push(node.mark);
+      break;
+    }
     case "borderBox":
       nested.push(node.body);
       break;
@@ -399,6 +404,7 @@ interface FormulaCase {
   script?: string;
   styles?: Record<string, string>;
   geometry?: string[];
+  accent?: { mark: string; body: string };
 }
 
 const formulas: FormulaCase[] = [
@@ -457,6 +463,13 @@ const formulas: FormulaCase[] = [
     latex: "\\mathbf{x}+\\boldsymbol{y}",
     structure: "sty",
     styles: { x: "b", y: "bi" },
+  },
+  {
+    name: "native hat accent",
+    latex: "\\hat{y}",
+    structure: "acc",
+    geometry: ["accent"],
+    accent: { mark: "\u0302", body: "y" },
   },
 ];
 
@@ -523,6 +536,22 @@ describe.skipIf(!existsSync(pandoc))("real Pandoc equation roundtrip", () => {
       expect(inspected.adjacent).toEqual(adjacent);
       const equation = required(inspected.equations[0]);
       expect(elements(equation, M, formula.structure).length).toBeGreaterThan(0);
+      if (formula.accent) {
+        const acc = onlyElement(equation, M, "acc");
+        expect(onlyElement(acc, M, "chr").getAttributeNS(M, "val")).toBe(
+          formula.accent.mark,
+        );
+        expect(
+          elements(acc, M, "t")
+            .map((node) => node.textContent)
+            .join(""),
+        ).toBe(formula.accent.body);
+        expect(
+          elements(equation, M, "t")
+            .map((node) => node.textContent)
+            .join(""),
+        ).not.toContain("ŷ");
+      }
       if (formula.script) {
         expect(
           elements(equation, M, "scr").map((node) => node.getAttributeNS(M, "val")),

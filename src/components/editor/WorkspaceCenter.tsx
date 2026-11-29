@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useLayoutEffect, useState } from "rea
 import { useTranslation } from "react-i18next";
 import { MessageSquareText } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Editor, EditorTabBar } from "./Editor";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -23,7 +24,7 @@ const MaterialAnnotations = lazy(() => import("@/components/materials/MaterialAn
 
 /** Each work surface stays mounted while another tab is visible. */
 export function WorkspaceCenter() {
-  const { t } = useTranslation("researchTools");
+  const { t } = useTranslation(["researchTools", "common"]);
   const active = useWorkspaceSurfaceStore((s) => s.active);
   const journalOpen = useWorkspaceSurfaceStore((s) => s.journalOpen);
   const [journalKept, setJournalKept] = useState(journalOpen);
@@ -67,7 +68,7 @@ export function WorkspaceCenter() {
   useLayoutEffect(() => {
     if (projectId && active !== "word") useAgentWorkspaceStore.getState().clearView(projectId);
   }, [projectId, active, activePath, material, diffFocused]);
-  const loading = <p role="status" className="p-6 text-sm text-muted-foreground">{t(($) => $.researchTools.docx.loading)}</p>;
+  const loading = <div className="p-6"><Spinner size="sm" role="status" aria-label={t(($) => $.common.state.loading, { ns: "common" })} className="text-muted-foreground" /></div>;
   return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background" data-testid="workspace-center"
     onPointerDownCapture={pauseAgentWorkspaceFollow} onWheelCapture={pauseAgentWorkspaceFollow}
     onBeforeInputCapture={pauseAgentWorkspaceFollow} onKeyDownCapture={pauseAgentWorkspaceFollow}>

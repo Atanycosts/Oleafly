@@ -22,7 +22,7 @@ import type { DocxRecoveryListing } from "../../src/lib/docx-recovery";
 import type { ResearchTask } from "../../src/lib/research-tasks";
 import type { GroupSnapshot } from "../../src/lib/task-collaboration";
 import { expect, test } from "../fixtures";
-import { createBlankProject, openRailTab, waitLong } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab, waitLong } from "../helpers";
 import { startMockAiServer } from "../mock-ai-server";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
@@ -323,10 +323,11 @@ async function runJournalCheck(
   const panel = page.getByTestId("journal-checks-panel");
   const previous = (await journalRequest<JournalState>(page, "/api/state"))
     .projects.find((item) => item.project_id === projectId)?.latest_check?.check_id;
-  await expect(panel.getByText("Run check", { exact: true })).toBeEnabled({
+  const runCheck = panel.getByTestId("journal-sidebar-check");
+  await expect(runCheck).toBeEnabled({
     timeout: 60_000,
   });
-  await panel.getByText("Run check", { exact: true }).click();
+  await runCheck.click();
   let checkId: string | undefined;
   await expect.poll(async () => {
     const current = (await journalRequest<JournalState>(page, "/api/state"))
@@ -343,6 +344,7 @@ async function runJournalCheck(
     return false;
   }, { timeout: 180_000 }).toBe(true);
   await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
+  await expect(runCheck).toHaveCount(0);
   return journalRequest<JournalCheck>(
     page,
     `/api/check?check_id=${encodeURIComponent(checkId!)}`,
@@ -489,8 +491,7 @@ test("native task completes two format/save/check rounds and reopens cleanly", a
       );
     expect(initialDifference, JSON.stringify(initialCheck, null, 2)).toBeTruthy();
 
-    await page.getByTestId("journal-checks-panel")
-      .getByText("Edit DOCX working copy", { exact: true }).click();
+    await page.getByTestId("journal-edit-manuscript").click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 90_000 });
     const liveBefore = await page.evaluate<DocxDocumentRead>(
       `window.__oleaflyE2EImport('/src/lib/docx-agent-host.ts').then(m => m.DOCX_AGENT_HOST.readDocument())`,
@@ -506,7 +507,7 @@ test("native task completes two format/save/check rounds and reopens cleanly", a
     });
     const liveExportPath = output("docx-format-task-live-before.docx");
     await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(liveExportPath)})`);
-    await clickButton(page, '[data-testid="docx-workspace"]', "Download DOCX copy");
+    await chooseDocxAction(page, "docx-download");
     let liveExportSha256 = "";
     await expect.poll(async () => {
       try {
@@ -796,7 +797,7 @@ test("native task completes two format/save/check rounds and reopens cleanly", a
       }]))`,
     );
 
-    await clickButton(page, '[data-testid="docx-workspace"]', "Document tools");
+    await chooseDocxAction(page, "docx-open-activity");
     await clickButton(page, '[aria-label="Task activity"]', "Refresh activity");
     await waitLong(
       page,
@@ -1399,8 +1400,7 @@ test("native task completes two format/save/check rounds and reopens cleanly", a
     await clickButton(page, '[data-testid="docx-workspace"]', "Close");
     await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
     await expect(page.getByTestId("docx-recovery-dialog")).toHaveCount(0);
-    const normalOpen = page.getByTestId("journal-checks-panel")
-      .getByText("Edit DOCX working copy", { exact: true });
+    const normalOpen = page.getByTestId("journal-edit-manuscript");
     await expect(normalOpen).toBeEnabled({ timeout: 60_000 });
     await normalOpen.click();
     await expect(page.getByTestId("docx-workspace")).toBeVisible({ timeout: 90_000 });

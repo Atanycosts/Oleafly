@@ -9,6 +9,7 @@ export type AgentEvent =
   | { kind: "stepStart"; step: number }
   | { kind: "retry"; attempt: number; max: number }
   | { kind: "toolRequest"; id: string; name: string; arguments: string }
+  | { kind: "toolRequestExpired"; id: string }
   | { kind: "toolOutcome"; id: string; output: string }
   | { kind: "textDelta"; text: string }
   | { kind: "reasoningDelta"; text: string }

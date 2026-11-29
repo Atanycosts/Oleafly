@@ -132,10 +132,33 @@ and exports. Compiler execution and diagnostics stay with each adapter: the
 desktop runs engines inside that sandbox, and `oleaflyc` runs them directly
 against the project directory it was pointed at.
 
-Within the desktop adapter, `DocumentEngine` is the capability contract for
-LaTeX, Typst, and Markdown. It declares source extensions, formatting profile,
-compile policy, SyncTeX/offline/isolated-compile capabilities, and conversion
-exports. The UI must not infer engine behavior from a filename extension.
+Within the desktop adapter, `DocumentEngine` is the compiler contract for
+LaTeX, Typst, Markdown, Quarto, and Calepin. It declares source extensions,
+formatting and preflight profiles, compile policy, optional source/PDF sync,
+and conversion exports. The engine applies to a project. An open source file's
+syntax does not change which compiler runs it, and a compiler descriptor does
+not authorize an editor or Agent mutation.
+
+## Document orchestration
+
+Oleafly owns the workspace, editing entry points, project and session scope,
+and the handoff between live edits, saved versions, builds and checks. The
+[editing toolbar](Editor.md#editing-surfaces) is a common presentation of
+available operations, not another document-state store. UI and Agent consume
+the underlying operation through app services and tool hosts. The
+[Agent contract](agent/architecture.md#文档操作与工具能力) defines how those
+operations are offered to Agent runtimes.
+
+Source projects use the files store, editor transactions, project index,
+compile store and project history. Compiler adapters execute, locate and
+diagnose formats they support. Word uses an embedded DOCX session for live
+edits, not another `DocumentEngine`. Research Workbench owns retained document
+bytes, baseline versions, journal rules and check evidence. Oleafly connects
+those services without translating every document into one format or replacing
+the native compilers. See [engine capabilities](document-engines.md) and
+[Workbench integration](research-workbench-integration.md) for the current scope.
+
+### Compile diagnostics and browser runtime
 
 LaTeX log parsing lives in `oleafly-core::parse_latex_log`, next to the project
 policy both runtimes share. The desktop calls it once a compile finishes and

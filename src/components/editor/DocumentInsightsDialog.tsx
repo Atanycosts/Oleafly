@@ -36,7 +36,8 @@ type LoadState =
   | { status: "ready"; loaded: LoadedInsights }
   | { status: "error"; message: string };
 
-const TABS: readonly InsightTab[] = ["overview", "headings", "figures", "tables", "equations", "labels", "citations", "todos"];
+const DOCUMENT_TABS: readonly Exclude<InsightTab, "overview">[] = ["headings", "figures", "tables", "equations", "labels", "citations", "todos"];
+const SOURCE_TABS: readonly Exclude<InsightTab, "overview">[] = ["headings", "labels", "todos"];
 
 function labelText(engine: InsightsEngine, label: string): string {
   if (engine === "typst") return `<${label}>`;
@@ -160,32 +161,29 @@ function Overview({
   loaded,
   onOpen,
   onTab,
-}: Readonly<{ loaded: LoadedInsights; onOpen: (location: SourceLocation) => void; onTab: (tab: InsightTab) => void }>) {
+  tabs,
+}: Readonly<{
+  loaded: LoadedInsights;
+  onOpen: (location: SourceLocation) => void;
+  onTab: (tab: InsightTab) => void;
+  tabs: readonly Exclude<InsightTab, "overview">[];
+}>) {
   const { t } = useTranslation(["editor"]);
   const { insights } = loaded;
   const { metadata } = insights;
   const unresolved = insights.citations.filter((citation) => citation.unresolved).length;
-  const counts: [InsightTab, number][] = [
-    ["headings", insights.headings.length],
-    ["figures", insights.figures.length],
-    ["tables", insights.tables.length],
-    ["equations", insights.equations.length],
-    ["labels", insights.labels.length],
-    ["citations", insights.citations.length],
-    ["todos", insights.todos.length],
-  ];
   return (
     <div className="space-y-5">
       <CompileDiagnostics loaded={loaded} onOpen={onOpen} />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {counts.map(([tab, count]) => (
+        {tabs.map((tab) => (
           <button
             key={tab}
             type="button"
             className="rounded-md border px-3 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
             onClick={() => onTab(tab)}
           >
-            <span className="block font-mono text-lg tabular-nums">{count}</span>
+            <span className="block font-mono text-lg tabular-nums">{insights[tab].length}</span>
             <span className="block text-xs text-muted-foreground">{t(($) => $.editor.typstInsights.tabs[tab])}</span>
           </button>
         ))}
@@ -219,7 +217,7 @@ function FooterNote({ loaded }: Readonly<{ loaded: LoadedInsights | null }>) {
   if (!loaded) return null;
   if (loaded.engine === "typst") {
     const { compiled } = loaded.insights;
-    if (!compiled) return null;
+    if (!compiled) return <p>{t(($) => $.editor.documentInsights.sourceOrder)}</p>;
     return (
       <p>
         {t(($) => $.editor.typstInsights.versionNote, { version: compiled.typstVersion, method: compiled.method })}
@@ -235,12 +233,14 @@ function FooterNote({ loaded }: Readonly<{ loaded: LoadedInsights | null }>) {
 
 export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => void }>) {
   const { t } = useTranslation(["editor"]);
-  const [engine] = useState(() => insightsEngineFor(useFilesStore.getState().engine));
+  const [descriptor] = useState(() => useFilesStore.getState().engine);
+  const engine = insightsEngineFor(descriptor);
   const [state, setState] = useState<LoadState>({ status: "loading" });
   const [tab, setTab] = useState<InsightTab>("overview");
   const [copyError, setCopyError] = useState<string | null>(null);
   const request = useRef(0);
-  const typst = engine === "typst";
+  const compiledTypst = engine === "typst" && descriptor.id === "typst";
+  const tabs = engine === "typst" && !compiledTypst ? SOURCE_TABS : DOCUMENT_TABS;
 
   const load = useCallback(async () => {
     const id = ++request.current;
@@ -254,11 +254,11 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
       if (id !== request.current) return;
       let message: string;
       if (!useFilesStore.getState().projectId || !engine) {
-        message = typst ? t(($) => $.editor.typstInsights.noProject) : t(($) => $.editor.documentInsights.noProject);
+        message = compiledTypst ? t(($) => $.editor.typstInsights.noProject) : t(($) => $.editor.documentInsights.noProject);
       } else message = describeError(error);
       setState({ status: "error", message });
     }
-  }, [engine, t, typst]);
+  }, [compiledTypst, engine, t]);
 
   useEffect(() => {
     void load();
@@ -299,7 +299,7 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
   };
 
   const emptyText = (key: EmptyTab): string =>
-    typst ? t(($) => $.editor.typstInsights.empty[key]) : t(($) => $.editor.documentInsights.empty[key]);
+    compiledTypst ? t(($) => $.editor.typstInsights.empty[key]) : t(($) => $.editor.documentInsights.empty[key]);
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -312,7 +312,7 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
             <div className="space-y-1">
               <DialogTitle className="text-sm leading-tight">{t(($) => $.editor.typstInsights.title)}</DialogTitle>
               <DialogDescription className="text-xs">
-                {typst ? t(($) => $.editor.typstInsights.description) : t(($) => $.editor.documentInsights.description)}
+                {compiledTypst ? t(($) => $.editor.typstInsights.description) : t(($) => $.editor.documentInsights.description)}
               </DialogDescription>
             </div>
           </div>
@@ -320,7 +320,7 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
         <Tabs value={tab} onValueChange={(value) => setTab(value as InsightTab)} className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b px-5 py-2">
             <TabsList size="sm" scrollable>
-              {TABS.map((key) => (
+              {(["overview", ...tabs] as const).map((key) => (
                 <TabsTrigger key={key} value={key}>
                   {t(($) => $.editor.typstInsights.tabs[key])}
                   {count(key) !== null && <span className="font-mono tabular-nums text-muted-foreground">{count(key)}</span>}
@@ -331,7 +331,7 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
             {state.status === "loading" && (
               <LoadingState
-                label={typst ? t(($) => $.editor.typstInsights.loading) : t(($) => $.editor.documentInsights.loading)}
+                label={compiledTypst ? t(($) => $.editor.typstInsights.loading) : t(($) => $.editor.documentInsights.loading)}
                 testId="document-insights-loading"
               />
             )}
@@ -339,7 +339,7 @@ export function DocumentInsightsDialog({ onClose }: Readonly<{ onClose: () => vo
             {loaded && insights && engine && (
               <>
                 <TabsContent value="overview">
-                  <Overview loaded={loaded} onOpen={openSource} onTab={setTab} />
+                  <Overview loaded={loaded} onOpen={openSource} onTab={setTab} tabs={tabs} />
                 </TabsContent>
                 <TabsContent value="headings">
                   <EntryList engine={engine} entries={insights.headings} empty={emptyText("headings")} onOpen={openSource} />

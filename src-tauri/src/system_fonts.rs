@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use skrifa::raw::TableProvider;
+use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -11,6 +12,21 @@ use skrifa::{FontRef, MetadataProvider};
 pub struct SystemFontFamily {
     pub name: String,
     pub monospace: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DocxFontStatus {
+    Available,
+    Unsupported,
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocxFontAvailability {
+    pub family: String,
+    pub status: DocxFontStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +50,10 @@ const MONOSPACE_MIN_GLYPHS: usize = 4;
 
 fn listable(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.chars().any(char::is_control)
+}
+
+fn normalized_family(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 fn draws_pictures(name: &str) -> bool {
@@ -147,6 +167,14 @@ fn load_app_font_caches(database: &mut fontdb::Database, roots: &[std::path::Pat
     }
 }
 
+fn docx_font_database(roots: &[std::path::PathBuf]) -> fontdb::Database {
+    // `assets/resolved-fonts` is derived output. Loading it would make a font
+    // that was removed from the system or pack caches look installed again.
+    let mut database = system_database();
+    load_app_font_caches(&mut database, roots);
+    database
+}
+
 fn installed_font_families() -> Vec<SystemFontFamily> {
     database_families(&system_database())
 }
@@ -235,6 +263,21 @@ fn validate_font_requests(requests: &[SystemFontRequest]) -> Result<(), String> 
     Ok(())
 }
 
+fn validate_font_families(families: &[String]) -> Result<(), String> {
+    if families.len() > MAX_FONT_REQUESTS {
+        return Err("Request at most 256 font families per batch.".into());
+    }
+    for family in families {
+        if family.trim().is_empty() || family.len() > 512 || family.chars().any(char::is_control) {
+            return Err(
+                "Use a non-empty font family name of at most 512 bytes without control characters."
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn standalone_static_font(data: &[u8], index: u32) -> bool {
     if index != 0
         || !matches!(data.get(..4), Some(b"\0\x01\0\0" | b"OTTO" | b"true"))
@@ -255,60 +298,229 @@ pub(crate) fn font_version(data: &[u8], index: u32) -> Option<String> {
         .map(|name| name.to_string())
 }
 
+fn usable_regular_static_face(database: &fontdb::Database, face: &fontdb::FaceInfo) -> bool {
+    face.weight.0 == 400
+        && face.style == fontdb::Style::Normal
+        && database
+            .with_face_data(face.id, standalone_static_font)
+            .unwrap_or(false)
+}
+
+fn localized_family_names(database: &fontdb::Database, face: &fontdb::FaceInfo) -> Vec<String> {
+    database
+        .with_face_data(face.id, |data, index| {
+            let Ok(font) = FontRef::from_index(data, index) else {
+                return Vec::new();
+            };
+            [
+                StringId::FAMILY_NAME,
+                StringId::TYPOGRAPHIC_FAMILY_NAME,
+                StringId::WWS_FAMILY_NAME,
+            ]
+            .into_iter()
+            .flat_map(|id| font.localized_strings(id))
+            .map(|name| name.to_string())
+            .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn matching_family(face: &fontdb::FaceInfo, wanted: &str) -> Option<String> {
+    face.families
+        .iter()
+        .find(|(name, _)| normalized_family(name) == wanted)
+        .map(|(name, _)| name.clone())
+}
+
+fn family_alias_index(database: &fontdb::Database) -> HashMap<String, Vec<(fontdb::ID, String)>> {
+    let mut aliases: HashMap<String, Vec<(fontdb::ID, String)>> = HashMap::new();
+    for face in database.faces() {
+        for name in localized_family_names(database, face) {
+            aliases
+                .entry(normalized_family(&name))
+                .or_default()
+                .push((face.id, name));
+        }
+    }
+    aliases
+}
+
+fn probe_font_families(
+    database: &fontdb::Database,
+    families: &[String],
+) -> Vec<DocxFontAvailability> {
+    let requested: Vec<(String, String)> = families
+        .iter()
+        .map(|family| {
+            let family = family.trim();
+            (normalized_family(family), family.to_owned())
+        })
+        .collect();
+    let wanted: HashSet<String> = requested.iter().map(|(key, _)| key.clone()).collect();
+    let mut available: HashMap<String, bool> = HashMap::new();
+
+    for face in database.faces() {
+        let matching: Vec<String> = face
+            .families
+            .iter()
+            .map(|(name, _)| normalized_family(name))
+            .filter(|name| wanted.contains(name))
+            .collect();
+        if matching.is_empty() {
+            continue;
+        }
+        let usable = usable_regular_static_face(database, face);
+        for name in matching {
+            available
+                .entry(name)
+                .and_modify(|value| *value |= usable)
+                .or_insert(usable);
+        }
+    }
+
+    // fontdb keeps either ID 16 or ID 1, never both, and ignores WWS family
+    // names. Read those identities only when a requested name is not already
+    // available, so refreshing an ordinary document does not parse every face.
+    let unresolved: Vec<String> = requested
+        .iter()
+        .filter(|(key, _)| available.get(key) != Some(&true))
+        .map(|(key, _)| key.clone())
+        .collect();
+    if !unresolved.is_empty() {
+        let aliases = family_alias_index(database);
+        for key in unresolved {
+            if let Some(candidates) = aliases.get(&key) {
+                let usable = candidates.iter().any(|(id, _)| {
+                    database
+                        .face(*id)
+                        .is_some_and(|face| usable_regular_static_face(database, face))
+                });
+                available
+                    .entry(key)
+                    .and_modify(|value| *value |= usable)
+                    .or_insert(usable);
+            }
+        }
+    }
+
+    requested
+        .into_iter()
+        .map(|(key, family)| DocxFontAvailability {
+            family,
+            status: match available.get(&key) {
+                Some(true) => DocxFontStatus::Available,
+                Some(false) => DocxFontStatus::Unsupported,
+                None => DocxFontStatus::Missing,
+            },
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn probe_docx_font_families(
+    families: Vec<String>,
+) -> Result<Vec<DocxFontAvailability>, String> {
+    validate_font_families(&families)?;
+    if families.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cache_roots = crate::assets::font_cache_roots()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let database = docx_font_database(&cache_roots);
+        Ok(probe_font_families(&database, &families))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+fn encode_system_font_face(
+    database: &fontdb::Database,
+    face: &fontdb::FaceInfo,
+    requested: &SystemFontRequest,
+    family: String,
+    total_bytes: &mut usize,
+) -> Result<Option<SystemFontFace>, String> {
+    let encoded = database
+        .with_face_data(face.id, |data, index| -> Result<_, String> {
+            if !standalone_static_font(data, index) {
+                return Ok(None);
+            }
+            if *total_bytes + data.len() > MAX_FONT_BATCH_BYTES {
+                return Err("System font batch exceeds 256 MiB; request fewer faces.".into());
+            }
+            *total_bytes += data.len();
+            Ok(Some((
+                index,
+                format!("{:x}", Sha256::digest(data)),
+                STANDARD.encode(data),
+                font_version(data, index),
+            )))
+        })
+        .transpose()? // A missing/unreadable source is reported with other missing faces.
+        .flatten();
+    Ok(encoded.map(
+        |(face_index, sha256, content_base64, version)| SystemFontFace {
+            requested: requested.clone(),
+            family,
+            postscript_name: face.post_script_name.clone(),
+            weight: face.weight.0,
+            style: face.style.into(),
+            face_index,
+            sha256,
+            content_base64,
+            version,
+        },
+    ))
+}
+
 fn resolve_font_faces(
     database: &fontdb::Database,
     requests: Vec<SystemFontRequest>,
 ) -> Result<SystemFontResolution, String> {
     let mut result = SystemFontResolution::default();
     let mut total_bytes = 0;
+    let mut aliases = None;
     for requested in requests {
         // Every candidate must be the requested family, weight and slant. A
         // localized family name on this same face is an identity, not a substitute.
-        let wanted_family = requested.family.trim().to_lowercase();
+        let wanted = normalized_family(&requested.family);
+        let wanted_style: fontdb::Style = requested.style.into();
         let mut resolved = None;
-        for face in database.faces().filter(|face| {
-            face.weight.0 == requested.weight && face.style == requested.style.into()
-        }) {
-            let Some((family, _)) = face
-                .families
-                .iter()
-                .find(|(name, _)| name.to_lowercase() == wanted_family)
-            else {
+        for face in database
+            .faces()
+            .filter(|face| face.weight.0 == requested.weight && face.style == wanted_style)
+        {
+            let Some(family) = matching_family(face, &wanted) else {
                 continue;
             };
-            let encoded = database
-                .with_face_data(face.id, |data, index| -> Result<_, String> {
-                    if !standalone_static_font(data, index) {
-                        return Ok(None);
-                    }
-                    if total_bytes + data.len() > MAX_FONT_BATCH_BYTES {
-                        return Err(
-                            "System font batch exceeds 256 MiB; request fewer faces.".into()
-                        );
-                    }
-                    total_bytes += data.len();
-                    Ok(Some((
-                        index,
-                        format!("{:x}", Sha256::digest(data)),
-                        STANDARD.encode(data),
-                        font_version(data, index),
-                    )))
-                })
-                .transpose()? // A missing/unreadable source is reported with other missing faces.
-                .flatten();
-            if let Some((face_index, sha256, content_base64, version)) = encoded {
-                resolved = Some(SystemFontFace {
-                    requested: requested.clone(),
-                    family: family.clone(),
-                    postscript_name: face.post_script_name.clone(),
-                    weight: face.weight.0,
-                    style: face.style.into(),
-                    face_index,
-                    sha256,
-                    content_base64,
-                    version,
-                });
+            if let Some(face) =
+                encode_system_font_face(database, face, &requested, family, &mut total_bytes)?
+            {
+                resolved = Some(face);
                 break;
+            }
+        }
+        if resolved.is_none() {
+            let aliases = aliases.get_or_insert_with(|| family_alias_index(database));
+            if let Some(candidates) = aliases.get(&wanted) {
+                for (id, family) in candidates {
+                    let Some(face) = database.face(*id) else {
+                        continue;
+                    };
+                    if face.weight.0 != requested.weight || face.style != wanted_style {
+                        continue;
+                    }
+                    if let Some(face) = encode_system_font_face(
+                        database,
+                        face,
+                        &requested,
+                        family.clone(),
+                        &mut total_bytes,
+                    )? {
+                        resolved = Some(face);
+                        break;
+                    }
+                }
             }
         }
         match resolved {
@@ -325,8 +537,9 @@ pub(crate) fn resolved_font_cache() -> Result<std::path::PathBuf, String> {
 
 fn cache_resolved_fonts(faces: &[SystemFontFace], root: &std::path::Path) -> Result<(), String> {
     for face in faces {
-        let identity = serde_json::to_vec(&(face.family.to_lowercase(), face.weight, face.style))
-            .map_err(|error| error.to_string())?;
+        let identity =
+            serde_json::to_vec(&(normalized_family(&face.family), face.weight, face.style))
+                .map_err(|error| error.to_string())?;
         let directory = root.join(format!("{:x}", Sha256::digest(identity)));
         std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
         let bytes = STANDARD
@@ -365,9 +578,23 @@ fn cache_resolved_fonts(faces: &[SystemFontFace], root: &std::path::Path) -> Res
     Ok(())
 }
 
+fn resolve_and_cache_fonts(
+    database: &fontdb::Database,
+    requests: Vec<SystemFontRequest>,
+    cache_for_pdf: bool,
+    cache_root: &std::path::Path,
+) -> Result<SystemFontResolution, String> {
+    let result = resolve_font_faces(database, requests)?;
+    if cache_for_pdf {
+        cache_resolved_fonts(&result.faces, cache_root)?;
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn resolve_system_font_faces(
     requests: Vec<SystemFontRequest>,
+    cache_for_pdf: Option<bool>,
 ) -> Result<SystemFontResolution, String> {
     validate_font_requests(&requests)?;
     if requests.is_empty() {
@@ -375,13 +602,12 @@ pub async fn resolve_system_font_faces(
     }
     let cache_roots = crate::assets::font_cache_roots()?;
     let resolved_cache = resolved_font_cache()?;
+    // Omitted keeps the exact-byte PDF cache; false resolves preview-only
+    // replacement faces without adding those bytes to the PDF supply root.
+    let cache_for_pdf = cache_for_pdf.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
-        let mut database = system_database();
-        load_app_font_caches(&mut database, &cache_roots);
-        database.load_fonts_dir(&resolved_cache);
-        let result = resolve_font_faces(&database, requests)?;
-        cache_resolved_fonts(&result.faces, &resolved_cache)?;
-        Ok(result)
+        let database = docx_font_database(&cache_roots);
+        resolve_and_cache_fonts(&database, requests, cache_for_pdf, &resolved_cache)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -408,7 +634,7 @@ mod tests {
         italic: bool,
         variable: bool,
     ) -> Vec<u8> {
-        font_bytes_with_alias(family, postscript, weight, italic, variable, None)
+        font_bytes_with_names(family, postscript, weight, italic, variable, &[])
     }
 
     fn font_bytes_with_alias(
@@ -419,10 +645,23 @@ mod tests {
         variable: bool,
         alias: Option<&str>,
     ) -> Vec<u8> {
-        let mut names = vec![(1u16, 0x409, family), (6u16, 0x409, postscript)];
+        let mut extra = Vec::new();
         if let Some(alias) = alias {
-            names.push((1, 0x804, alias));
+            extra.push((1, 0x804, alias));
         }
+        font_bytes_with_names(family, postscript, weight, italic, variable, &extra)
+    }
+
+    fn font_bytes_with_names(
+        family: &str,
+        postscript: &str,
+        weight: u16,
+        italic: bool,
+        variable: bool,
+        extra_names: &[(u16, u16, &str)],
+    ) -> Vec<u8> {
+        let mut names = vec![(1u16, 0x409, family), (6u16, 0x409, postscript)];
+        names.extend(extra_names.iter().copied());
         let mut name = vec![0, 0];
         name.extend((names.len() as u16).to_be_bytes());
         name.extend((6 + names.len() as u16 * 12).to_be_bytes());
@@ -463,6 +702,34 @@ mod tests {
             bytes.extend(data);
         }
         bytes
+    }
+
+    fn font_collection(faces: &[Vec<u8>]) -> Vec<u8> {
+        let header_len = 12 + 4 * faces.len();
+        let mut offsets = Vec::with_capacity(faces.len());
+        let mut body = Vec::new();
+        for face in faces {
+            let face_offset = header_len + body.len();
+            offsets.push(face_offset as u32);
+            let mut adjusted = face.clone();
+            let table_count = u16::from_be_bytes(adjusted[4..6].try_into().unwrap()) as usize;
+            for index in 0..table_count {
+                let start = 12 + index * 16 + 8;
+                let offset = u32::from_be_bytes(adjusted[start..start + 4].try_into().unwrap());
+                adjusted[start..start + 4]
+                    .copy_from_slice(&(offset + face_offset as u32).to_be_bytes());
+            }
+            body.extend(adjusted);
+        }
+        let mut collection = Vec::with_capacity(header_len + body.len());
+        collection.extend(b"ttcf");
+        collection.extend(0x0001_0000u32.to_be_bytes());
+        collection.extend((faces.len() as u32).to_be_bytes());
+        for offset in offsets {
+            collection.extend(offset.to_be_bytes());
+        }
+        collection.extend(body);
+        collection
     }
 
     #[test]
@@ -603,18 +870,7 @@ mod tests {
     fn variable_and_collection_sources_are_missing_instead_of_mislabeled_as_standalone() {
         let variable = font_bytes("Variable", "Variable-Regular", 400, false, true);
         let standalone = font_bytes("Collection", "Collection-Regular", 400, false, false);
-        let mut collection = vec![0; 16];
-        collection[..4].copy_from_slice(b"ttcf");
-        collection[4..8].copy_from_slice(&0x10000u32.to_be_bytes());
-        collection[8..12].copy_from_slice(&1u32.to_be_bytes());
-        collection[12..16].copy_from_slice(&16u32.to_be_bytes());
-        let mut adjusted = standalone.clone();
-        for i in 0..2 {
-            let start = 12 + i * 16 + 8;
-            let offset = u32::from_be_bytes(adjusted[start..start + 4].try_into().unwrap());
-            adjusted[start..start + 4].copy_from_slice(&(offset + 16).to_be_bytes());
-        }
-        collection.extend(adjusted);
+        let collection = font_collection(std::slice::from_ref(&standalone));
         let mut database = fontdb::Database::new();
         database.load_font_data(variable);
         database.load_font_data(collection);
@@ -627,6 +883,244 @@ mod tests {
         assert!(result.faces.is_empty());
         assert_eq!(result.missing, requests);
         assert!(!standalone_static_font(&standalone, 1));
+    }
+
+    #[test]
+    fn probe_distinguishes_regular_static_faces_from_unsupported_and_missing_families() {
+        let mut database = fontdb::Database::new();
+        database.load_font_data(font_bytes(
+            "Probe Regular",
+            "ProbeRegular-Regular",
+            400,
+            false,
+            false,
+        ));
+        database.load_font_data(font_bytes(
+            "Probe Bold",
+            "ProbeBold-Bold",
+            700,
+            false,
+            false,
+        ));
+        database.load_font_data(font_bytes(
+            "Probe Italic",
+            "ProbeItalic-Italic",
+            400,
+            true,
+            false,
+        ));
+        database.load_font_data(font_bytes(
+            "Probe Variable",
+            "ProbeVariable-Regular",
+            400,
+            false,
+            true,
+        ));
+        database.load_font_data(font_collection(&[font_bytes(
+            "Probe Collection",
+            "ProbeCollection-Regular",
+            400,
+            false,
+            false,
+        )]));
+        let families = [
+            " probe regular ",
+            "Probe Bold",
+            "Probe Italic",
+            "Probe Variable",
+            "Probe Collection",
+            "Probe Missing",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let result = probe_font_families(&database, &families);
+        assert_eq!(
+            result,
+            [
+                DocxFontAvailability {
+                    family: "probe regular".into(),
+                    status: DocxFontStatus::Available,
+                },
+                DocxFontAvailability {
+                    family: "Probe Bold".into(),
+                    status: DocxFontStatus::Unsupported,
+                },
+                DocxFontAvailability {
+                    family: "Probe Italic".into(),
+                    status: DocxFontStatus::Unsupported,
+                },
+                DocxFontAvailability {
+                    family: "Probe Variable".into(),
+                    status: DocxFontStatus::Unsupported,
+                },
+                DocxFontAvailability {
+                    family: "Probe Collection".into(),
+                    status: DocxFontStatus::Unsupported,
+                },
+                DocxFontAvailability {
+                    family: "Probe Missing".into(),
+                    status: DocxFontStatus::Missing,
+                },
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(&result[0]).unwrap(),
+            serde_json::json!({ "family": "probe regular", "status": "available" })
+        );
+        for probe in &result {
+            let resolved = resolve_font_faces(
+                &database,
+                vec![request(&probe.family, 400, SystemFontStyle::Normal)],
+            )
+            .unwrap();
+            assert_eq!(
+                !resolved.faces.is_empty(),
+                probe.status == DocxFontStatus::Available,
+                "{}: {:?}",
+                probe.family,
+                probe.status
+            );
+        }
+    }
+
+    #[test]
+    fn probe_and_resolution_match_family_identities_fontdb_does_not_expose() {
+        let bytes = font_bytes_with_names(
+            "Legacy Serif",
+            "LegacySerif-Regular",
+            400,
+            false,
+            false,
+            &[
+                (16, 0x409, "Typographic Serif"),
+                (1, 0x804, "本地化衬线"),
+                (21, 0x409, "WWS Serif"),
+            ],
+        );
+        let mut database = fontdb::Database::new();
+        database.load_font_data(bytes);
+        let face = database.faces().next().unwrap();
+        assert!(face
+            .families
+            .iter()
+            .any(|(name, _)| name == "Typographic Serif"));
+        assert!(!face.families.iter().any(|(name, _)| name == "Legacy Serif"));
+
+        let families = [
+            "Typographic Serif",
+            "Legacy Serif",
+            "本地化衬线",
+            "wws serif",
+            "Missing Alias",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let result = probe_font_families(&database, &families);
+        assert_eq!(
+            result.iter().map(|probe| probe.status).collect::<Vec<_>>(),
+            [
+                DocxFontStatus::Available,
+                DocxFontStatus::Available,
+                DocxFontStatus::Available,
+                DocxFontStatus::Available,
+                DocxFontStatus::Missing,
+            ]
+        );
+
+        let resolved = resolve_font_faces(
+            &database,
+            vec![
+                request(" 本地化衬线 ", 400, SystemFontStyle::Normal),
+                request("legacy serif", 400, SystemFontStyle::Normal),
+            ],
+        )
+        .unwrap();
+        assert!(resolved.missing.is_empty());
+        assert_eq!(resolved.faces.len(), 2);
+        assert_eq!(resolved.faces[0].family, "本地化衬线");
+        assert_eq!(resolved.faces[1].family, "Legacy Serif");
+        assert_eq!(
+            resolved.faces[0].postscript_name,
+            resolved.faces[1].postscript_name
+        );
+        assert_eq!(resolved.faces[0].sha256, resolved.faces[1].sha256);
+    }
+
+    #[test]
+    fn removed_app_font_is_missing_even_after_a_resolved_copy_was_cached() {
+        let root = tempfile::tempdir().unwrap();
+        let roots = [root.path().join("fonts"), root.path().join("typst-fonts")];
+        let pack = roots[0].join("pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(
+            pack.join("regular.ttf"),
+            font_bytes("Removed Cache", "RemovedCache-Regular", 400, false, false),
+        )
+        .unwrap();
+        let families = vec!["Removed Cache".to_owned()];
+        let requests = vec![request("Removed Cache", 400, SystemFontStyle::Normal)];
+
+        let mut database = fontdb::Database::new();
+        load_app_font_caches(&mut database, &roots);
+        assert_eq!(
+            probe_font_families(&database, &families)[0].status,
+            DocxFontStatus::Available
+        );
+
+        let resolved_cache = root.path().join("resolved-fonts");
+        let resolved =
+            resolve_and_cache_fonts(&database, requests.clone(), true, &resolved_cache).unwrap();
+        assert_eq!(resolved.faces.len(), 1);
+        assert!(std::fs::read_dir(&resolved_cache).unwrap().next().is_some());
+
+        std::fs::remove_dir_all(&pack).unwrap();
+        let mut database = fontdb::Database::new();
+        load_app_font_caches(&mut database, &roots);
+        assert_eq!(
+            probe_font_families(&database, &families)[0].status,
+            DocxFontStatus::Missing
+        );
+        let resolved = resolve_and_cache_fonts(&database, requests, true, &resolved_cache).unwrap();
+        assert!(resolved.faces.is_empty());
+        assert_eq!(resolved.missing.len(), 1);
+    }
+
+    #[test]
+    fn preview_resolution_skips_the_pdf_font_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut database = fontdb::Database::new();
+        database.load_font_data(font_bytes(
+            "Preview Text",
+            "PreviewText-Regular",
+            400,
+            false,
+            false,
+        ));
+        let requests = vec![request("Preview Text", 400, SystemFontStyle::Normal)];
+
+        let preview =
+            resolve_and_cache_fonts(&database, requests.clone(), false, cache.path()).unwrap();
+        assert_eq!(preview.faces.len(), 1);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+
+        let pdf = resolve_and_cache_fonts(&database, requests, true, cache.path()).unwrap();
+        assert_eq!(pdf.faces.len(), 1);
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn probe_family_limits_are_checked_at_the_command_boundary() {
+        assert!(validate_font_families(&[]).is_ok());
+        assert!(validate_font_families(&vec!["Font".to_owned(); MAX_FONT_REQUESTS]).is_ok());
+        assert!(validate_font_families(&vec!["Font".to_owned(); MAX_FONT_REQUESTS + 1]).is_err());
+        for invalid in [
+            String::new(),
+            " ".to_owned(),
+            "Font\0".to_owned(),
+            "F".repeat(513),
+        ] {
+            assert!(validate_font_families(&[invalid]).is_err());
+        }
     }
 
     #[test]

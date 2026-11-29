@@ -45,6 +45,66 @@
     ]
   },
   {
+    "id": "liberation-sans",
+    "label": "Liberation Sans",
+    "families": ["Liberation Sans"],
+    "description": "Metric-compatible with Arial; Regular, Italic, Bold and Bold Italic for compact previews.",
+    "approx_bytes": 1654393,
+    "license": { "spdx": "OFL-1.1", "author": "Google Corporation and Red Hat, Inc.", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationSans.txt" },
+    "files": [
+      { "name": "LiberationSans-Regular.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSans-Regular.ttf", "sha256": "76d04c18ea243f426b7de1f3ad208e927008f961dc5945e5aad352d0dfde8ee8" },
+      { "name": "LiberationSans-Italic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSans-Italic.ttf", "sha256": "e5bae5c4cde31f22142753855f4f8fb86da6ff39955ed3c0a11248b0d16948b0" },
+      { "name": "LiberationSans-Bold.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSans-Bold.ttf", "sha256": "788abee4c806d660e8aee46689dd8540cd4bb98da03dcc9d171ce3efd99a9173" },
+      { "name": "LiberationSans-BoldItalic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSans-BoldItalic.ttf", "sha256": "698da70fc191cc5f33ad4d6d3fe830fe4624b898ea2e3169955928b7c491f1ee" },
+      { "name": "LICENSE-LiberationSans.txt", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationSans.txt", "sha256": "f45cc618951fffe1470140692086f7ca8a46ba81fe147cf8416bd63fb4849c61" }
+    ]
+  },
+  {
+    "id": "liberation-serif",
+    "label": "Liberation Serif",
+    "families": ["Liberation Serif"],
+    "description": "Metric-compatible with Times New Roman; Regular, Italic, Bold and Bold Italic for compact previews.",
+    "approx_bytes": 1520489,
+    "license": { "spdx": "OFL-1.1", "author": "Google Corporation and Red Hat, Inc.", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationSerif.txt" },
+    "files": [
+      { "name": "LiberationSerif-Regular.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSerif-Regular.ttf", "sha256": "058ea80864aef09a23f45cbec2bb5400bc3dfbdea01c3f10538a21fcb497fb74" },
+      { "name": "LiberationSerif-Italic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSerif-Italic.ttf", "sha256": "0e3dea9f8d613e006ccfa62201f33e265d19167bd0907725c3e145368b04fc2e" },
+      { "name": "LiberationSerif-Bold.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSerif-Bold.ttf", "sha256": "d754ba427cfe0bca54ae052384baa8f842da5bd6550ad4da024ac441e7a7d5ce" },
+      { "name": "LiberationSerif-BoldItalic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationSerif-BoldItalic.ttf", "sha256": "f17db8af71e24d2066b587546021d4f0b296be389512b658dec3c09affeb11a7" },
+      { "name": "LICENSE-LiberationSerif.txt", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationSerif.txt", "sha256": "f45cc618951fffe1470140692086f7ca8a46ba81fe147cf8416bd63fb4849c61" }
+    ]
+  },
+  {
+    "id": "liberation-mono",
+    "label": "Liberation Mono",
+    "families": ["Liberation Mono"],
+    "description": "Metric-compatible with Courier New; Regular, Italic, Bold and Bold Italic for compact previews.",
+    "approx_bytes": 1197521,
+    "license": { "spdx": "OFL-1.1", "author": "Google Corporation and Red Hat, Inc.", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationMono.txt" },
+    "files": [
+      { "name": "LiberationMono-Regular.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationMono-Regular.ttf", "sha256": "f2b83c763e8afd21709333370bed4774337fae82267937e2b5aea7e2fbd922c1" },
+      { "name": "LiberationMono-Italic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationMono-Italic.ttf", "sha256": "605c01c711b44480a7508d349dfbf3264e81fa43d69e61cfa7d10b86e764c4d1" },
+      { "name": "LiberationMono-Bold.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationMono-Bold.ttf", "sha256": "bd62a0672d0b9b6710b01df434c80ad54fa5f0835207eb7b17b7a761463067bb" },
+      { "name": "LiberationMono-BoldItalic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/LiberationMono-BoldItalic.ttf", "sha256": "79451f3c09fe25116098853b7a2ca6e2436220ccc11af022979adbcf195be130" },
+      { "name": "LICENSE-LiberationMono.txt", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-LiberationMono.txt", "sha256": "f45cc618951fffe1470140692086f7ca8a46ba81fe147cf8416bd63fb4849c61" }
+    ]
+  },
+  {
+    "id": "carlito",
+    "label": "Carlito",
+    "families": ["Carlito"],
+    "description": "Metric-compatible with Calibri; Regular, Italic, Bold and Bold Italic for compact previews.",
+    "approx_bytes": 2738668,
+    "license": { "spdx": "OFL-1.1", "author": "The Carlito Project Authors", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-Carlito.txt" },
+    "files": [
+      { "name": "Carlito-Regular.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/Carlito-Regular.ttf", "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595" },
+      { "name": "Carlito-Italic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/Carlito-Italic.ttf", "sha256": "0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c" },
+      { "name": "Carlito-Bold.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/Carlito-Bold.ttf", "sha256": "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db" },
+      { "name": "Carlito-BoldItalic.ttf", "url": "https://mirrors.oleafly.com/fonts/typst-text/Carlito-BoldItalic.ttf", "sha256": "b32928186c119599e03ca6a1ffc680fdcb7fac95772f4b95d989cf6cd3861517" },
+      { "name": "LICENSE-Carlito.txt", "url": "https://mirrors.oleafly.com/fonts/typst-text/LICENSE-Carlito.txt", "sha256": "58402f82a7c332a700294988fe7554fbb0a63a8d27ccc1ee3bbc640311990a00" }
+    ]
+  },
+  {
     "id": "typst-cjk",
     "label": "Typst: Chinese, Japanese and Korean",
     "description": "Noto Sans and Serif CJK, Fandol and LXGW WenKai for Typst documents.",

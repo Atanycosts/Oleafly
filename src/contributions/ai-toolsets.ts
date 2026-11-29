@@ -13,13 +13,8 @@ export function registerAiToolsets() {
     id: "project-tools",
     mode: "chat",
     source: { kind: "project" },
-    create: (opts: {
-      confirm?: ConfirmFn;
-      onImage?: (dataUrl: string) => void;
-      imageSupported?: boolean;
-      runId?: () => string | null;
-    }) =>
-      createOleaflyTools(opts),
+    create: (opts: Parameters<typeof createOleaflyTools>[0]) =>
+      createOleaflyTools({ ...opts, editorReads: true }),
   });
   registerAiToolset({
     id: "figure-tools",

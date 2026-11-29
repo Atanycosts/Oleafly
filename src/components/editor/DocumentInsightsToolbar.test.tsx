@@ -19,10 +19,10 @@ vi.mock("@/components/editor/project-info-data", () => ({ collectProjectInfo: vi
 vi.mock("@/features/image-to-latex", () => ({
   imageToLatexAvailable: vi.fn(async () => false),
   imageToLatex: vi.fn(async () => {}),
+  imageToTypst: vi.fn(async () => {}),
 }));
 
 import { EditorToolbar } from "./EditorToolbar";
-import { MarkdownToolbar } from "./MarkdownToolbar";
 
 vi.stubGlobal(
   "ResizeObserver",
@@ -34,45 +34,39 @@ vi.stubGlobal(
 );
 
 const initial = useFilesStore.getState();
-const MARKDOWN_ENGINE: DocumentEngineDescriptor = { ...LATEX_ENGINE, id: "markdown", source_format: "markdown" };
+const TYPST_ENGINE: DocumentEngineDescriptor = { ...LATEX_ENGINE, id: "typst", source_format: "typst", source_extensions: ["typ"] };
+const MARKDOWN_ENGINE: DocumentEngineDescriptor = { ...LATEX_ENGINE, id: "markdown", source_format: "markdown", source_extensions: ["md"] };
+const INSIGHTS_CASES = [
+  ["LaTeX", "latex", "main.tex", LATEX_ENGINE],
+  ["Typst", "typst", "main.typ", TYPST_ENGINE],
+  ["Markdown", "markdown", "main.md", MARKDOWN_ENGINE],
+] as const;
 const insightsButton = () => screen.queryByRole("button", { name: en.typstInsights.title });
 
 afterEach(() => {
-  useFilesStore.setState({ engine: initial.engine, engineLoaded: initial.engineLoaded, projectKind: initial.projectKind });
+  useFilesStore.setState({ engine: initial.engine, engineLoaded: initial.engineLoaded, projectKind: initial.projectKind, activePath: initial.activePath });
   useTypstDocumentPanelStore.getState().closePanel();
 });
 
 describe("Document insights toolbar buttons", () => {
-  it("open the insights panel from the LaTeX toolbar", () => {
-    useFilesStore.setState({ engine: { ...LATEX_ENGINE, id: "latexmk" }, engineLoaded: true, projectKind: "document" });
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
-    fireEvent.click(insightsButton() as HTMLElement);
-    expect(useTypstDocumentPanelStore.getState().panel).toBe("insights");
-  });
+  it.each(INSIGHTS_CASES)(
+    "open the insights panel from the %s toolbar",
+    (_name, profile, path, engine) => {
+      useFilesStore.setState({ engine, engineLoaded: true, projectKind: "document", activePath: path });
+      render(<EditorToolbar profile={profile} mode="code" />);
+      fireEvent.click(insightsButton() as HTMLElement);
+      expect(useTypstDocumentPanelStore.getState().panel).toBe("insights");
+    },
+  );
 
-  it("sit after Packages and before the project info on the LaTeX toolbar", () => {
-    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, projectKind: "document" });
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
-    const packages = screen.getByRole("button", { name: en.toolbar.latexPackages });
-    const insights = insightsButton() as HTMLElement;
-    expect(packages.compareDocumentPosition(insights) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it("are hidden for diagram projects and engines without insights", () => {
-    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, projectKind: "diagram" });
-    const { unmount } = render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+  it("are hidden for diagram projects and for files outside the engine", () => {
+    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, projectKind: "diagram", activePath: "main.tex" });
+    const { unmount } = render(<EditorToolbar profile="latex" mode="code" />);
     expect(insightsButton()).not.toBeInTheDocument();
     unmount();
-    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, projectKind: "document" });
-    const markdown = render(<MarkdownToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: true, projectKind: "document", activePath: "notes.md" });
+    const markdown = render(<EditorToolbar profile="markdown" mode="code" />);
     expect(insightsButton()).not.toBeInTheDocument();
     markdown.unmount();
-  });
-
-  it("open the insights panel from the Markdown toolbar", () => {
-    useFilesStore.setState({ engine: MARKDOWN_ENGINE, engineLoaded: true, projectKind: "document" });
-    render(<MarkdownToolbar wysiwyg onToggleWysiwyg={vi.fn()} />);
-    fireEvent.click(insightsButton() as HTMLElement);
-    expect(useTypstDocumentPanelStore.getState().panel).toBe("insights");
   });
 });

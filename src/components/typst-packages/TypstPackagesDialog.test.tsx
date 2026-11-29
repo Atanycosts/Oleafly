@@ -23,6 +23,7 @@ vi.mock("@/components/editor/cm/controller", () => ({ getEditorView: editor.getE
 
 const filesState = vi.hoisted(() => ({
   projectId: "paper" as string | null,
+  engineLoaded: true,
   activePath: "main.typ" as string | null,
   engine: { id: "typst", typst_resolved: { version: "0.13.1", source: "bundled" } },
 }));
@@ -132,7 +133,16 @@ describe("TypstPackagesDialog", () => {
     editor.view.focus.mockReset();
     editor.getEditorView.mockImplementation(() => editor.view);
     filesState.activePath = "main.typ";
+    filesState.engine.id = "typst";
     settingsState.offline = false;
+  });
+
+  it("offers package imports in Calepin without native Typst vendoring", async () => {
+    filesState.engine.id = "calepin";
+    await openDialog();
+    expect(row("tablex")).toBeInTheDocument();
+    expect(screen.queryByText(text.vendor.heading)).not.toBeInTheDocument();
+    expect(backend.invoke).not.toHaveBeenCalledWith("typst_package_settings", expect.anything());
   });
 
   afterEach(() => {

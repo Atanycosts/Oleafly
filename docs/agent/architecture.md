@@ -38,6 +38,24 @@ flowchart TD
     D --> UI
 ```
 
+## 文档操作与工具能力
+
+Oleafly 的[文档编排层](../architecture.md#document-orchestration)统一操作入口、
+执行目标和结果回传。面向 Agent 的「能操作产品」指在当前范围内调用真实应用服务，
+不是把所有界面按钮暴露成工具，也不是绕过现有确认、版本或信任检查。
+
+- 源码编辑与 Agent 写入共用项目文件和写入边界。桌面普通聊天的 `read_file`
+  可明确请求 `source: "editor"`，读取该项目已打开文本缓冲；默认仍读磁盘。
+  实时文本不当作写入比较基准，也不触发保存。MCP、CLI 与 ResearchTask
+  的文件读取仍按各自的保存版本或冻结输入执行。
+- Word 的人工编辑与 Agent 工具共用受管会话。实时段落或公式位置带会话修订，
+  已保存查验带基线、内容和规则版本；不可把旧对象的位置直接用于当前编辑。
+  原件只读，Strict OOXML 不原位转换，保存冲突仍由 Workbench 拒绝。
+- 新接入业务能力时，先由现有服务声明目标、所读版本、可执行范围和结果，
+  再接界面与 Agent。优先补有明确用例的格式或导航操作和对应检查回执；
+  不把源码行号、渲染页码和 Word 对象 ID 合成一个虚假的通用锚点。
+  不支持的能力不挂空按钮，也不以无结果当作检查通过。
+
 ## 成员、工作与恢复
 
 - 持续 member ID 与每次 execution、代次、会话、实际模型、上下文和用量分别归属。
@@ -229,9 +247,11 @@ Workbench 与 TaskStore 各自提交。补接按任务绑定的库/稿件重扫�
 ### Word 模板与有效格式（2026-11-14）
 
 用户在期刊面板明确选作模板的 `.doc` 或 `.docx` 立即成为该 world 的比较依据。
-旧 Word CFB 文件通过本机 LibreOffice 的独立临时目录和 profile 转为 DOCX，保留原文件字节、规范化字节与转换来源。
-DOCX 入口只接纳 Transitional OOXML；Strict 必须先另存为 Transitional，不产生空快照。
-作者原路径不参与转换写入。模板示例的观察差异与显式建立的结构化约束分开返回。指南只保留原文和位置，
+旧 Word CFB 文件通过本机 LibreOffice 的独立临时目录和 profile 转为 DOCX。Strict `.docx` 由包内 Workbench 直接识别，
+按 OPC 主文档关系、内容类型和 Word 根节点判断；命名空间、已知关系类型和格式字段在统一入口映射为现有内核可消费的工作副本。
+模板采集、文件树开稿和被明确选择的替换稿共用该入口。Transitional 字节不改写；留存快照、检查及节点地址绑定派生工作字节，
+不重新转换历史版本，也不把转换前后的地址混用。作者原件与转换来源另行留存，原路径不参与写入。
+模板示例的观察差异与显式建立的结构化约束分开返回。指南只保留原文和位置，
 由用户或 Agent 理解后通过现有组件与决定接口建立要求；固定句式／正则不再生成或确认规则。
 
 [`docx-format.ts`](../../src/lib/docx-format.ts) 复用固定 core 的公开包读取、样式级联、有效段落／run 格式、分节和表格结构。
@@ -244,22 +264,46 @@ Workbench 拥有留存、规则、查询及比较，沿现有 source/world/basel
 主窗口按需计算已保存字节的格式，活动编辑窗无需打开；live 查询则从同一编辑 session 导出，并核对 revision。
 实时修改使用同会话段落 handle，再解析为活动 tree 中的目标；导出时可能插入属性节点，导出的 canonical 路径只作为
 事实证据，不作为后续写入地址。不靠段落文字或跨文档节点 ID 对齐。
+精确回查原始 XML 用 [Workbench 地址契约](../../services/research-workbench/contracts/journals/world-contract.json) 的 `node_address`：
+内核在重排前登记原始元素的位置，只数元素，地址绑定精确 DOCX 字节。把快照、样式、检查发现、存档稿件的复杂对象或节点扫描返回的地址原样交给
+`journal_read` 的 `format / nodes`，并选择同一留存基线或模板版本。旧的混合索引只有在原 Workbench 节点结果能确认稿件、部件和路径时才按旧规则读取。
+重扫只给新地址，不证明新旧位置对应；无法确认时重新定位，不取邻近节点。活动文档的 `read_docx_format` 只接受同一导出字节的地址；该地址不是实时编辑句柄。
+
+格式快照与 Workbench 结构读取共用 [兼容分支能力清单](../../services/research-workbench/src/research_file_workbench/docx/markup-compatibility.json)。
+`mc:AlternateContent` 按原文顺序取首个 `Requires` 前缀均能在该 `Choice` 处解析为受支持命名空间的 `Choice`，没有这样的 `Choice` 才取 `Fallback`。
+两者都没有时报告该处缺口；原始 XML 保留两支和各自的地址。活动正文工具新增的引用与文本框投影也用这份清单；
+它不替换编辑器正文模型，也不代替 Word/WPS 的实际渲染。
 [`docx-format-reader.ts`](../../src/lib/docx-format-reader.ts) 为同一活动会话提供 overview、paragraphs、styles、objects、nodes
-目录及连续查询；同 revision 的导出与解析共用 Promise，段落与定位索引按需建立并复用，nodes／styles 不建立活动段落目录。
-修改后缓存失效，跨 revision 的未完成读取拒绝返回，不能替换新版本索引。
-分页 `nextQuery` 及文字、记录、节点续读参数携带 `expected_revision`；续读发现版本变化即拒绝旧偏移，
-须从当前文档重新读取，避免用户或 Agent 编辑后静默跳过、重复段落。
-正文、页眉页脚、脚注等文字均可读取；仅有活动 handle 的段落提供可写引用。modelText 直接来自 core 模型，
+目录及连续查询；同一活动包和 revision 的导出与解析共用 Promise，段落与定位索引按需建立并复用，nodes／styles 不建立活动段落目录。
+活动包或 revision 变化时，旧缓存失效，未完成的读取也会被拒绝。
+格式分页和续读用 `expected_revision` 拒绝不同 revision 的旧偏移；精确节点回查还核对 `node_address` 中的字节摘要。
+拒绝后从当前文档重新定位，不沿用旧偏移。
+`read_docx_format` 的 `review` 分页还固定当次导出哈希。它用活动段落的字段原子及已有格式事实生成审阅条目，
+分别标出字段指令、缓存结果、题注证据及可回查位置。非正文复杂字段只报告节点边界，不推断指令或结果；不解析
+书签目标，也不计算域、引用或编号。保存回执的 `reviewRead` 指向刚保存的活动 revision，检查器不会替 Word/WPS 更新域。
+正文、页眉页脚、脚注等文字均可读取。格式工具按部件和唯一 `paraId` 对应活动段落，不按段落顺序配对。
+受兼容分支选择影响的段落只交付导出文本和源码证据，不附可写引用，也不进入候选自动写入。modelText 直接来自 core 模型，
 字段为 U+FFFC，文字范围采用完整段落的 UTF-16 半开区间。长文字、对象及浅 XML 节点保留精确续读参数，
 按最终 JSON 字符数控制返回大小并留出工具打包余量；原始 XML 路径继续只作证据。
+遇到所选分支的 `altChunk` 或 OLE，格式概览列出类型与数量，对象页列出逐件未读原因、可用关系和 `readSource` 节点回查参数。
+留存稿件走 `journal_read` 的 `content`（`complex_object`），再以同一基线的 `format / nodes` 回查对象地址；未选中分支只作原包证据。
+两条入口均不展开 `altChunk`，不解释或执行 OLE 载荷。
 
 普通聊天与绑定任务的 `read_docx_document` 共用同一活动会话读取器，按需读取段落内容。
+研究会话的本地工具桥接最多同时执行八个调用；已受理的调用等空位，会话关闭时唤醒等待者并取消运行中的调用。
+HTTP 入口仍限制同时受理的请求数；依赖上一页续读参数的请求按成功结果逐页推进。
 `modelText` 保留原子的模型占位，`displayText` 展开域缓存结果；公式、图片继续保留占位并附对象信息。
 对象带稳定会话引用、完整段落的模型／显示范围、只读标记，以及语义投影是否完整的状态。
+[`docx-live-references.ts`](../../src/lib/docx-live-references.ts) 复用 EigenPal 的文本框、注释和批注结构，
+返回正文中组合图形的文本框文字、按类型解析的脚注／尾注正文，以及点式和范围批注。这些文字留在只读对象里，不拼入段落文字；
+批注不占正文字符。`reference.start.read` 和适用的 `reference.end.read` 可回到锚点段落及其完整段落模型偏移。
+回查和正文续读携带所选会话、revision 及活动包的 `read_version`。它不是已保存基线的哈希；即使 revision 没变，包变了也拒绝旧参数。
 显示串和对象显示范围由同一投影生成，零宽 VML 按 XML 顺序显示。特殊连字符保持单个 UTF-16 位置；
 `w:sym` 沿用 core 的 `(` 文本表示，尚未识别为实际字体字形，不能把该字符当作原稿中的普通左括号。
 [`docx-math.ts`](../../src/lib/docx-math.ts) 在原生 OMML 上生成有界结构投影，保留 `matrix` 的行／列、
 `delimiter` 的起止与分隔符、`nary` 的运算符及上下限；无法投影的节点进入 fallback 和 diagnostics。
+原生 `m:acc` 保留 `m:chr/@m:val`；缺省使用 OMML 的组合抑扬符。布局、绘制和剪贴板 MathML
+使用同一标记。未知属性或多字符标记继续返回带位置的 fallback，紧凑线性替换不会丢掉重音。
 `readableMath` 与 diagnostics 是可读派生视图，`linear` 继续服务现有紧凑语法；`sourceDetails.preserveSource`
 记录源保留属性，与 `complete` 分开。`complete` 只表示本次结构投影未遇到不支持节点或被截断，
 不表示公式语义或 Word 视觉已经验证。普通正文替换仍绕开公式；受控公式写入由 `write_docx_equation` 单独承担，
@@ -268,6 +312,7 @@ Workbench 拥有留存、规则、查询及比较，沿现有 source/world/basel
 [`docx-equation-conversion.ts`](../../src/lib/docx-equation-conversion.ts) 将单个 LaTeX 公式正文及显式数学宏上下文
 交给现有本地 Pandoc 服务；独立 MathJax 数学解析核对字母数字顺序和数学字母变体。只在 token 精确对应时修正
 已知 `mathbf` 输出差异，保留 `boldsymbol`；缺失公式、额外正文／对象、转换损失及不支持的投影明确拒绝。
+转换后还核对 MathJax 与 OMML `m:acc` 的重音标记；数量或标记不一致按 `conversion-loss` 拒绝。
 `eqArr`、函数应用、分段公式与数学字母沿现有 OMML 投影和布局解释，原始 OMML 继续是文档 payload。
 整份文档、算法环境、编号和跨文件命令不进入单公式写入；现有整稿导出另报告已识别的数学失败和结构跳过，
 不能由没有警告推定全部内容无损。期刊文档字体、TeX 字体及 Word 数学字体仍属于各自的实际渲染环境。
@@ -277,12 +322,15 @@ custom XML 源记录，沿用撤销／重做、保存和恢复。插入使用当
 OMML 指纹，保留原段落与行内／独立公式位置。原导入公式或外部改动后的公式须显式接管所提供的源码。
 记录随 DOCX 保存 LaTeX、宏及转换摘要，以书签实例和输出指纹区分重复公式并识别过期关联；这些字段是文件数据，
 不能当作执行指令。只有编辑模式开放写入，建议模式的修订公式写入尚未开放。
-Word 文档工具的公式面板和普通聊天、绑定任务共用这条写入路径；保存依旧是独立动作。
+Word 工具栏的 `Σ` 面板和普通聊天、绑定任务共用这条写入路径；保存依旧是独立动作。
+普通聊天的 Word 连续授权挂在现有聊天轮次登记上，只对当前可见、处于编辑模式的同一受管工作稿放行符合范围的
+写入。项目拒绝规则优先；各次写入仍检查 revision、目标和范围。转换后落笔前再次检查仍有效的授权和原生工具请求。
+撤回、换稿、换会话、切出工作稿或开始保存会结束授权。绑定任务和外部 MCP 不继承此授权。
 界面只读取当前段落，段落身份按 revision 缓存；无可用光标偏移时明确在段末插入，独立公式要求空段落。
 编辑源码、宏或位置后，文档版本或所选段落变化保留草稿并要求显式刷新。源码预览使用局部宏作用域，
 保留本地 MathJax SVG 的字形引用并经过 SVG 清理；它不替代实际 Word 字体或版面验收。
 正文工具输出的 `next_query` 可直接作为下一次调用参数，先完成当前对象 payload 与对象目录，再推进文本窗口和段落。
-文字窗口、对象信息及 JSON payload 均可续读，携带源会话和 revision；格式目录继续使用自己的 `nextQuery`。
+文字窗口、对象信息及 JSON payload 均可用返回的参数续读；格式目录继续使用自己的 `nextQuery`。
 正文和格式生产端以共享工具预算约束完整回包，避免通用打包器裁掉续读信息。
 绑定任务把完整正文页留存在既有 DOCX operation 活动中，模型输出不重复附加活动全文；旧 Read 记录继续可读。
 
@@ -373,6 +421,9 @@ finding 内容保留在 Workbench，按回执分页读取，不把尚未读取�
 无须另建期刊请求；任务、应用项目、稿件与检查身份仍由原生层核对，其他期刊操作继续要求既有领域输入。
 `journal_read` 的模板检查对象保留检查元数据、逐规则结果和覆盖缺口，finding 正文沿同一检查的分页参数读取，
 避免首百条 finding 使整个对象超出工具输出限制；Workbench 留存对象与标注源不因此改写。
+普通聊天用 `read_docx_candidate_review` 按显式 Word 会话读待审排版清单；原生任务及 ACP 用
+`journal_read` 的 `candidate_review` 按绑定稿件读同一份数据。两路都不接受工具调用方指定项目，
+翻页使用同一个 `candidate_check_id`，JSON 续读还核对响应摘要。清单只描述待审候选，不触发重排或采用。
 大结果在既有 artifact 中只存一次，check 返回摘要和首屏；snapshot 对象与样式定义分别分页，finding 支持分页及筛选。
 留存对象或格式的单条对象、节点、部件仍过大时，应用投影返回完整响应 JSON 的片段及准确的 `continuation.arguments`；
 JSON 字符偏移与记录分页独立，续读核对完整响应的 hash，格式读取同时核对源 hash，拼接片段可恢复原始响应。
@@ -416,9 +467,9 @@ Agent host 同时核对检查的稿件、source hash 和执行时有效性；等
 字体接入复用应用既有 `system_fonts`、fontdb 和字体包下载服务。按文档族名、字重和 style 取得
 本机及应用字体缓存中的静态独立 TTF/OTF，实际身份、字节和 hash 一同进入公开 FontResolver。
 解析成功的原字节另存应用私有 `assets/resolved-fonts`，按实际族／字重／style 替换同 face 缓存，
-保留版本和来源摘要，供独立渲染器读取；已留存 face 也参与后续解析。
-仅同一实际 face 的本地化名称可以连通；不使用 Noto、Liberation 或近似字重／斜体代替作者声明。
-TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿主通过公开
+保留版本和来源摘要，供独立渲染器读取；该派生缓存不参与安装状态探测或编辑器的后续解析。
+精确字体来源仅连通同一实际 face 的本地化名称，不用另一家族或近似字重／斜体满足作者声明。
+TTC、可变字体和内核不接受的 oblique face 当前不进入准确字体解析。宿主通过公开
 `fontShaping.maxFontBytes` 将单 face 执行上限设为 64 MiB。原生命令由
 [`system_fonts.rs`](../../src-tauri/src/system_fonts.rs) 拥有，字节适配由
 [`docx-fonts.ts`](../../src/lib/docx-fonts.ts) 拥有。
@@ -426,8 +477,9 @@ TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿
 期刊要求沿 Workbench 既有来源摘录、候选、适用范围、人工确认与不可变 world 版本保存。
 准确族名的数据合同由 [world-contract.json](../../services/research-workbench/contracts/journals/world-contract.json)
 拥有。文档当前使用的字体不自动成为期刊要求。已确认且适用于当前范围的字体缺失时，
-应用按字体包目录的准确 families 匹配，复用 `installFontComponent` 下载、校验和缓存，
-再核对实际字体，并通过公开 `setFonts()` 刷新当前会话。候选／冲突不触发下载；
+应用按字体包目录的准确 families 匹配已核验的 OFL 包。用户点击后复用
+`installFontComponent` 下载、校验和缓存，再核对实际字体，并通过公开 `setFonts()` 刷新当前会话。
+Agent 的 `prepare_docx_fonts` 只读取本地状态和刷新字体，不触发下载；
 无准确下载源、下载失败及下载后仍不可用分别呈现，允许安装所需字体后刷新。
 不从文档族名拼接网络地址，不写作者 XML，不因刷新重建 session 或撤销历史。
 工作区收起后，同一文档再次打开会更新独立的 world／保存后回调上下文，保留原文档准备身份和活动编辑器；
@@ -437,11 +489,12 @@ TTC、可变字体和内核不接受的 oblique face 当前列为不可用。宿
 模板元数据保留家族、文本角色和文字类型；空段落标记、未使用的东亚／复杂文字槽不触发下载。
 界面区分指南要求与模板观察，并显示已加载字体的版本及摘要；没有指定版本的模板不被升级成版本要求。
 
-界面分别列出期刊要求与来源、文档常见四款 face 的缺失探测，以及内核 `fontMeasurement()` 状态。
+界面分别列出期刊要求与来源、文档常用和备用声明中未安装或不支持的家族，以及内核 `fontMeasurement()` 状态。
+显式选择的度量兼容或视觉近似映射只传到当前工作编辑器的 FontResolver，不影响导出、模板、候选、检查或保存 PDF。
 shaped 只表示使用字体字节度量，字体可用不代表稿件正确使用或符合期刊要求。
 指南正文族名字体规则仍返回未检查；模板比较按有效 run 和实际启用的文字槽报告家族差异，
 不据此宣称逐字形覆盖、字体二进制版本一致或最终排版合规。
-准确中文来源复用 Fontist 的固定配方与 Microsoft HTTPS 包，沿既有下载服务做整包缓存、指定成员提取和
+Settings 的准确中文来源复用 Fontist 的固定配方与 Microsoft HTTPS 包，沿既有下载服务做整包缓存、指定成员提取和
 字体身份校验，记录包及提取后 SHA-256、版本、族名与轴；不增加 Ruby／Nix 运行时。
 下载与包缓存写入串行化，多个字体共用同一 Office 整包，已校验的字体可修复来源回执。
 7-Zip／tar 作为当前本机前提，未提供随包工具；中断下载重试从头开始。

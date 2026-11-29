@@ -8,8 +8,8 @@ const mocks = vi.hoisted(() => ({
     readFileContent: vi.fn(),
     writeFileContent: vi.fn(),
     createFile: vi.fn(),
-    deleteFile: vi.fn(),
-    renameFile: vi.fn(),
+    agentDeleteFile: vi.fn(),
+    agentRenameFile: vi.fn(),
     projectMutationGeneration: vi.fn(),
     setMainDocCmd: vi.fn(),
     listFiles: vi.fn(),
@@ -24,8 +24,11 @@ const mocks = vi.hoisted(() => ({
     projectId: "proj" as string | null,
     engine: null as unknown,
     engineLoaded: true,
+    manifestHome: "library",
     mainDecision: "auto" as "auto" | "ask" | "no_main",
     files: {} as Record<string, { content: string; dirty: boolean }>,
+    openTabs: [] as string[],
+    tree: [],
     applyExternalWrite: vi.fn(() => true),
     applyExternalDelete: vi.fn(() => true),
     applyExternalRename: vi.fn(() => true),
@@ -80,6 +83,7 @@ beforeEach(() => {
   mocks.filesState.engineLoaded = true;
   mocks.filesState.mainDecision = "auto";
   mocks.filesState.files = {};
+  mocks.filesState.openTabs = [];
   mocks.filesState.activePath = null;
   mocks.compileState.recompile.mockReset();
 });
@@ -90,7 +94,7 @@ describe("ai-tools: destructive edits require approval (U1)", () => {
     const tools = createOleaflyTools({ confirm });
     const res = await tools.delete_file.execute({ path: "sections/old.tex" });
     expect(confirm).toHaveBeenCalledOnce();
-    expect(mocks.api.deleteFile).not.toHaveBeenCalled();
+    expect(mocks.api.agentDeleteFile).not.toHaveBeenCalled();
     expect(res).toMatchObject({ declined: true, tool: "delete_file" });
   });
 
@@ -98,8 +102,22 @@ describe("ai-tools: destructive edits require approval (U1)", () => {
     const confirm = vi.fn().mockResolvedValue(true);
     const tools = createOleaflyTools({ confirm });
     const res = await tools.delete_file.execute({ path: "old.tex" });
-    expect(mocks.api.deleteFile).toHaveBeenCalledWith("proj", "old.tex", 0);
+    expect(mocks.api.agentDeleteFile).toHaveBeenCalledWith("proj", "old.tex", 0);
     expect(res).toMatchObject({ success: true, path: "old.tex" });
+  });
+
+  it("delete_file and rename_file surface the native Word boundary refusal", async () => {
+    const refusal = "Use the Word working copy instead.";
+    mocks.api.agentDeleteFile.mockRejectedValue(refusal);
+    mocks.api.agentRenameFile.mockRejectedValue(refusal);
+    const tools = createOleaflyTools();
+
+    await expect(tools.delete_file.execute({ path: "Author.docx" })).resolves.toEqual({
+      error: refusal,
+    });
+    await expect(
+      tools.rename_file.execute({ from: "Author.docx", to: "Author.tex" }),
+    ).resolves.toEqual({ error: refusal });
   });
 
   it("write_file is gated the same way", async () => {
@@ -336,6 +354,66 @@ describe("ai-tools: project scoping", () => {
     await expect(pending).resolves.toMatchObject({ error: expect.stringContaining("Project changed") });
     expect(mocks.api.writeFileContent).not.toHaveBeenCalled();
     expect(mocks.filesState.applyExternalWrite).not.toHaveBeenCalled();
+  });
+});
+
+describe("desktop chat source reads", () => {
+  it("reads the latest unsaved buffer of an open tab without saving or using disk", async () => {
+    const confirm = vi.fn();
+    const tools = createOleaflyTools({ confirm, editorReads: true });
+    mocks.filesState.openTabs = ["main.tex", "intro.tex"];
+    mocks.filesState.activePath = "main.tex";
+    mocks.filesState.files["intro.tex"] = { content: "title\nfirst edit", dirty: true };
+    const input = { path: "intro.tex", source: "editor", offset: 2, limit: 1 };
+
+    await expect(tools.read_file.execute(input)).resolves.toMatchObject({
+      path: "intro.tex", source: "editor", unsaved: true, offset: 2, content: "first edit",
+    });
+    mocks.filesState.files["intro.tex"] = { content: "title\nsecond edit", dirty: true };
+    await expect(tools.read_file.execute(input)).resolves.toMatchObject({ content: "second edit" });
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.filesState.prepareExternalMutation).not.toHaveBeenCalled();
+    expect(mocks.api.readFileContent).not.toHaveBeenCalled();
+    expect(mocks.api.writeFileContent).not.toHaveBeenCalled();
+  });
+
+  it("keeps cached closed tabs and protected material out of editor reads", async () => {
+    const { read_file } = createOleaflyTools({ editorReads: true });
+    const text = { content: "not an open source buffer", dirty: true };
+    mocks.filesState.files = { "old.tex": text, "paper.DOCX": text, "project.json": text };
+    mocks.filesState.openTabs = ["paper.DOCX", "project.json"];
+
+    for (const path of Object.keys(mocks.filesState.files)) {
+      await expect(read_file.execute({ path, source: "editor" })).resolves.toEqual({
+        error: expect.stringContaining('source="disk"'),
+      });
+    }
+    expect(mocks.api.readFileContent).not.toHaveBeenCalled();
+
+    mocks.api.readFileContent.mockResolvedValue("saved text");
+    await expect(read_file.execute({ path: "old.tex", source: "disk" })).resolves.toMatchObject({
+      content: "saved text",
+    });
+    expect(mocks.api.readFileContent).toHaveBeenCalledWith("proj", "old.tex");
+  });
+
+  it("advertises the editor view only for chat and still approves changes against disk", async () => {
+    const confirm = vi.fn().mockResolvedValue(false);
+    const tools = createOleaflyTools({ confirm, editorReads: true });
+    mocks.filesState.openTabs = ["main.tex"];
+    mocks.filesState.files["main.tex"] = { content: "unsaved text", dirty: true };
+    mocks.api.readFileContent.mockResolvedValue("saved text");
+
+    expect(tools.read_file.inputSchema).toHaveProperty("properties.source");
+    expect(createOleaflyTools().read_file.inputSchema).not.toHaveProperty("properties.source");
+    await tools.read_file.execute({ path: "main.tex", source: "editor" });
+    await tools.replace_in_file.execute({ path: "main.tex", find: "saved text", replace: "new text" });
+
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      diff: { path: "main.tex", oldText: "saved text", newText: "new text" },
+    }));
+    expect(mocks.api.writeFileContent).not.toHaveBeenCalled();
   });
 });
 

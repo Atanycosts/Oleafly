@@ -5,7 +5,7 @@ import { useAgentWorkspaceStore } from "@/store/agent-workspace";
 import { useFilesStore } from "@/store/files";
 import { AgentWorkspaceFeedback } from "./AgentWorkspaceFeedback";
 
-type FontFamilyState = "available" | "noSource" | "failed" | "stillMissing" | "checking" | "downloading";
+type FontFamilyState = "available" | "missing" | "unsupported" | "noSource" | "failed" | "stillMissing" | "checking" | "downloading";
 
 function fontReceipt({
   families,
@@ -39,7 +39,8 @@ it("updates both panels from the same real result and never adopts a parallel fl
   const call = { id: "operation", projectId: "project", sessionId: "word", title: "Manuscript", origin, operation: "format", target: { projectId: "project", sessionId: "word", paragraphRef: "p1", sessionRevision: 3 } };
   store.report({ ...call, phase: "started" });
   render(<><AgentWorkspaceFeedback compact /><AgentWorkspaceFeedback /></>);
-  expect(screen.getAllByText("Updating formatting · In progress")).toHaveLength(2);
+  expect(screen.getAllByText("Updating formatting")).toHaveLength(2);
+  expect(screen.queryByText(/In progress/)).toBeNull();
   expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-origin-kind", "task");
   expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-flow-key", "task:task:2");
   expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-session-id", "word");
@@ -51,7 +52,7 @@ it("updates both panels from the same real result and never adopts a parallel fl
     store.report({ ...call, id: "background", origin: { kind: "task", taskId: "other", generation: 1 }, operation: "save", phase: "succeeded" });
   });
   expect(screen.getAllByText("Updating formatting · Needs attention")).toHaveLength(2);
-  expect(screen.queryByText("Saving working copy · Completed")).toBeNull();
+  expect(screen.queryByText("Saved")).not.toBeInTheDocument();
   fireEvent.click(screen.getAllByRole("button", { name: "Pause following" })[0]);
   expect(screen.getAllByRole("button", { name: "Continue following" })).toHaveLength(2);
   expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-follow-state", "paused");
@@ -138,7 +139,7 @@ it("turns successful save and check calls into their actual business receipts", 
   render(<AgentWorkspaceFeedback />);
 
   const feedback = screen.getByTestId("workspace-agent-operation");
-  expect(screen.getByText("Saving working copy · Saved manuscript version")).toBeVisible();
+  expect(screen.getByText("Saved")).toBeVisible();
   expect(feedback).toHaveAttribute("data-operation", "save");
   expect(feedback).toHaveAttribute("data-receipt-state", "saved");
   expect(feedback).toHaveAttribute("data-baseline-id", "saved-baseline");
@@ -158,7 +159,7 @@ it("turns successful save and check calls into their actual business receipts", 
       } },
     },
   }));
-  expect(screen.getByText("Checking requirements · Current")).toBeVisible();
+  expect(screen.getByText("Check complete")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "current");
   expect(feedback).toHaveAttribute("data-validity", "CURRENT");
   expect(feedback).toHaveAttribute("data-check-id", "check-current");
@@ -175,7 +176,7 @@ it("turns successful save and check calls into their actual business receipts", 
     sessionRevision: 4,
     dirty: true,
   }));
-  expect(screen.getByText("Checking requirements · Historical · rerun needed")).toBeVisible();
+  expect(screen.getByText("Previous check")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "stale");
   expect(feedback).toHaveAttribute("data-validity", "STALE");
 
@@ -192,7 +193,7 @@ it("turns successful save and check calls into their actual business receipts", 
       } },
     },
   }));
-  expect(screen.getByText("Checking requirements · Historical · rerun needed")).toBeVisible();
+  expect(screen.getByText("Previous check")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "stale");
   expect(feedback).toHaveAttribute("data-validity", "STALE");
 });
@@ -216,7 +217,7 @@ it("does not invent optional save, check, or export receipt fields", () => {
   render(<AgentWorkspaceFeedback />);
   const feedback = screen.getByTestId("workspace-agent-operation");
 
-  expect(screen.getByText("Saving working copy · Saved manuscript version")).toBeVisible();
+  expect(screen.getByText("Saved")).toBeVisible();
   expect(feedback).toHaveAttribute("data-baseline-id", "saved-baseline");
   expect(feedback).not.toHaveAttribute("data-revision");
   expect(feedback).not.toHaveAttribute("data-source-sha256");
@@ -252,7 +253,7 @@ it("does not invent optional save, check, or export receipt fields", () => {
     dirty: false,
   }));
 
-  expect(screen.getByText("Checking requirements · Result available")).toBeVisible();
+  expect(screen.getByText("Result ready")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "checked");
   expect(feedback).not.toHaveAttribute("data-validity");
   expect(feedback).not.toHaveAttribute("data-baseline-id");
@@ -268,7 +269,7 @@ it("does not invent optional save, check, or export receipt fields", () => {
     phase: "succeeded",
     result: { operation: "export", result: { result: { status: "saved" } } },
   }));
-  expect(screen.getByText("Exporting document · File saved")).toBeVisible();
+  expect(screen.getByText("File saved")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "saved");
 
   act(() => store.report({
@@ -280,7 +281,7 @@ it("does not invent optional save, check, or export receipt fields", () => {
     phase: "succeeded",
     result: { operation: "export", result: { result: { status: "download_requested" } } },
   }));
-  expect(screen.getByText("Exporting document · Download requested")).toBeVisible();
+  expect(screen.getByText("Download started")).toBeVisible();
 
   act(() => store.report({
     id: "export",
@@ -291,7 +292,7 @@ it("does not invent optional save, check, or export receipt fields", () => {
     phase: "succeeded",
     result: { operation: "export", result: { result: { status: 7 } } },
   }));
-  expect(screen.getByText("Exporting document · Result available")).toBeVisible();
+  expect(screen.getByText("Result ready")).toBeVisible();
   expect(feedback).toHaveAttribute("data-receipt-state", "available");
 });
 
@@ -308,11 +309,12 @@ it("starts following only for the operation the user explicitly follows", () => 
   render(<AgentWorkspaceFeedback compact />);
   const feedback = screen.getByTestId("sidebar-agent-operation");
 
-  expect(screen.getByText("Processing manuscript · Completed")).toBeVisible();
+  expect(screen.getByText("Completed")).toBeVisible();
+  expect(screen.queryByText(/Processing manuscript/)).toBeNull();
   expect(feedback).toHaveAttribute("data-follow-state", "idle");
-  expect(screen.getByRole("button", { name: "Follow this operation" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Follow in document" })).toBeVisible();
 
-  fireEvent.click(screen.getByRole("button", { name: "Follow this operation" }));
+  fireEvent.click(screen.getByRole("button", { name: "Follow in document" }));
 
   expect(feedback).toHaveAttribute("data-follow-state", "following");
   expect(useAgentWorkspaceStore.getState().following).toEqual({
@@ -332,7 +334,7 @@ it("distinguishes a cancelled export and missing fonts from completed business r
   const base = { id: "op", projectId: "project", sessionId: "word", origin: { kind: "external" as const, flowId: "flow" }, phase: "succeeded" as const };
   store.report({ ...base, operation: "export", result: { operation: "export", ok: true, result: { filename: "paper.docx", result: { status: "cancelled" } } } });
   render(<AgentWorkspaceFeedback />);
-  expect(screen.getByText("Exporting document · Cancelled")).toBeVisible();
+  expect(screen.getByText("Cancelled")).toBeVisible();
   act(() => store.report({
     ...base,
     operation: "prepare_fonts",
@@ -341,16 +343,18 @@ it("distinguishes a cancelled export and missing fonts from completed business r
       missing: [{ family: "SimSun" }],
     }),
   }));
-  expect(screen.getByText("Preparing fonts · Fonts still missing")).toBeVisible();
+  expect(screen.getByText("Fonts missing")).toBeVisible();
 });
 
 it.each([
-  ["noSource", "Fonts still missing"],
-  ["failed", "Fonts still missing"],
-  ["stillMissing", "Fonts still missing"],
-  ["checking", "Resolving fonts"],
-  ["downloading", "Resolving fonts"],
-] as const)("uses %s acquisition state in the receipt", (state, expected) => {
+  ["missing", "missing", "Fonts missing"],
+  ["unsupported", "missing", "Fonts missing"],
+  ["noSource", "missing", "Fonts missing"],
+  ["failed", "missing", "Fonts missing"],
+  ["stillMissing", "missing", "Fonts missing"],
+  ["checking", "resolving", "Fonts"],
+  ["downloading", "resolving", "Fonts"],
+] as const)("keeps the %s receipt without showing process jargon", (state, receipt, expected) => {
   const store = useAgentWorkspaceStore.getState();
   store.report({
     id: "fonts",
@@ -362,8 +366,9 @@ it.each([
     result: fontReceipt({ families: [{ family: "Exact Serif", state, packId: "exact" }] }),
   });
   render(<AgentWorkspaceFeedback />);
-  expect(screen.getByText(`Preparing fonts · ${expected}`)).toBeVisible();
-  expect(screen.queryByText("Preparing fonts · Requested fonts resolved")).toBeNull();
+  expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-receipt-state", receipt);
+  expect(screen.getByText(expected)).toBeVisible();
+  expect(screen.queryByText(/Preparing fonts|Loading fonts|Fonts ready/)).toBeNull();
 });
 
 it("claims readiness only for a complete shaped receipt and leaves unknown or legacy results available", () => {
@@ -381,11 +386,11 @@ it("claims readiness only for a complete shaped receipt and leaves unknown or le
     ...call,
     result: fontReceipt({ families: [{ family: "Exact Serif", state: "available", packId: "exact" }] }),
   }));
-  expect(screen.getByText("Preparing fonts · Requested fonts resolved")).toBeVisible();
+  expect(screen.getByText("Fonts ready")).toBeVisible();
   act(() => store.report({ ...call, result: fontReceipt({ families: [] }) }));
-  expect(screen.getByText("Preparing fonts · Requested fonts resolved")).toBeVisible();
+  expect(screen.getByText("Fonts ready")).toBeVisible();
   act(() => store.report({ ...call, result: fontReceipt({ families: [], probed: false }) }));
-  expect(screen.getByText("Preparing fonts · Result available")).toBeVisible();
+  expect(screen.getByText("Fonts")).toBeVisible();
   act(() => store.report({
     ...call,
     result: {
@@ -394,7 +399,7 @@ it("claims readiness only for a complete shaped receipt and leaves unknown or le
       measurement: { resolving: false },
     },
   }));
-  expect(screen.getByText("Preparing fonts · Result available")).toBeVisible();
+  expect(screen.getByText("Fonts")).toBeVisible();
   act(() => store.report({
     ...call,
     result: {
@@ -402,7 +407,7 @@ it("claims readiness only for a complete shaped receipt and leaves unknown or le
       measurement: { measurer: "shaped", resolving: false },
     },
   }));
-  expect(screen.getByText("Preparing fonts · Result available")).toBeVisible();
+  expect(screen.getByText("Fonts")).toBeVisible();
   act(() => store.report({
     ...call,
     result: {
@@ -410,7 +415,8 @@ it("claims readiness only for a complete shaped receipt and leaves unknown or le
       status: { probed: true, missing: [] },
     },
   }));
-  expect(screen.getByText("Preparing fonts · Result available")).toBeVisible();
+  expect(screen.getByText("Fonts")).toBeVisible();
+  expect(screen.getByTestId("workspace-agent-operation")).toHaveAttribute("data-receipt-state", "available");
 });
 
 it("projects a wrapped task receipt consistently and keeps paused updates tied to the store", () => {
@@ -435,7 +441,7 @@ it("projects a wrapped task receipt consistently and keeps paused updates tied t
     }) },
   });
   render(<><AgentWorkspaceFeedback compact /><AgentWorkspaceFeedback /></>);
-  expect(screen.getAllByText("Preparing fonts · Result available")).toHaveLength(2);
+  expect(screen.getAllByText("Fonts")).toHaveLength(2);
 
   fireEvent.click(screen.getAllByRole("button", { name: "Pause following" })[0]);
   act(() => store.report({
@@ -445,7 +451,8 @@ it("projects a wrapped task receipt consistently and keeps paused updates tied t
       resolving: true,
     }) },
   }));
-  expect(screen.getAllByText("Preparing fonts · Resolving fonts")).toHaveLength(2);
+  expect(screen.getAllByText("Fonts")).toHaveLength(2);
+  expect(screen.getByTestId("sidebar-agent-operation")).toHaveAttribute("data-receipt-state", "resolving");
   expect(useAgentWorkspaceStore.getState().paused).toBe(true);
 
   act(() => store.report({
@@ -454,7 +461,7 @@ it("projects a wrapped task receipt consistently and keeps paused updates tied t
       families: [{ family: "Exact Serif", state: "available" }],
     }) },
   }));
-  expect(screen.getAllByText("Preparing fonts · Requested fonts resolved")).toHaveLength(2);
+  expect(screen.getAllByText("Fonts ready")).toHaveLength(2);
   expect(useAgentWorkspaceStore.getState().paused).toBe(true);
   fireEvent.click(screen.getAllByRole("button", { name: "Continue following" })[1]);
   expect(useAgentWorkspaceStore.getState().paused).toBe(false);

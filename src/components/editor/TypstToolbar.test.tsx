@@ -89,10 +89,18 @@ import { LATEX_ENGINE } from "@/lib/document-engine";
 import { useDiagramComposerStore } from "@/store/diagram-composer";
 import { useFilesStore } from "@/store/files";
 import { useHomeViewStore } from "@/store/home-view";
-import { useTypstDocumentPanelStore } from "@/store/typst-document-panels";
-import { TypstToolbar } from "./TypstToolbar";
+import { EditorToolbar } from "./EditorToolbar";
 
 const toolbar = en.toolbar;
+const typstToolbar = <EditorToolbar profile="typst" mode="code" />;
+const TYPST_ENGINE = {
+  ...LATEX_ENGINE,
+  id: "typst",
+  source_format: "typst",
+  main_document: "main.typ",
+  source_extensions: ["typ"],
+  capabilities: { ...LATEX_ENGINE.capabilities, formatting_profile: "typst" },
+} as const;
 const withShortcut = (template: string, keys: string) =>
   template.replace("{{shortcut}}", shortcut(keys));
 
@@ -108,7 +116,10 @@ describe("TypstToolbar", () => {
     vi.clearAllMocks();
     vision.imageToLatexAvailable.mockResolvedValue(false);
     widenToolbar(0);
-    useFilesStore.setState({ activePath: "main.typ", files: { "main.typ": { content: "= A <sec:a>\n" } } } as never);
+    useFilesStore.setState({
+      engine: { ...TYPST_ENGINE, source_extensions: ["typ"] }, engineLoaded: true, mainDoc: "main.typ", activePath: "main.typ",
+      files: { "main.typ": { content: "= A <sec:a>\n", dirty: false } },
+    });
   });
 
   afterEach(() => {
@@ -117,7 +128,7 @@ describe("TypstToolbar", () => {
 
   it("writes Typst markup from every control on a bar that has room", () => {
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
 
     expect(screen.queryByLabelText(toolbar.moreOptions)).not.toBeInTheDocument();
     expect(screen.getByLabelText(en.projectInfo.trigger)).toBeInTheDocument();
@@ -156,11 +167,11 @@ describe("TypstToolbar", () => {
   it("disables undo and redo when the editor has nothing to undo or redo", () => {
     widenToolbar(4000);
     Object.assign(editorHistory, { canUndo: false, canRedo: true });
-    const { rerender } = render(<TypstToolbar />);
+    const { rerender } = render(<EditorToolbar profile="typst" mode="code" />);
     expect(screen.getByLabelText(withShortcut(toolbar.undo, "⌘Z"))).toBeDisabled();
     expect(screen.getByLabelText(withShortcut(toolbar.redo, "⌘⇧Z"))).toBeEnabled();
     Object.assign(editorHistory, { canUndo: true, canRedo: false });
-    rerender(<TypstToolbar />);
+    rerender(<EditorToolbar profile="typst" mode="code" />);
     expect(screen.getByLabelText(withShortcut(toolbar.undo, "⌘Z"))).toBeEnabled();
     expect(screen.getByLabelText(withShortcut(toolbar.redo, "⌘⇧Z"))).toBeDisabled();
     Object.assign(editorHistory, { canUndo: true, canRedo: true });
@@ -170,7 +181,7 @@ describe("TypstToolbar", () => {
     widenToolbar(4000);
     useHomeViewStore.setState({ page: "library", queuedPageAfterProjectClose: null });
     useDiagramComposerStore.setState({ language: "tikz", requestId: 0, chooserOpen: false });
-    render(<TypstToolbar />);
+    render(typstToolbar);
 
     fireEvent.click(screen.getByLabelText(toolbar.drawDiagram));
 
@@ -184,7 +195,7 @@ describe("TypstToolbar", () => {
 
   it("inserts a Typst table from the size picker", () => {
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     fireEvent.click(screen.getByLabelText(en.table.trigger));
     fireEvent.click(screen.getByLabelText("2 by 3 table"));
     expect(commands.insertTypstTable).toHaveBeenCalledWith(2, 3);
@@ -192,7 +203,7 @@ describe("TypstToolbar", () => {
 
   it("references a project label from the label picker", () => {
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     fireEvent.click(screen.getByLabelText(toolbar.insertCrossReference));
     fireEvent.click(screen.getByText("sec:a"));
     expect(commands.insertTypstReferenceTo).toHaveBeenCalledWith("sec:a");
@@ -200,7 +211,7 @@ describe("TypstToolbar", () => {
 
   it("inserts Typst symbol names from the symbol picker", async () => {
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     fireEvent.click(screen.getByLabelText(enSymbols.picker.trigger));
     await waitFor(() => expect(screen.getByLabelText("Insert alpha (alpha)")).toBeInTheDocument(), {
       timeout: 10_000,
@@ -212,7 +223,7 @@ describe("TypstToolbar", () => {
   it("offers code navigation from the code menu", () => {
     widenToolbar(4000);
     controller.getEditorView.mockReturnValue({} as never);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     fireEvent.click(screen.getByLabelText(toolbar.codeIntelligence));
     fireEvent.click(screen.getByText(toolbar.goToDefinition));
     expect(nav.goToDefinition).toHaveBeenCalledOnce();
@@ -222,7 +233,7 @@ describe("TypstToolbar", () => {
   it("transcribes an image into Typst when a vision model is ready", async () => {
     vision.imageToLatexAvailable.mockResolvedValue(true);
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     await waitFor(() => expect(screen.getByTestId("image-to-typst")).toBeInTheDocument());
     const input = screen.getByTestId("image-to-typst-input") as HTMLInputElement;
     expect(input).toHaveAttribute("accept", "image/*");
@@ -236,7 +247,7 @@ describe("TypstToolbar", () => {
 
   it("offers every heading level and both list kinds from the bar dropdowns", () => {
     widenToolbar(4000);
-    render(<TypstToolbar />);
+    render(typstToolbar);
 
     fireEvent.click(screen.getByLabelText(toolbar.headingLevel));
     for (const level of TYPST_HEADING_LEVELS) {
@@ -248,87 +259,33 @@ describe("TypstToolbar", () => {
 
     fireEvent.click(screen.getByLabelText(toolbar.listType));
     expect(screen.getByText(toolbar.numberedList)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(toolbar.numberedList));
+    expect(commands.insertTypstNumberedList).toHaveBeenCalledOnce();
+
+    fireEvent.click(screen.getByLabelText(toolbar.listType));
     fireEvent.click(screen.getByText(toolbar.bulletedList));
     expect(commands.insertTypstBulletList).toHaveBeenCalledOnce();
   });
 
-  it("moves every control into the overflow menu when the bar has no room", () => {
-    render(<TypstToolbar />);
-
-    fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
-
-    for (const label of [
-      toolbar.heading,
-      toolbar.list,
-      toolbar.italic,
-      toolbar.underline,
-      toolbar.strikethrough,
-      toolbar.inlineCode,
-      toolbar.insertLink,
-      toolbar.insertCrossReference,
-      toolbar.addLabel,
-      toolbar.insertFootnote,
-      toolbar.insertBlockquote,
-      toolbar.insertFigure,
-      en.table.menuLabel,
-      toolbar.insertImage,
-      toolbar.math,
-      toolbar.displayMath,
-      toolbar.numberedEquation,
-      toolbar.alignedEquations,
-      toolbar.fraction,
-      enSymbols.picker.menuLabel,
-      toolbar.codeBlock,
-      toolbar.code,
-    ]) {
-      expect(screen.getByText(label)).toBeInTheDocument();
-    }
-
-    fireEvent.click(screen.getByText(toolbar.bold));
-    expect(commands.insertTypstBold).toHaveBeenCalledOnce();
-  });
-
   it("jumps to the PDF from the bar only when the project can sync", () => {
     const typstEngine = (sync: boolean) => ({
-      ...LATEX_ENGINE,
-      id: "typst",
-      capabilities: { ...LATEX_ENGINE.capabilities, formatting_profile: "typst", supports_synctex: sync },
+      ...TYPST_ENGINE,
+      capabilities: { ...TYPST_ENGINE.capabilities, supports_synctex: sync },
     });
     useFilesStore.setState({ engineLoaded: true, projectKind: "", engine: typstEngine(true) } as never);
-    const { unmount } = render(<TypstToolbar />);
+    const { unmount } = render(typstToolbar);
     fireEvent.click(screen.getByLabelText(toolbar.goToPdfTypst));
     expect(synctex.goToSyncTex).toHaveBeenCalledOnce();
     unmount();
 
     useFilesStore.setState({ engine: typstEngine(false) } as never);
-    const { unmount: unmountUnsupported } = render(<TypstToolbar />);
+    const { unmount: unmountUnsupported } = render(typstToolbar);
     expect(screen.queryByLabelText(toolbar.goToPdfTypst)).not.toBeInTheDocument();
     unmountUnsupported();
 
     useFilesStore.setState({ activePath: "notes.typ", engine: LATEX_ENGINE } as never);
-    render(<TypstToolbar />);
+    render(typstToolbar);
     expect(screen.queryByLabelText(toolbar.goToPdfTypst)).not.toBeInTheDocument();
   });
 
-  it("opens document insights and document settings", () => {
-    render(<TypstToolbar />);
-    fireEvent.click(screen.getByLabelText(en.typstInsights.title));
-    expect(useTypstDocumentPanelStore.getState().panel).toBe("insights");
-    fireEvent.click(screen.getByLabelText(en.typstSettings.title));
-    expect(useTypstDocumentPanelStore.getState().panel).toBe("settings");
-    act(() => useTypstDocumentPanelStore.getState().closePanel());
-  });
-
-  it("opens the heading and list dropdowns from inside the overflow menu", () => {
-    render(<TypstToolbar />);
-    fireEvent.click(screen.getByLabelText(toolbar.moreOptions));
-
-    fireEvent.click(screen.getByLabelText(toolbar.headingLevel));
-    fireEvent.click(screen.getByText(TYPST_HEADING_LEVELS[5].label()));
-    expect(commands.insertTypstHeading).toHaveBeenCalledWith(TYPST_HEADING_LEVELS[5]);
-
-    fireEvent.click(screen.getByLabelText(toolbar.listType));
-    fireEvent.click(screen.getByText(toolbar.numberedList));
-    expect(commands.insertTypstNumberedList).toHaveBeenCalledOnce();
-  });
 });

@@ -84,6 +84,25 @@ it("distinguishes top overlines from bottom underlines", () => {
   expect(bottom).toMatchObject({ complete: true, payload: { readableMath: "underline(y)" } });
 });
 
+it("reads native accent marks while refusing compact replacement", () => {
+  const hat = readDocxMathPayload(equation(`<m:acc><m:accPr><m:chr m:val="&#x302;"/></m:accPr><m:e>${run("y")}</m:e></m:acc>`));
+  expect(hat).toMatchObject({
+    readable: true,
+    complete: true,
+    payload: {
+      readableMath: "hat(y)",
+      diagnostics: [],
+      sourceDetails: [expect.objectContaining({ preserveSource: true })],
+    },
+  });
+  expect(hat.payload).not.toHaveProperty("linear");
+  const unknown = readDocxMathPayload(equation(`<m:acc><m:accPr><m:chr m:val="&#x33f;"/></m:accPr><m:e>${run("x")}</m:e></m:acc>`));
+  expect(unknown).toMatchObject({
+    complete: true,
+    payload: { readableMath: "accent(U+033F)(x)", diagnostics: [] },
+  });
+});
+
 it("reads fractions and square or indexed radicals as distinct mathematical operations", () => {
   const result = readDocxMathPayload(equation(
     `<m:f><m:num>${run("a")}</m:num><m:den>${run("b")}</m:den></m:f>` +

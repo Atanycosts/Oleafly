@@ -27,7 +27,7 @@ it("reads an immutable check without the current world projection", () => {
   };
   const view = render(<JournalObjectView object={object} />);
   expect(screen.getByRole("heading", { name: "Check results" })).toBeInTheDocument();
-  expect(screen.getByText("Candidate difference")).toBeInTheDocument();
+  expect(screen.getByText("Observed difference")).toBeInTheDocument();
   expect(screen.getByText("20")).toBeInTheDocument();
   expect(screen.getByText("Cannot determine")).toBeInTheDocument();
   expect(view.container.textContent).not.toContain("secret");

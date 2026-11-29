@@ -58,6 +58,7 @@
       "externalTool": "Confirm external tool action",
       "internet": "Confirm internet access",
       "edit": "Confirm AI edit",
+      "wordEdit": "Confirm Word edit",
       "researchTask": "Confirm research task"
     },
     "headline": {
@@ -65,6 +66,7 @@
       "externalTool": "The assistant wants to use an external tool",
       "internet": "The assistant wants to access the internet",
       "edit": "The assistant wants to change your files",
+      "wordEdit": "Apply this Word edit?",
       "researchTask": "The assistant wants to create a research task"
     },
     "mcpNote": "This sends the arguments below to the configured MCP server.",
@@ -77,6 +79,35 @@
     "arguments": "Arguments",
     "figureAlt": "Figure preview",
     "firstChange": "first change · L{{line}}",
+    "wordTarget": "Word working copy",
+    "wordActions": {
+      "save": {
+        "title": "Save this draft?",
+        "confirm": "Save",
+        "detail": "Saves a new version in this project."
+      },
+      "check": {
+        "title": "Check this draft's format?",
+        "confirm": "Check format",
+        "detail": "Checks the saved version only."
+      },
+      "export": {
+        "title": "Download a DOCX copy?",
+        "confirm": "Download DOCX",
+        "detail": "Includes unsaved edits without saving a new version."
+      }
+    },
+    "locateInWord": "Locate in working copy",
+    "locateInWordTitled": "Locate {{name}} in the working copy",
+    "locateFailed": "Could not locate this position in the working copy.",
+    "wordTurn": {
+      "grant": "Auto-apply this turn",
+      "once": "Apply",
+      "scopeShort": "Text and equations · This draft only",
+      "scope": "Text and equations in this draft. Save, export and format checks still ask first.",
+      "active": "Auto-apply is on · {{name}}",
+      "revoke": "Stop auto-apply"
+    },
     "reject": "Reject",
     "alwaysInProject": "Always in this project",
     "alwaysInProjectAriaLabel": "Always allow in this project",

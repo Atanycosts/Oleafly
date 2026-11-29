@@ -22,6 +22,51 @@ const DOCUMENT_COMMANDS = new Set([
   "subsection", "chapter", "caption", "label", "ref", "eqref", "cref", "Cref", "autoref",
   "tag", "notag", "nonumber", "numberwithin", "bibliography", "cite", "write", "read",
 ]);
+const DEFAULT_OMML_ACCENT = "\u0302";
+const OVER_ACCENT_MARKS = new Map<string, string>([
+  ["^", "\u0302"],
+  ["\u02c6", "\u0302"],
+  ["\u00af", "\u203e"],
+  ["~", "\u0303"],
+  ["\u02dc", "\u0303"],
+  ["\u02d9", "\u0307"],
+  ["\u00a8", "\u0308"],
+  ["\u2192", "\u20d7"],
+  ["\u00b4", "\u0301"],
+  ["`", "\u0300"],
+  ["\u00b0", "\u030a"],
+  ["\u02da", "\u030a"],
+  ["\u02c7", "\u030c"],
+  ["\u02d8", "\u0306"],
+  ["\u2190", "\u20d6"],
+  ["\u2194", "\u20e1"],
+  ["\u20db", "\u20db"],
+  ["\u20dc", "\u20dc"],
+]);
+const UNDER_ACCENT_MARKS = new Map<string, string>([
+  ["\u2190", "\u20ee"],
+  ["\u2192", "\u20ef"],
+]);
+const ACCENT_NAMES = new Map<string, string>([
+  ["\u0300", "grave accent"],
+  ["\u0301", "acute accent"],
+  ["\u0302", "circumflex"],
+  ["\u0303", "tilde"],
+  ["\u0305", "overline"],
+  ["\u203e", "bar"],
+  ["\u0306", "breve"],
+  ["\u0307", "dot"],
+  ["\u0308", "double dot"],
+  ["\u030a", "ring"],
+  ["\u030c", "caron"],
+  ["\u20d6", "left arrow"],
+  ["\u20d7", "right arrow"],
+  ["\u20e1", "left-right arrow"],
+  ["\u20db", "triple dot"],
+  ["\u20dc", "four dots"],
+  ["\u20ee", "left under arrow"],
+  ["\u20ef", "right under arrow"],
+]);
 
 export interface DocxEquationInput {
   latex: string;
@@ -76,7 +121,7 @@ function validateNodes(nodes: readonly Latex.Node[], code: "invalid-source" | "i
       const parsedEnvironment = node.env as string | Latex.String;
       const environment = typeof parsedEnvironment === "string" ? parsedEnvironment : parsedEnvironment.content;
       if (!ENVIRONMENTS.has(environment)) {
-        throw new DocxEquationConversionError(code, `The ${environment} environment is outside a single equation body.`);
+        throw new DocxEquationConversionError(code, `The ${environment} environment is outside a single equation body. For multiline math, use aligned or gathered without outer delimiters or numbering.`);
       }
       validateNodes(node.content, code);
       for (const argument of node.args ?? []) validateNodes(argument.content, code);
@@ -186,6 +231,77 @@ function actualVariant(run: Element, text: string): string {
   return /\p{N}/u.test(text) ? "normal" : "italic";
 }
 
+function canonicalAccent(mark: string): string {
+  return OVER_ACCENT_MARKS.get(mark) ?? mark;
+}
+
+function codePoints(text: string): string {
+  return Array.from(text, (character) => `U+${(character.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
+}
+
+function accentDescription(mark: string): string {
+  const canonical = canonicalAccent(mark);
+  return `${ACCENT_NAMES.get(canonical) ?? "unknown accent"} ${mark} (${codePoints(mark)})`;
+}
+
+function expectedAccentMarks(root: Element): string[] {
+  const marks: string[] = [];
+  const visit = (element: Element) => {
+    const position = element.localName === "mover" ? "over" : element.localName === "munder" ? "under" : undefined;
+    if (position) {
+      const operator = Array.from(element.children)[1];
+      if (operator?.localName === "mo") {
+        const mark = operator.textContent?.trim() ?? "";
+        const normalized = position === "over" ? OVER_ACCENT_MARKS.get(mark) : UNDER_ACCENT_MARKS.get(mark);
+        if (normalized && operator.getAttribute("accent") !== "false") marks.push(normalized);
+      }
+    }
+    for (const child of Array.from(element.children)) visit(child);
+  };
+  visit(root);
+  return marks;
+}
+
+function actualAccentMarks(equation: Element): { mark: string; path: string }[] {
+  return Array.from(equation.getElementsByTagNameNS(M, "acc")).map((accent, index) => {
+    const properties = Array.from(accent.children).find((child) => child.namespaceURI === M && child.localName === "accPr");
+    const character = properties
+      ? Array.from(properties.children).find((child) => child.namespaceURI === M && child.localName === "chr")
+      : undefined;
+    const mark = character?.getAttributeNS(M, "val") ?? DEFAULT_OMML_ACCENT;
+    const path = `/m:oMath/m:acc[${index + 1}]`;
+    if (Array.from(mark).length !== 1) {
+      throw new DocxEquationConversionError(
+        "conversion-loss",
+        `The accent at ${path} has the mark ${mark} (${codePoints(mark)}), but an OMML accent must be one character. Use a supported single-character accent.`,
+      );
+    }
+    return { mark, path };
+  });
+}
+
+function checkAccents(mathml: Element, equation: Element): void {
+  const expected = expectedAccentMarks(mathml);
+  const actual = actualAccentMarks(equation);
+  if (expected.length !== actual.length) {
+    throw new DocxEquationConversionError(
+      "conversion-loss",
+      `The LaTeX source has ${expected.length} accent${expected.length === 1 ? "" : "s"}, but Pandoc emitted ${actual.length} OMML accent${actual.length === 1 ? "" : "s"}. Use a single-character accent supported by the converter.`,
+    );
+  }
+  expected.forEach((sourceMark, index) => {
+    const converted = actual[index] as { mark: string; path: string };
+    if (Array.from(sourceMark).length !== 1) {
+      throw new DocxEquationConversionError("conversion-loss", `The LaTeX accent at position ${index + 1} is ${JSON.stringify(sourceMark)} (${codePoints(sourceMark)}), not one character. Use a supported single-character accent.`);
+    }
+    if (canonicalAccent(sourceMark) === canonicalAccent(converted.mark)) return;
+    throw new DocxEquationConversionError(
+      "conversion-loss",
+      `The accent at position ${index + 1} changed from ${accentDescription(sourceMark)} in LaTeX to ${accentDescription(converted.mark)} in ${converted.path}. Use a supported single-character accent such as \\hat, \\vec, \\tilde, \\dot, \\ddot, \\acute, \\grave, \\breve, \\check or \\mathring.`,
+    );
+  });
+}
+
 function checkVariants(mathml: Element, equation: Element): { variants: string[]; corrections: DocxEquationVariantCorrection[] } {
   const expected = expectedVariantTokens(mathml);
   const variants = [...new Set(expected.flatMap((token) => token.variant ? [token.variant] : []))].sort();
@@ -253,18 +369,19 @@ export async function compileDocxEquation(input: DocxEquationInput): Promise<Com
   }
   const mathml = parseXml(mathmlSource, "math-parse");
   const errors = Array.from(mathml.getElementsByTagNameNS(MML, "merror")).map((element) => element.getAttribute("data-mjx-error") ?? element.textContent ?? "Invalid math");
-  if (errors.length) throw new DocxEquationConversionError("math-parse", errors.join("\n"), errors);
+  if (errors.length) throw new DocxEquationConversionError("math-parse", `Fix the LaTeX math body or declare custom commands in macros before retrying: ${errors.join("\n")}`, errors);
   const delimiter = display ? ["\\[", "\\]"] : ["\\(", "\\)"];
   const converted = await convertAdHoc({ source: "latex", target: "docx", report: true, text: `${macros}\n${delimiter[0]}\n${latex}\n${delimiter[1]}` });
   const report = converted.report ?? [];
   if (report.length) {
-    throw new DocxEquationConversionError("conversion-loss", `Pandoc reported equation conversion loss:\n${report.join("\n")}`, report);
+    throw new DocxEquationConversionError("conversion-loss", `Word conversion would lose part of the equation. Try equivalent LaTeX that preserves the math, or leave the equation unchanged.\n${report.join("\n")}`, report);
   }
   if (converted.kind !== "binary" || !converted.dataBase64) {
     throw new DocxEquationConversionError("conversion", "Pandoc did not return a DOCX equation.");
   }
   const equation = extractEquation(converted.dataBase64);
   const { variants, corrections } = checkVariants(mathml.documentElement, equation);
+  checkAccents(mathml.documentElement, equation);
   equation.setAttributeNS(XMLNS, "xmlns:m", M);
   equation.setAttributeNS(XMLNS, "xmlns:w", W);
   const omml = new XMLSerializer().serializeToString(equation);

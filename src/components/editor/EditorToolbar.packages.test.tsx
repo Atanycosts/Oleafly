@@ -37,24 +37,24 @@ vi.stubGlobal(
 const initial = useFilesStore.getState();
 
 afterEach(() => {
-  useFilesStore.setState({ engine: initial.engine, engineLoaded: initial.engineLoaded });
+  useFilesStore.setState({ engine: initial.engine, engineLoaded: initial.engineLoaded, activePath: initial.activePath });
 });
 
 describe("EditorToolbar packages button", () => {
   it("opens the LaTeX package browser for a LaTeX project", () => {
-    useFilesStore.setState({ engine: { ...LATEX_ENGINE, id: "latexmk" }, engineLoaded: true });
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    useFilesStore.setState({ engine: { ...LATEX_ENGINE, id: "latexmk" }, engineLoaded: true, activePath: "main.tex" });
+    render(<EditorToolbar profile="latex" mode="code" />);
     fireEvent.click(screen.getByRole("button", { name: en.toolbar.latexPackages }));
     expect(opener.openLatexPackages).toHaveBeenCalledOnce();
   });
 
   it("is hidden until a LaTeX engine is loaded", () => {
     useFilesStore.setState({ engine: { ...LATEX_ENGINE, source_format: "typst", id: "typst" }, engineLoaded: true });
-    const { unmount } = render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    const { unmount } = render(<EditorToolbar profile="latex" mode="code" />);
     expect(screen.queryByRole("button", { name: en.toolbar.latexPackages })).not.toBeInTheDocument();
     unmount();
-    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: false });
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    useFilesStore.setState({ engine: LATEX_ENGINE, engineLoaded: false, activePath: "main.tex" });
+    render(<EditorToolbar profile="latex" mode="code" />);
     expect(screen.queryByRole("button", { name: en.toolbar.latexPackages })).not.toBeInTheDocument();
   });
 });
@@ -62,8 +62,8 @@ describe("EditorToolbar packages button", () => {
 describe("EditorToolbar image to LaTeX", () => {
   it("takes any image, as before 0.4.8, and transcribes the chosen one", async () => {
     vi.mocked(imageToLatexAvailable).mockResolvedValueOnce(true);
-    useFilesStore.setState({ engine: { ...LATEX_ENGINE, id: "latexmk" }, engineLoaded: true });
-    render(<EditorToolbar wysiwyg={false} onToggleWysiwyg={vi.fn()} />);
+    useFilesStore.setState({ engine: { ...LATEX_ENGINE, id: "latexmk" }, engineLoaded: true, activePath: "main.tex" });
+    render(<EditorToolbar profile="latex" mode="code" />);
     const input = (await screen.findByTestId("image-to-latex-input")) as HTMLInputElement;
     expect(input).toHaveAttribute("accept", "image/*");
     const file = new File([new Uint8Array([1])], "board.gif", { type: "image/gif" });

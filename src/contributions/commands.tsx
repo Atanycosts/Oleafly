@@ -143,6 +143,7 @@ import { togglePreviewPane } from "@/lib/compile-preview";
 import { zoomApp } from "@/lib/app-zoom";
 import { LAYOUT_PRESET_ICONS } from "@/components/icons/LayoutPresetIcons";
 import { shortcut } from "@/lib/utils";
+import { documentInsightsAvailable, documentSettingsAvailable } from "@/components/editor/source-document-tools";
 import {
   formatWithLanguageService,
   languageServiceFormattingAvailable,
@@ -339,15 +340,6 @@ function registerTypstPaletteCommands(palette: PaletteRegistrar) {
       run,
     });
   }
-  const insightsProject = () => {
-    if (!engineLoaded()) return false;
-    const format = engine().source_format;
-    if (format === "latex") {
-      const kind = useFilesStore.getState().projectKind;
-      return kind !== "diagram" && kind !== "image";
-    }
-    return format === "typst" || format === "markdown";
-  };
   palette({
     id: "palette.document-insights",
     group: () => i18n.t(($) => $.shell.commandGroups.tools),
@@ -355,7 +347,7 @@ function registerTypstPaletteCommands(palette: PaletteRegistrar) {
     keywords: () => i18n.t(($) => $.shell.commands.typstInsights.keywords),
     icon: () => <ScanSearch className="size-4" />,
     order: 296,
-    when: insightsProject,
+    when: () => engineLoaded() && documentInsightsAvailable(engine(), useFilesStore.getState().projectKind),
     run: () => useTypstDocumentPanelStore.getState().openPanel("insights"),
   });
   palette({
@@ -365,7 +357,10 @@ function registerTypstPaletteCommands(palette: PaletteRegistrar) {
     keywords: () => `${i18n.t(($) => $.shell.commands.typstDocumentSettings.keywords)} ${DOCUMENT_SETTINGS_KEYWORDS}`,
     icon: () => <SlidersHorizontal className="size-4" />,
     order: 297,
-    when: insightsProject,
+    when: () => {
+      const { engine, engineLoaded, mainDoc, projectKind } = useFilesStore.getState();
+      return engineLoaded && documentSettingsAvailable(engine, mainDoc, projectKind);
+    },
     run: () => useTypstDocumentPanelStore.getState().openPanel("settings"),
   });
   const navigation = [

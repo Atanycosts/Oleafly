@@ -9,12 +9,13 @@ const mocks = vi.hoisted(() => ({
   logError: vi.fn(),
   watcher: { value: false },
   projectId: { value: "p1" as string | null },
+  engine: { id: "typst" },
 }));
 
 vi.mock("@/lib/typst-options", () => ({ setTypstProjectOptions: mocks.setTypstProjectOptions }));
 vi.mock("@/store/files", () => ({
   engineSwitchToastKey: (projectId: string) => `engine-switch:${projectId}`,
-  useFilesStore: { getState: () => ({ projectId: mocks.projectId.value, refreshEngine: mocks.refreshEngine }) },
+  useFilesStore: { getState: () => ({ projectId: mocks.projectId.value, refreshEngine: mocks.refreshEngine, engine: mocks.engine }) },
 }));
 vi.mock("@/store/compile", () => ({
   typstLivePreviewWanted: () => mocks.watcher.value,
@@ -31,6 +32,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.watcher.value = false;
   mocks.projectId.value = "p1";
+  mocks.engine.id = "typst";
 });
 
 describe("Typst compile choices from the compile menu", () => {
@@ -75,5 +77,27 @@ describe("Typst compile choices from the compile menu", () => {
     chooseTypstVariant(null);
     expect(mocks.select).toHaveBeenLastCalledWith("p1", null);
     expect(mocks.recompile).toHaveBeenCalledOnce();
+  });
+
+  it("does not refresh or recompile the next project after saving", async () => {
+    let finishSave!: (value: object) => void;
+    mocks.setTypstProjectOptions.mockReturnValueOnce(new Promise<object>((resolve) => { finishSave = resolve; }));
+    const applying = applyTypstCompileOptions({ reproducible: true });
+    mocks.projectId.value = "p2";
+    finishSave({});
+    await applying;
+    expect(mocks.refreshEngine).not.toHaveBeenCalled();
+    expect(mocks.recompile).not.toHaveBeenCalled();
+  });
+
+  it("does not recompile after a switch to Calepin while refreshing", async () => {
+    let finishRefresh!: () => void;
+    mocks.refreshEngine.mockReturnValueOnce(new Promise<void>((resolve) => { finishRefresh = resolve; }));
+    const applying = applyTypstCompileOptions({ reproducible: true });
+    await vi.waitFor(() => expect(mocks.refreshEngine).toHaveBeenCalledOnce());
+    mocks.engine.id = "calepin";
+    finishRefresh();
+    await applying;
+    expect(mocks.recompile).not.toHaveBeenCalled();
   });
 });

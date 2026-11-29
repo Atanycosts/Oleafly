@@ -55,7 +55,7 @@ import { cancelProofreading, releaseIdleProofreadingWorker } from "@/lib/proofre
 import { effectiveDictionaryLocale } from "@/lib/proofreading/dictionary-catalog";
 import { useDiffStore } from "@/store/diff";
 import { projectFolderIsReadOnly, readOnlyFolderMessage } from "@/store/folder-access";
-import { dismissEngineHint, engineHintDismissed } from "@/store/engine-picker";
+import { dismissEngineHint, engineHintDismissed, useEnginePickerStore } from "@/store/engine-picker";
 import { useSettingsStore } from "@/store/settings";
 import { useWorkspaceSurfaceStore } from "@/store/workspace-surface";
 import { useMcpApprovalStore } from "@/store/mcp-approvals";
@@ -1306,6 +1306,7 @@ function beginProjectOpen(id: string, shouldContinue: () => boolean, set: FilesS
   resetMutationGeneration(id);
   useSettingsStore.getState().closeDocks();
   useProjectAvailabilityStore.getState().reset(id);
+  useEnginePickerStore.getState().close();
   set({ ...EMPTY_PROJECT_STATE, loading: true, projectId: id });
   const revision = lastProjectStateRevision;
   let reopenQueued = false;
@@ -1803,6 +1804,7 @@ export const useFilesStore = create<FilesStore>((set, get) => ({
     invalidateWysiwygProjectSession();
     resetMutationGeneration();
     useProjectAvailabilityStore.getState().reset(null);
+    useEnginePickerStore.getState().close();
     set(EMPTY_PROJECT_STATE);
   }),
 

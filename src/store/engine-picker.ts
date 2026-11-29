@@ -4,20 +4,22 @@ import { readString, writeString } from "@/lib/local-storage";
 
 export type EnginePickerSource = "compile-failure" | "manual";
 
+interface EnginePickerRequest {
+  readonly projectId: string;
+  readonly source: EnginePickerSource;
+  readonly findings: ImportCompatFinding[];
+}
+
 interface EnginePickerStore {
-  open: boolean;
-  source: EnginePickerSource;
-  findings: ImportCompatFinding[];
-  openPicker: (source: EnginePickerSource, findings: ImportCompatFinding[]) => void;
-  close: () => void;
+  request: EnginePickerRequest | null;
+  openPicker: (projectId: string, source: EnginePickerSource, findings: ImportCompatFinding[]) => void;
+  close: (request?: EnginePickerRequest) => void;
 }
 
 export const useEnginePickerStore = create<EnginePickerStore>((set) => ({
-  open: false,
-  source: "manual",
-  findings: [],
-  openPicker: (source, findings) => set({ open: true, source, findings }),
-  close: () => set({ open: false }),
+  request: null,
+  openPicker: (projectId, source, findings) => set({ request: { projectId, source, findings } }),
+  close: (request) => set((state) => !request || state.request === request ? { request: null } : state),
 }));
 
 const openingCompiles = new Set<string>();

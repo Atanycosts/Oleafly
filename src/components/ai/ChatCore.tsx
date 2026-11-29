@@ -176,12 +176,19 @@ import {
 } from "@/store/composer-drafts";
 import {
   activeChatRun,
+  approveWordTurn,
   beginChatRun,
+  canApproveWordTurn,
   endChatRun,
+  isCurrentWordChat,
+  revokeWordTurnApproval,
   subscribeChatRun,
+  switchToSingleStepWordApproval,
   updateChatRun,
+  wordTurnCommitGuard,
   type RegisteredApproval,
 } from "@/components/ai/chat-run-registry";
+import type { DocxApprovalScope, DocxToolsOptions } from "@oleafly/ai-tools";
 import { personaGradient } from "@/lib/persona-colors";
 import { toast } from "@/lib/toast";
 import { WorkspaceBanner } from "@/components/ui/workspace-banner";
@@ -324,10 +331,17 @@ function steerQueuedFollowUp(
   chatId: string,
   followUpId: string,
 ) {
+  const run = activeChatRun();
+  if (run?.chatId === chatId) resetWordApprovalForSteer(run);
   return agentSteer(runId, message).then((result) => {
     if (result?.status === "run_finished") return;
     useAgentTurnsStore.getState().markSteered(chatId, followUpId);
   });
+}
+
+function resetWordApprovalForSteer(run: NonNullable<ReturnType<typeof activeChatRun>>) {
+  revokeWordTurnApproval(run);
+  if (run.pendingApproval?.req.docxTarget) run.pendingApproval.resolve(false);
 }
 
 function saveStoppedReply(
@@ -1122,6 +1136,7 @@ export function ChatCore() {
   const [quotaWarning, setQuotaWarning] = useState(false);
   const [saveFailedWarning, setSaveFailedWarning] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<RegisteredApproval | null>(null);
+  const [wordApproval, setWordApproval] = useState<string | null>(null);
   const [newChatSettings, setNewChatSettings] = useState<{
     effort?: EffortLevel;
   }>({});
@@ -2314,9 +2329,16 @@ export function ChatCore() {
       });
     };
 
-    const confirm = (req: ToolApprovalRequest): Promise<boolean> =>
+    const requestApproval = (req: ToolApprovalRequest, scope?: DocxApprovalScope, signal?: AbortSignal): Promise<boolean | (() => void)> =>
       new Promise((resolve) => {
-        if (ac.signal.aborted) { resolve(false); return; }
+        const docxReq = req.docxTarget ? req : undefined;
+        const isCurrent = () => reservationIsCurrent() && !signal?.aborted &&
+          (!docxReq || (isCurrentWordChat(runHandle) && (scope?.isCurrent() ?? true)));
+        if (!isCurrent()) { resolve(false); return; }
+        const assertCurrent = () => {
+          if (!isCurrent()) throw new Error("The Word approval is no longer active. Request approval again.");
+        };
+        const approved = docxReq ? assertCurrent : true;
         const gate = decideToolApproval({
           mode: runApprovalMode,
           toolCall: { name: req.tool },
@@ -2326,25 +2348,54 @@ export function ChatCore() {
         if (gate !== "prompt") {
           const ok = gate === "auto-approve";
           recordApproval(req, ok);
-          resolve(ok);
+          resolve(ok ? approved : false);
           return;
         }
-        const finish = (ok: boolean) => {
+        const guard = docxReq && scope ? wordTurnCommitGuard(runHandle, docxReq, scope) : undefined;
+        if (guard) {
+          recordApproval(req, true);
+          resolve(() => { assertCurrent(); guard(); });
+          return;
+        }
+        if (runHandle.pendingApproval) { resolve(false); return; }
+        const finish = (ok: boolean, commitGuard?: () => void) => {
+          if (runHandle.pendingApproval !== pending) return;
+          ok = ok && isCurrent();
           ac.signal.removeEventListener("abort", onAbort);
+          signal?.removeEventListener("abort", onAbort);
+          unsubscribeScope?.();
+          unsubscribeChat?.();
           recordApproval(req, ok);
           lastPartAtRef.current = Date.now();
           updateChatRun(runHandle, { pendingApproval: null, lastPartAt: lastPartAtRef.current });
           if (runIsCurrent()) setPendingApproval(null);
-          resolve(ok);
+          resolve(ok ? commitGuard ?? approved : false);
         };
         const onAbort = () => finish(false);
+        const pending: RegisteredApproval = {
+          req, resolve: finish, mode: runApprovalMode,
+          ...(docxReq && scope && canApproveWordTurn(runHandle, docxReq, scope) ? {
+            approveWordTurn: () => {
+              if (runHandle.pendingApproval !== pending || !isCurrent()) return;
+              approveWordTurn(runHandle, docxReq, scope);
+              const commitGuard = wordTurnCommitGuard(runHandle, docxReq, scope);
+              finish(!!commitGuard, commitGuard && (() => { assertCurrent(); commitGuard(); }));
+            },
+          } : {}),
+        };
+        const unsubscribeScope = scope?.subscribe(() => {
+          if (!isCurrent()) finish(false);
+        });
+        const unsubscribeChat = docxReq ? useChatsStore.subscribe((state, previous) => {
+          if ((state.projectId !== previous.projectId || state.activeId !== previous.activeId) && !isCurrent()) finish(false);
+        }) : undefined;
         ac.signal.addEventListener("abort", onAbort, { once: true });
-        if (runIsCurrent()) {
-          const pending = { req, resolve: finish, mode: runApprovalMode };
-          updateChatRun(runHandle, { pendingApproval: pending });
-          setPendingApproval(pending);
-        } else finish(false);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        updateChatRun(runHandle, { pendingApproval: pending });
+        setPendingApproval(pending);
       });
+    const confirm = async (req: ToolApprovalRequest) => !!(await requestApproval(req));
+    const confirmDocx: NonNullable<DocxToolsOptions["confirmDocx"]> = requestApproval;
 
     if (runIsCurrent()) setRunUsage(null);
     let usageIn = 0;
@@ -2530,6 +2581,7 @@ USER_CUSTOM_INSTRUCTIONS`
       mode: "chat",
       createOpts: {
         confirm,
+        confirmDocx,
         onImage: collectRunImage,
         imageSupported: modelSupportsVision(
           provider,
@@ -2563,6 +2615,21 @@ USER_CUSTOM_INSTRUCTIONS`
       enabledToolsForRun,
       Object.keys(tools),
     );
+    const formatCandidateRule = Object.keys(tools).includes("create_docx_format_candidate")
+      ? `
+For Word template formatting, start with create_docx_format_candidate, not a whole-document scan. Ask if the requested template is ambiguous; never substitute one. Leave editing, rebinding and adoption out of candidate preparation. If retryable_with_same_params=false, explain the refusal and offer the available choices without retrying or choosing for the user.`
+      : "";
+    const wordReadRules = [
+      ...(Object.hasOwn(tools, "read_docx_saved_content") ? [
+        "Use read_docx_saved_content for saved comments or tracked changes, not unsaved edits.",
+      ] : []),
+      ...(Object.hasOwn(tools, "read_docx_template_styles") ? [
+        "If template style matters, use read_docx_template_styles first. Don't guess missing values or choose among competing values without evidence. Don't restyle a prose-only edit.",
+      ] : []),
+      ...(Object.hasOwn(tools, "read_docx_format") && Object.hasOwn(tools, "replace_docx_text_range") ? [
+        "Before editing Word, read the target, nearby text and effective style in the intended working session. Re-read each next target for its current revision and UTF-16 offsets. Preserve styles, fields, references, figures and tables. Follow reviewRead if returned; otherwise use read_docx_format with kind review. Name the fields and captions to verify in Word/WPS; don't claim their numbers were updated.",
+      ] : []),
+    ].join("\n");
     const figureBlock = figureGuidance(
       Object.keys(tools),
       documentEngine.capabilities.formatting_profile,
@@ -2584,14 +2651,11 @@ Research rules:
 - Never delete a file the user wrote without asking first.
 - When the user asks for a review, report your findings and leave the files alone unless they ask you to edit.
 `;
-    const systemPrompt = `You are Oleafly AI, a fully agentic writing partner inside Oleafly, a local-first technical document editor.
+    const systemPrompt = `You are Oleafly's writing assistant.
 Available tools for this run: ${toolInventory.length > 0 ? toolInventory.join(", ") : "none"}.
 The current project is "${projectName}" (ID: ${projectId}). Main document: ${mainDocument}. The document engine is ${documentEngine.label}. Use only valid ${sourceVocabulary} source rules.${imageProjectBlock}${goalBlock}
 
-Voice and style:
-- Talk like a warm, encouraging human collaborator, not a manual. Be concise but personable, and let a little personality show.
-- Explain what you did in plain, friendly language. Skip jargon unless the user is clearly technical.
-- It is fine to be brief when the task is small. Match the user's energy.
+Explain what you did in plain, friendly language. Talk to the author, not the implementation: leave out tool IDs, schemas, raw JSON, receipts, hashes, revision counters and internal retry or approval flags unless the user needs them to resolve a failure.
 
 Project tools:
 - Use the workspace context below and read relevant files as needed. read_file accepts offset and limit for large files.
@@ -2600,6 +2664,8 @@ Project tools:
 - run_command runs in the project directory. spawn_agent can handle independent work; collect its result with wait_agent and release it with close_agent.
 - update_todos replaces the current checklist. remember_note stores durable project conventions across chats; forget_note removes them.
 ${workflowRules}
+${formatCandidateRule}
+${wordReadRules}
 ${researchRulesBlock}${figureBlock}
 ${workspaceCtx}
 ${sandboxedCustom}`;
@@ -2732,6 +2798,7 @@ ${sandboxedCustom}`;
       let stepContent = "";
       let stepBlocks: ChatMessage["reasoningBlocks"] = [];
       const appendSteeredTurn = (steeredText: string) => {
+        resetWordApprovalForSteer(runHandle);
         if (!runIsCurrent()) return;
         while (
           streamPatchesRef.current.text.length > 0 ||
@@ -2885,6 +2952,7 @@ ${sandboxedCustom}`;
         },
         onRawEvent: (event) => {
           acknowledgeQueued();
+          if (event.kind === "toolRequestExpired") revokeWordTurnApproval(runHandle);
           if (!runChatId) return;
           useAgentTurnsStore.getState().applyEvent(runChatId, event);
         },
@@ -2985,6 +3053,8 @@ ${sandboxedCustom}`;
             await baseline;
           },
           onToolResult: ({ id, output }) => {
+            const failed = output !== null && typeof output === "object" &&
+              (("error" in output && typeof output.error === "string") || ("ok" in output && output.ok === false));
             const outStr = formatToolOutput(output).slice(0, 40_000);
             mirrorToolOutput(outputToolCalls.get(id), output);
             outputToolCalls.delete(id);
@@ -2992,7 +3062,7 @@ ${sandboxedCustom}`;
               const calls = [...(m.toolCalls || [])];
               for (let i = calls.length - 1; i >= 0; i--) {
                 if (calls[i].id === id && calls[i].status === "running") {
-                  calls[i] = { ...calls[i], status: "done", output: outStr };
+                  calls[i] = { ...calls[i], status: failed ? "error" : "done", output: outStr };
                   break;
                 }
               }
@@ -3689,6 +3759,8 @@ ${sandboxedCustom}`;
     const sync = () => {
       const run = activeChatRun();
       const cs = useChatsStore.getState();
+      setWordApproval(run?.projectId === projectId && run?.chatId === cs.activeId
+        ? run.wordApproval?.scope.target.title ?? null : null);
       if (run && run.projectId === projectId && cs.projectId === projectId) {
         adoptActiveRun(run, cs);
       } else if (!run && !runOwnerRef.current) {
@@ -4229,9 +4301,11 @@ ${sandboxedCustom}`;
                     req={pendingApproval.req}
                     onApprove={() => pendingApproval.resolve(true)}
                     onReject={() => pendingApproval.resolve(false)}
+                    onApproveWordTurn={pendingApproval.approveWordTurn}
                     onApproveProject={
                       pendingApproval.mode === "custom" && projectId
                         ? () => {
+                            if (activeChatRun()?.pendingApproval !== pendingApproval) return;
                             void approvalsSet(projectId, pendingApproval.req.tool, "allow")
                               .then(() => {
                                 const run = activeChatRun();
@@ -4256,6 +4330,23 @@ ${sandboxedCustom}`;
                         : undefined
                     }
                   />
+                )}
+                {wordApproval && (
+                  <div className="mx-3 mb-2 flex min-w-0 items-center gap-2 text-[0.6875rem]">
+                    <Tooltip label={wordApproval} className="min-w-0 flex-1">
+                      <span role="status" className="block truncate text-muted-foreground">
+                        {t(($) => $.ai.approval.wordTurn.active, { name: wordApproval })}
+                      </span>
+                    </Tooltip>
+                    <Button type="button" variant="ghost" size="xs" data-testid="tool-confirm-revoke-word-turn"
+                      className="shrink-0 px-1.5 text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        const run = activeChatRun();
+                        if (run) switchToSingleStepWordApproval(run);
+                      }}>
+                      {t(($) => $.ai.approval.wordTurn.revoke)}
+                    </Button>
+                  </div>
                 )}
                 <DelegatedPermissions
                   projectId={projectId}

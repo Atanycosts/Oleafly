@@ -17,6 +17,30 @@ interface HiddenLimit {
   text: string;
 }
 
+const ACCENT_NAMES = new Map<string, string>([
+  ["\u0300", "grave"],
+  ["\u0301", "acute"],
+  ["\u0302", "hat"],
+  ["\u0303", "tilde"],
+  ["\u0305", "bar"],
+  ["\u0306", "breve"],
+  ["\u0307", "dot"],
+  ["\u0308", "ddot"],
+  ["\u030a", "ring"],
+  ["\u030c", "check"],
+  ["\u203e", "bar"],
+  ["\u20d6", "leftArrow"],
+  ["\u20d7", "vector"],
+  ["\u20e1", "leftRightArrow"],
+]);
+
+function accentName(mark: string): string {
+  return (
+    ACCENT_NAMES.get(mark) ??
+    `accent(U+${(mark.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")})`
+  );
+}
+
 /** A derived reading view. It is not the editor's compact replacement grammar. */
 export function readDocxMathPayload(node: OoxmlNode): {
   readable: boolean;
@@ -77,6 +101,8 @@ export function readDocxMathPayload(node: OoxmlNode): {
         return expression.items.map((item, index) => child(item, `items[${index}]`)).join("");
       case "bar":
         return `${expression.position === "top" ? "overline" : "underline"}(${child(expression.body, "body")})`;
+      case "accent":
+        return `${accentName(expression.mark)}(${child(expression.body, "body")})`;
       case "borderBox": {
         const hidden = Object.entries(expression.hidden).filter(([, value]) => value).map(([key]) => key);
         const strikes = Object.entries(expression.strikes).filter(([, value]) => value).map(([key]) => key);

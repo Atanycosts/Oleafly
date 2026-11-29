@@ -190,6 +190,27 @@ function seedTypstProject(engine = TYPST_ENGINE) {
   useIndexStore.setState({ index: null, texts: {} });
 }
 
+const PDF_EXTRACTION = {
+  pages: [],
+  pageText: ["Extracted page"],
+  lang: null,
+  title: null,
+  tagged: null,
+  extraction: {},
+  struct: null,
+  facts: {},
+};
+
+function seedCurrentPdf() {
+  mocks.isCompileCheckpointCurrent.mockReturnValue(true);
+  mocks.extractForPreflight.mockResolvedValue(PDF_EXTRACTION);
+  useCompileStore.setState({
+    status: "success",
+    pdfBytes: new Uint8Array([8]),
+    lastCompileCheckpoint: {} as never,
+  });
+}
+
 describe("preflightEngineFor", () => {
   it("maps the bundled Tectonic engine to \"bundled\"", () => {
     expect(preflightEngineFor("latex", undefined)).toBe("bundled");
@@ -788,30 +809,106 @@ describe("preflight store", () => {
 
   it("does not publish PDF results after the active project changes", async () => {
     seedProject();
-    mocks.isCompileCheckpointCurrent.mockReturnValue(true);
-    useCompileStore.setState({
-      status: "success",
-      pdfBytes: new Uint8Array([8]),
-      lastCompileCheckpoint: {} as never,
-    });
+    seedCurrentPdf();
     mocks.extractForPreflight.mockImplementation(async () => {
       useFilesStore.setState({ projectId: "another-project" });
-      return {
-        pages: [],
-        pageText: [],
-        lang: null,
-        title: null,
-        tagged: null,
-        extraction: {},
-        struct: null,
-        facts: {},
-      };
+      return PDF_EXTRACTION;
     });
 
     await usePreflightStore.getState().run();
 
     expect(mocks.runPreflight).not.toHaveBeenCalled();
-    expect(usePreflightStore.getState().report).toBeNull();
+    expect(usePreflightStore.getState()).toMatchObject({ report: null, running: false });
+  });
+
+  it("clears the report and Reader for a different effective main document, not for a supporting tab", async () => {
+    seedProject();
+    seedCurrentPdf();
+    const flags = { ...usePreflightStore.getState().ran, refs: true };
+    usePreflightStore.setState({
+      enabled: flags,
+      open: flags,
+      ran: flags,
+      submissionProfile: "ieee",
+      anonymousReview: true,
+    });
+    await usePreflightStore.getState().run();
+    usePreflightStore.getState().toggleReader();
+
+    useFilesStore.setState({ activePath: "main.tex", engine: { ...LATEX_ENGINE } });
+    expect(usePreflightStore.getState()).toMatchObject({
+      report: mocks.report,
+      pageText: PDF_EXTRACTION.pageText,
+      showReader: true,
+    });
+
+    useFilesStore.setState((state) => ({
+      activePath: "chapter.tex",
+      files: {
+        ...state.files,
+        "chapter.tex": { content: "% !TEX root = other.tex\nChapter", dirty: true },
+      },
+    }));
+    expect(usePreflightStore.getState()).toMatchObject({
+      report: null,
+      pageText: [],
+      showReader: false,
+      ran: { refs: false },
+      enabled: flags,
+      open: flags,
+      submissionProfile: "ieee",
+      anonymousReview: true,
+    });
+
+    mocks.isCompileCheckpointCurrent.mockReturnValue(false);
+    await usePreflightStore.getState().run();
+    expect(mocks.runPreflight).toHaveBeenLastCalledWith(
+      expect.objectContaining({ project: expect.objectContaining({ mainFile: "other.tex" }) }),
+    );
+  });
+
+  it("discards a late Typst run after an engine change without ending the newer PDF check", async () => {
+    seedTypstProject();
+    let finishTypst!: (sizes: Record<string, number>) => void;
+    mocks.projectFileSizes.mockReturnValueOnce(new Promise((resolve) => { finishTypst = resolve; }));
+    const oldRun = usePreflightStore.getState().run();
+    await vi.waitFor(() => expect(mocks.projectFileSizes).toHaveBeenCalled());
+
+    useFilesStore.setState({ engine: LATEX_ENGINE, mainDoc: "main.tex", activePath: "main.tex" });
+    expect(usePreflightStore.getState()).toMatchObject({ report: null, running: false });
+
+    seedCurrentPdf();
+    let finishPdf!: (extraction: typeof PDF_EXTRACTION) => void;
+    mocks.extractForPreflight.mockReturnValueOnce(new Promise((resolve) => { finishPdf = resolve; }));
+    const newRun = usePreflightStore.getState().run();
+    await vi.waitFor(() => expect(mocks.extractForPreflight).toHaveBeenCalled());
+
+    finishTypst({});
+    await oldRun;
+    expect(mocks.runPreflight).not.toHaveBeenCalled();
+    expect(usePreflightStore.getState()).toMatchObject({ report: null, running: true });
+
+    finishPdf(PDF_EXTRACTION);
+    await newRun;
+    expect(usePreflightStore.getState()).toMatchObject({
+      report: mocks.report,
+      pageText: PDF_EXTRACTION.pageText,
+      running: false,
+    });
+  });
+
+  it("does not publish an extraction that finishes after reset in the same project", async () => {
+    seedProject();
+    seedCurrentPdf();
+    mocks.extractForPreflight.mockImplementation(async () => {
+      usePreflightStore.getState().reset();
+      return PDF_EXTRACTION;
+    });
+
+    await usePreflightStore.getState().run();
+
+    expect(mocks.runPreflight).not.toHaveBeenCalled();
+    expect(usePreflightStore.getState()).toMatchObject({ report: null, pageText: [], running: false });
   });
 
   it("surfaces extraction failures and records them in the application log", async () => {

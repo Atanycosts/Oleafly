@@ -13,6 +13,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelMessage, ToolSet } from "@/lib/chat-types";
+import type { AgentEvent } from "@/lib/agent-backend";
+import type { DocxApprovalScope, DocxToolsOptions } from "@oleafly/ai-tools";
 import type { ChatMessage, StoredChat } from "@/store/chats";
 import enAi from "@/i18n/locales/en/ai.json" with { type: "json" };
 
@@ -33,6 +35,7 @@ interface HarnessOptions {
   effort?: string;
   web?: { search: boolean; fetch: boolean };
   onRequestId?: (requestId: string) => void;
+  onRawEvent?: (event: AgentEvent) => void;
   handlers: {
     onActivity?: () => void;
     onThinking?: (label: string) => void;
@@ -42,6 +45,7 @@ interface HarnessOptions {
     onToolCall: (call: { id: string; name: string; args: unknown }) => void | Promise<void>;
     onToolResult: (result: { id: string; output: unknown }) => void;
     onNotice?: (code: string, detail: string | null) => void;
+    onSteered?: (text: string) => void;
   };
 }
 
@@ -520,6 +524,42 @@ async function beginWriteApproval() {
   return { rendered, run, result };
 }
 
+async function renderWordChat() {
+  const scope: DocxApprovalScope = {
+    target: { sessionId: "paper", projectId: "project", title: "Paper", filename: "paper.docx" },
+    key: {}, revision: () => 0, isCurrent: () => true, canContinue: () => true,
+    subscribe: () => () => {},
+  };
+  mocks.registry = [{
+    id: "test-word", mode: "chat",
+    create: ({ confirmDocx }: DocxToolsOptions) => Object.fromEntries(
+      ["replace_docx_text_range", "write_docx_equation"].map((tool) => [tool, {
+        execute: async (_input: unknown, signal?: AbortSignal) => {
+          if (!confirmDocx) throw new Error("The Word confirmation callback is missing.");
+          const approval = await confirmDocx({ tool, summary: "Edit the working copy",
+            docxTarget: { ...scope.target, paragraphRef: "p1", revision: 0 }, continuousEdit: true }, scope, signal);
+          if (typeof approval === "function") approval();
+          return { approved: !!approval };
+        },
+      }]),
+    ),
+  }];
+  const rendered = await renderChat();
+  async function begin(index: number) {
+    sendFromComposer("Revise this working copy");
+    await waitFor(() => expect(mocks.runs).toHaveLength(index + 1));
+    const run = mocks.runs[index].options;
+    return (tool = "replace_docx_text_range", signal?: AbortSignal) => {
+      const execute = run.tools[tool].execute;
+      if (!execute) throw new Error(`The ${tool} tool is unavailable.`);
+      let result!: Promise<unknown>;
+      act(() => { result = execute({}, signal); });
+      return result;
+    };
+  }
+  return { rendered, begin };
+}
+
 describe("ChatCore run recovery and approvals", () => {
   it("approves a pending tool through the confirmation UI and records the decision", async () => {
     const { rendered, run, result } = await beginWriteApproval();
@@ -566,6 +606,85 @@ describe("ChatCore run recovery and approvals", () => {
     expect(
       savedMessages().find((message) => message.toolCalls?.length)?.toolCalls?.[0],
     ).toMatchObject({ approval: "approved", status: "done" });
+  });
+
+  it("downgrades Word approval for the rest of this turn without overriding denied tools", async () => {
+    mocks.approvalsList.mockResolvedValue({ write_docx_equation: "deny" });
+    const { rendered, begin } = await renderWordChat();
+    const edit = await begin(0);
+    const initial = edit();
+    fireEvent.click(await rendered.findByTestId("tool-confirm-approve-word-turn"));
+    await expect(initial).resolves.toEqual({ approved: true });
+    expect(
+      rendered.getByText(enAi.approval.wordTurn.active.replace("{{name}}", "Paper")),
+    ).toBeVisible();
+    expect(
+      rendered.getByRole("button", { name: enAi.approval.wordTurn.revoke }),
+    ).toBeVisible();
+    await expect(edit()).resolves.toEqual({ approved: true });
+    await expect(edit("write_docx_equation")).resolves.toEqual({ approved: false });
+    expect(rendered.queryByRole("alertdialog")).toBeNull();
+
+    fireEvent.click(rendered.getByTestId("tool-confirm-revoke-word-turn"));
+    expect(
+      rendered.queryByText(enAi.approval.wordTurn.active.replace("{{name}}", "Paper")),
+    ).toBeNull();
+    const next = edit();
+    const dialog = await rendered.findByRole("alertdialog");
+    expect(within(dialog).queryByTestId("tool-confirm-approve-word-turn")).toBeNull();
+    fireEvent.click(within(dialog).getByTestId("tool-confirm-approve"));
+    await expect(next).resolves.toEqual({ approved: true });
+    await completeRun(0, "Revised.");
+
+    const rerun = await begin(1);
+    const later = rerun();
+    expect(await rendered.findByTestId("tool-confirm-approve-word-turn")).toBeVisible();
+    fireEvent.click(rendered.getByTestId("tool-confirm-reject"));
+    await expect(later).resolves.toEqual({ approved: false });
+    await completeRun(1, "No further changes.");
+  });
+
+  it("cannot approve a later Word edit by clicking an expired card's callback", async () => {
+    const { rendered, begin } = await renderWordChat();
+    const edit = await begin(0);
+    const expired = new AbortController();
+    const earlier = edit("replace_docx_text_range", expired.signal);
+    await rendered.findByTestId("tool-confirm-approve-word-turn");
+    const card = activeChatRun()?.pendingApproval;
+    if (!card) throw new Error("The first Word approval card is missing.");
+    act(() => expired.abort());
+    await expect(earlier).resolves.toEqual({ approved: false });
+
+    const later = edit();
+    await rendered.findByTestId("tool-confirm-approve-word-turn");
+    const current = activeChatRun()?.pendingApproval;
+    expect(current).toBeTruthy();
+    act(() => { card.approveWordTurn?.(); card.resolve(true); });
+    expect(activeChatRun()?.pendingApproval).toBe(current);
+    expect(activeChatRun()?.wordApproval).toBeNull();
+    fireEvent.click(rendered.getByTestId("tool-confirm-approve"));
+    await expect(later).resolves.toEqual({ approved: true });
+    await completeRun(0, "Revised.");
+  });
+
+  it.each(["steer", "tool expiry"] as const)("asks again after %s ends Word auto-apply", async (event) => {
+    const { rendered, begin } = await renderWordChat();
+    const edit = await begin(0);
+    const initial = edit();
+    fireEvent.click(await rendered.findByTestId("tool-confirm-approve-word-turn"));
+    await expect(initial).resolves.toEqual({ approved: true });
+
+    const run = mocks.runs[0].options;
+    act(() => {
+      if (event === "steer") run.handlers.onSteered?.("Change the next edit.");
+      else run.onRawEvent?.({ kind: "toolRequestExpired", id: "tool-1-0-expired" });
+    });
+    expect(rendered.queryByTestId("tool-confirm-revoke-word-turn")).toBeNull();
+
+    const next = edit();
+    fireEvent.click(await rendered.findByTestId("tool-confirm-reject"));
+    await expect(next).resolves.toEqual({ approved: false });
+    await completeRun(0, "No further changes.");
   });
 
   it("restores and continues an active run after ChatCore remounts on the same chat", async () => {

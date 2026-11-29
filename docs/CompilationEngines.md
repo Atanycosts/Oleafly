@@ -13,7 +13,14 @@ and [Calepin](#calepin) for documents that run R, Python or Julia code.
 <div align="center">
   <img src="assets/readme/compile-engines.png" alt="Oleafly Engines settings showing LaTeX, Typst, Markdown, and managed TeX distributions" width="100%" />
 </div>
-<p align="center"><em>Choose the engine that matches the document and its toolchain needs.</em></p>
+<p align="center"><em>The Engines settings group local toolchains by format.</em></p>
+
+These tabs manage compilers and their prerequisites. They do not change what
+an open file can edit. **Settings → Engines → LaTeX → Default compile engine**
+is a collapsed preference for LaTeX projects without a compiler choice. For
+the current project, use **Compiler (this project)** in the compile menu. A
+compiler recommendation after a build failure belongs to that project and is
+dismissed when you leave it.
 
 ## LaTeX
 
@@ -104,9 +111,8 @@ MiKTeX, or TinyTeX) via `latexmk` while preserving Oleafly's artifact layout.
   so it keeps `-no-shell-escape`.
 - System TeX is not a filesystem sandbox and may read files available to the
   user's account even while shell commands are blocked. A project runs system
-  TeX only when someone chose it: the default compile engine in Settings >
-  Engines, or the project's own engine choice. An opened folder stays on
-  bundled Tectonic until it is trusted.
+  TeX only when the LaTeX default or the project's own compiler choice calls
+  for it. An opened folder stays on bundled Tectonic until it is trusted.
 - Project, user, and system `.latexmkrc` files are disabled because they are
   executable Perl. When local consent is enabled, Oleafly passes
   `-shell-escape` directly and supervises the resulting process tree. This can

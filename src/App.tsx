@@ -830,10 +830,9 @@ function AppContent() {
       const files = useFilesStore.getState();
       if (!payload || payload.projectId !== files.projectId) return;
       void files.applyProjectStateChanged(payload).then((applied) => {
-        if (applied) usePreflightStore.getState().reset();
-        if (useFilesStore.getState().projectId === payload.projectId) {
-          void useTypstFormsStore.getState().refresh();
-        }
+        if (useFilesStore.getState().projectId !== payload.projectId) return;
+        if (applied && payload.filesChanged) usePreflightStore.getState().invalidateResults();
+        void useTypstFormsStore.getState().refresh();
       });
     },
     native,

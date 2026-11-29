@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Accessibility,
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { askAiAboutFindings } from "@/features/ask-ai-preflight";
 import { useScrollMemory } from "@/hooks/use-scroll-memory";
+import { resolveEffectiveMainDoc } from "@/lib/tex-root";
 import { usePreflightStore } from "@/store/preflight";
 import { useFilesStore } from "@/store/files";
 import { useCompileStore } from "@/store/compile";
@@ -71,6 +72,7 @@ export function PreflightPanel() {
   const report = usePreflightStore((s) => s.report);
   const pageText = usePreflightStore((s) => s.pageText);
   const running = usePreflightStore((s) => s.running);
+  const runningCheck = usePreflightStore((s) => s.runningCheck);
   const showReader = usePreflightStore((s) => s.showReader);
   const error = usePreflightStore((s) => s.error);
   const toggleReader = usePreflightStore((s) => s.toggleReader);
@@ -86,7 +88,7 @@ export function PreflightPanel() {
   const anonymousReview = usePreflightStore((s) => s.anonymousReview);
   const setAnonymousReview = usePreflightStore((s) => s.setAnonymousReview);
 
-  const mainDoc = useFilesStore((s) => s.mainDoc);
+  const mainDoc = useFilesStore(() => resolveEffectiveMainDoc().mainDoc);
   const projectId = useFilesStore((s) => s.projectId);
   const checksRef = useRef<HTMLDivElement>(null);
   useScrollMemory({ scrollRef: checksRef, projectId, slot: "preflight" });
@@ -118,26 +120,20 @@ export function PreflightPanel() {
   const enabled = storedEnabled ?? detection.suggested;
   const expanded = storedOpen ?? detection.suggestedOpen;
   const submissionProfile = storedSubmissionProfile ?? detection.profile;
-  const [busy, setBusy] = useState<CheckId | "all" | null>(null);
 
   const flip = (id: CheckId) => setEnabled({ ...enabled, [id]: !enabled[id] });
   const toggleOpen = (id: CheckId) => setOpen({ ...expanded, [id]: !expanded[id] });
 
-  const runOne = async (id: CheckId) => {
-    setBusy(id);
+  const runOne = (id: CheckId) => {
     setRan({ ...ran, [id]: true });
     setOpen({ ...expanded, [id]: true });
-    await run();
-    setBusy(null);
+    void run(id);
   };
-  const runEnabled = async () => {
-    setBusy("all");
+  const runEnabled = () => {
     setRan(Object.fromEntries(CHECK_IDS.map((id) => [id, enabled[id]])) as Flags);
     setOpen(Object.fromEntries(CHECK_IDS.map((id) => [id, enabled[id] || expanded[id]])) as Flags);
-    await run();
-    setBusy(null);
+    void run("all");
   };
-  const spinning = (id: CheckId) => busy === id || busy === "all";
 
   const enabledCount = CHECK_IDS.filter((id) => enabled[id]).length;
   const runEnabledLabel = () => {
@@ -223,7 +219,7 @@ export function PreflightPanel() {
                   <span className="truncate text-sm font-medium">{label}</span>
                 </button>
                 <button type="button"
-                  onClick={() => void runOne(c.id)}
+                  onClick={() => runOne(c.id)}
                   disabled={!on || running}
                   aria-label={
                     ran[c.id]
@@ -237,7 +233,7 @@ export function PreflightPanel() {
                       : "border border-input hover:bg-accent",
                   )}
                 >
-                  {spinning(c.id) ? (
+                  {runningCheck === c.id || runningCheck === "all" ? (
                     <RefreshCw className="size-3 animate-spin" />
                   ) : (
                     <>
@@ -332,7 +328,7 @@ export function PreflightPanel() {
 
         {enabledCount > 1 && (
           <button type="button"
-            onClick={() => void runEnabled()}
+            onClick={runEnabled}
             disabled={running}
             className="inline-flex items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-sm text-white hover:opacity-90 disabled:opacity-50"
           >

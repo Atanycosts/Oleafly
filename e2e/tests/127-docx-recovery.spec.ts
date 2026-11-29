@@ -7,7 +7,7 @@ import type { DocxRecoveryListing, DocxRecoveryMetadata } from "../../src/lib/do
 import type { DocxDocumentRead } from "../../packages/ai-tools/src/tools";
 import type { DocxRender } from "../../src/lib/docx-render";
 import { test, expect } from "../fixtures";
-import { createBlankProject, openRailTab } from "../helpers";
+import { chooseDocxAction, createBlankProject, openRailTab } from "../helpers";
 import { scriptValue } from "../script-value";
 
 const stage = process.env.OLEAFLY_DOCX_RECOVERY_STAGE;
@@ -133,7 +133,7 @@ test("prepare native DOCX recovery checkpoint before process death", async ({ ta
   await page.setInputFiles('[role="dialog"] input[type="file"]', [{ name: basename(inputPath!), mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: authorBytes }]);
   await page.click('[role="dialog"] button[type="submit"]');
   await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-  await panel.getByText("Edit DOCX working copy", { exact: true }).click();
+  await panel.getByTestId("journal-edit-manuscript").click();
   await waitForDocument(page, false);
   const original = await liveDocument(page);
   await insertAtFirstParagraph(page, PREPARED);
@@ -174,13 +174,13 @@ test("restore native checkpoint after SIGKILL then save exact baseline and PDF",
   expect(recovered.document.sessionId).not.toBe(run.originalSessionId);
   expect(recovered.document.baselineId).toBe(run.baselineId);
   expect(recovered.paragraphs.some((paragraph) => paragraph.text === run.preparedText)).toBe(true);
-  await expect(page.getByTestId("docx-save-state")).toContainText("Changes not yet saved");
+  await expect(page.getByTestId("docx-save-state")).toContainText("Unsaved changes");
   await writeFile(evidencePath("restored-session.json"), JSON.stringify(recovered, null, 2));
   await insertAtFirstParagraph(page, CONTINUED);
   const continued = await liveDocument(page);
   const savedText = continued.paragraphs.find((paragraph) => paragraph.text.includes(CONTINUED.trim()))!.text;
   expect(savedText).toContain(PREPARED.trim());
-  await clickButton(page, '[data-testid="docx-workspace"]', "Save version");
+  await page.getByTestId("docx-save").click();
   await expect.poll(async () => (await liveDocument(page)).document.dirty, { timeout: 90_000 }).toBe(false);
   const saved = await liveDocument(page);
   expect(saved.document.baselineId).not.toBe(run.baselineId);
@@ -196,10 +196,10 @@ test("restore native checkpoint after SIGKILL then save exact baseline and PDF",
     const candidates = await page.evaluate<DocxRecoveryListing>(`window.__oleaflyE2EImport('/src/lib/docx-recovery.ts').then(m => m.listDocxRecovery())`);
     return candidates.snapshots.some((item) => item.recoveryKey === run.recovery.recoveryKey);
   }, { timeout: 20_000 }).toBe(false);
-  await clickButton(page, '[data-testid="docx-workspace"]', "Open PDF");
+  await chooseDocxAction(page, "docx-open-pdf");
   const preview = page.getByTestId("docx-render-preview");
   await expect(preview.locator("canvas").first()).toBeVisible({ timeout: 150_000 });
-  await expect(preview).toContainText("PDF matches the saved working copy");
+  await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout: 150_000 });
   const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(run.workbenchProjectId)}, ${scriptValue(saved.document.baselineId)}))`);
   const render = renders.find((item) => item.baseline_id === saved.document.baselineId && item.manifest.source_sha256 === source.source_sha256);
   expect(render, "LibreOffice retained PDF belongs to the exact saved bytes").toBeDefined();
@@ -216,7 +216,7 @@ test("restore native checkpoint after SIGKILL then save exact baseline and PDF",
   await clickButton(page, '[data-testid="docx-workspace"]', "Close");
   await expect(page.getByTestId("docx-workspace")).toHaveCount(0);
   await openRailTab(page, "Journal checks");
-  await page.getByTestId("journal-checks-panel").getByText("Edit DOCX working copy", { exact: true }).click();
+  await page.getByTestId("journal-edit-manuscript").click();
   await waitForDocument(page, false);
   await expect.poll(async () => (await liveDocument(page)).paragraphs.some((paragraph) => paragraph.text === savedText), { timeout: 90_000 }).toBe(true);
   expect((await liveDocument(page)).document.dirty).toBe(false);
