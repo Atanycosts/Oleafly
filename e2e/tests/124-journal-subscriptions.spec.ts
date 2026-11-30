@@ -6,6 +6,7 @@ import type {
   JournalAnnotationRequest,
   JournalComponent,
   JournalObjectReference,
+  JournalWorld,
 } from "../../src/lib/journal-workbench";
 import { test, expect } from "../fixtures";
 import { createBlankProject, evaluateLong } from "../helpers";
@@ -25,7 +26,7 @@ function decodeToolResult(content: string) {
 
 // Scripted provider; real Workbench, member scheduler, subscriptions and 15s poll.
 // Independent fixture: never consumes another spec's artifacts or task IDs.
-test("external journal revision wakes only the subscribed idle member and deduplicates polling", async ({ tauriPage: page }, testInfo) => {
+test("journal commits and recovery polling wake only the subscribed member without replaying work", async ({ tauriPage: page }, testInfo) => {
   test.skip(!process.env.OLEAFLY_WORKBENCH_PYTHON, "Requires an installed Workbench Python environment.");
   test.setTimeout(240_000);
   const server = await startMockAiServer();
@@ -67,7 +68,7 @@ test("external journal revision wakes only the subscribed idle member and dedupl
         source_refs: ["page-size"],
       }],
     };
-    const fixture = await evaluateLong<{ reference: JournalObjectReference; requested: JournalAnnotationRequest }>(page, `window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(async j=>{
+    const fixture = await evaluateLong<{ reference: JournalObjectReference; requested: JournalAnnotationRequest; baseVersionId: string }>(page, `window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(async j=>{
       const connection=await j.connectJournalWorkbench();
       const manuscript=await j.journalRequest('/api/projects',{name:'Subscription manuscript',filename:'manuscript.docx',content_base64:${scriptValue(docx.toString("base64"))}});
       const base=await j.journalRequest('/api/worlds',{journal_id:${scriptValue(journalId)},journal_name:'Subscription journal',article_type:'research_article',stage:'initial_submission',language:'en',sources:[{name:'guide.txt',kind:'guide_text',content_base64:${scriptValue(Buffer.from(quote).toString("base64"))}}]});
@@ -85,7 +86,7 @@ test("external journal revision wakes only the subscribed idle member and dedupl
       const retainedReference=j.journalAnnotationSource(root).reference;
       const selected=await window.__oleaflyE2EImport('/src/lib/assistant-delegation-capture.ts').then(m=>m.captureAssistantTarget(${scriptValue(projectId)}));
       const requested=await j.requestJournalAnnotation({projectId:${scriptValue(projectId)},reference:retainedReference,body:'Coordinate bounded journal monitoring.',parentId:root.id,mentions:[],taskId:null,draft:{projectId:${scriptValue(projectId)},title:'Journal poll subscription',prompt:'Coordinate bounded journal monitoring.',...selected,skillIds:[],dependencyIds:[]}});
-      return {reference,requested};
+      return {reference,requested,baseVersionId:base.version_id};
     })`, 150_000);
     expect(fixture.requested.task.startRequested).toBe(false);
     const taskId = fixture.requested.task.id;
@@ -200,7 +201,38 @@ test("external journal revision wakes only the subscribed idle member and dedupl
     const eventPrompts=observedTurns.filter(t=>t.phase==="external");
     expect(eventPrompts.every(t=>t.member==="Reviewer")).toBe(true);
     expect(eventPrompts.some(t=>t.prompt.includes("workbench_update_available") && t.prompt.includes("journal_rule"))).toBe(true);
-    const workIds=delivered.work.map(w=>w.id).sort();
+    const ruleEvent = (snapshot: GroupSnapshot, version: string) => snapshot.events?.find(event =>
+      event.kind === "workbench_update_available" && event.object.kind === "journal_rule" && event.object.revision === version,
+    );
+    const polledAt = ruleEvent(delivered, revised.version_id)?.createdAt;
+    expect(polledAt).toBeDefined();
+    const componentRequest = (preview: boolean) => evaluateLong<JournalWorld>(page, `window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(j=>j.journalRequest('/api/world-component',${scriptValue({
+      version_id: fixture.baseVersionId,
+      name: "requirements.json",
+      content_base64: Buffer.from(JSON.stringify(requirementComponent)).toString("base64"),
+      decisions: [{ property: "page_width_twips", expected: 12241, reason: "Confirm the desktop revision." }],
+      preview,
+    })}))`, 20_000);
+    const preview = await componentRequest(true);
+    const beforeCommit = await snapshot();
+    expect(beforeCommit.work.map(work => work.id)).toEqual(delivered.work.map(work => work.id));
+    expect(ruleEvent(beforeCommit, preview.version_id)).toBeUndefined();
+    const committed = await componentRequest(false);
+    expect(committed.version_id).toBe(preview.version_id);
+    const nextPoll = polledAt! + 15_000;
+    await expect.poll(async () => ruleEvent(await snapshot(), committed.version_id)?.createdAt ?? Infinity, {
+      timeout: 10_000, intervals: [100, 250, 500],
+    }).toBeLessThan(nextPoll - 2_000);
+    expect(await componentRequest(false)).toEqual(committed);
+    let afterCommit = beforeCommit;
+    const priorWorkIds = new Set(beforeCommit.work.map(work => work.id));
+    await expect.poll(async () => {
+      afterCommit = await snapshot();
+      return afterCommit.work.some(work => !priorWorkIds.has(work.id) && work.memberId === reviewer.id)
+        && afterCommit.work.every(work => work.status === "completed");
+    }, { timeout: 60_000, intervals: [250, 500, 1000] }).toBe(true);
+    expect(afterCommit.work.filter(work => !priorWorkIds.has(work.id)).every(work => work.memberId === reviewer.id)).toBe(true);
+    const workIds=afterCommit.work.map(w=>w.id).sort();
     // Allow two complete poll periods, asserting stable work identities throughout.
     const dedupDeadline=Date.now()+32_000;
     while(Date.now()<dedupDeadline) {
@@ -219,6 +251,6 @@ test("external journal revision wakes only the subscribed idle member and dedupl
     expect(business.history.checks.map((check: { check_id: string })=>check.check_id).sort()).toEqual([fixture.reference.checkId,memberCheckResult.check.check_id].sort());
     const faultMarker = faultPrefix ? JSON.parse(readFileSync(faultPrefix+".fired.json", "utf8")) : null;
     if (faultMarker) expect(faultMarker.checkId).toBe(memberCheckResult.check.check_id);
-    writeFileSync(testInfo.outputPath("checks.json"),JSON.stringify({mode:"scripted-provider-native-workbench-poll",realModelReasoning:false,projectId,taskId,reference:fixture.reference,revisedWorldVersionId:revised.version_id,initial:idle,memberCheckId:memberCheckResult.check.check_id,memberCheckResult,initialReviewerExecutionCount:1,coordinatorDelegated,originPollObservationMs:32_000,syncFailureInjected:Boolean(faultPrefix),faultMarker,delivered,final,observedTurns,business,dedupObservationMs:32_000,externalMutation:"WorkbenchService.revise via Python; no Oleafly IPC kick"},null,2));
+    writeFileSync(testInfo.outputPath("checks.json"),JSON.stringify({mode:"scripted-provider-native-workbench",realModelReasoning:false,projectId,taskId,reference:fixture.reference,revisedWorldVersionId:revised.version_id,desktopWorldVersionId:committed.version_id,pollEventAt:polledAt,desktopEventAt:ruleEvent(afterCommit, committed.version_id)?.createdAt,initial:idle,memberCheckId:memberCheckResult.check.check_id,memberCheckResult,initialReviewerExecutionCount:1,coordinatorDelegated,originPollObservationMs:32_000,syncFailureInjected:Boolean(faultPrefix),faultMarker,delivered,afterCommit,final,observedTurns,business,dedupObservationMs:32_000,externalMutation:"WorkbenchService.revise via Python; no Oleafly IPC kick"},null,2));
   } finally { await server.close(); }
 });

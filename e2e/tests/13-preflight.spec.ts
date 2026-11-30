@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import type { CompileContext, Finding, PdfFacts } from "../../packages/preflight/src/types";
 import { test, expect } from "../fixtures";
 import {
   compileAndProbe,
@@ -7,6 +9,29 @@ import {
   openRailTab,
   setEditorContent,
 } from "../helpers";
+
+test("desktop compile rules match the shared CLI fixtures through native IPC", async ({ tauriPage }) => {
+  const root = "crates/oleafly-preflight/tests/fixtures";
+  const cases: { name: string; compile?: CompileContext; pdf?: PdfFacts }[] = JSON.parse(
+    readFileSync(`${root}/cases/compile-rules.json`, "utf8"),
+  );
+  const expected: Record<string, Finding[]> = JSON.parse(
+    readFileSync(`${root}/expected/compile-rules.json`, "utf8"),
+  );
+  const inputs = cases.map(({ compile, pdf }) => ({
+    compile: compile ?? { status: "idle", log: "" },
+    pages: pdf?.pages ?? [],
+  }));
+  const actual = await tauriPage.evaluate<Finding[][]>(
+    `import("/src/lib/tauri.ts").then(({ preflightCompileFindings }) => Promise.all(
+      ${JSON.stringify(inputs)}.map(({ compile, pages }) => preflightCompileFindings(compile, pages))
+    ))`,
+  );
+  expect(actual).toHaveLength(Object.keys(expected).length);
+  for (const [index, { name }] of cases.entries()) {
+    expect(actual[index], name).toEqual(expected[name]);
+  }
+});
 
 test("preflight categories render and a single check runs independently", async ({
   tauriPage,

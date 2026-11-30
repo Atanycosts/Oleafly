@@ -5,7 +5,12 @@ from pathlib import PureWindowsPath
 
 import pytest
 
-from research_file_workbench.common.sqlite import sqlite_file_uri
+from research_file_workbench.common.sqlite import (
+    journal_committed,
+    journal_transaction,
+    sqlite_file_uri,
+    track_journal_commits,
+)
 
 
 @pytest.mark.parametrize(
@@ -45,3 +50,31 @@ def test_sqlite_readonly_uri_rejects_writes(tmp_path):
         assert connection.execute("SELECT value FROM retained").fetchone() == ("kept",)
         with pytest.raises(sqlite3.OperationalError, match="readonly"):
             connection.execute("INSERT INTO retained VALUES ('rejected')")
+
+
+def test_journal_receipt_follows_commit_and_does_not_leak_between_requests():
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("CREATE TABLE world (id INTEGER PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE rule (world_id INTEGER REFERENCES world(id) "
+            "DEFERRABLE INITIALLY DEFERRED)"
+        )
+        with track_journal_commits():
+            with pytest.raises(sqlite3.IntegrityError), journal_transaction(connection):
+                connection.execute("INSERT INTO rule VALUES (1)")
+                assert not journal_committed()
+            assert not journal_committed()
+            assert connection.execute("SELECT COUNT(*) FROM rule").fetchone() == (0,)
+            with journal_transaction(connection):
+                connection.execute("INSERT INTO world VALUES (1)")
+                assert not journal_committed()
+            assert journal_committed()
+        with track_journal_commits():
+            with journal_transaction(connection):
+                connection.execute("INSERT OR IGNORE INTO world VALUES (1)")
+            assert not journal_committed()
+        assert not journal_committed()
+    finally:
+        connection.close()

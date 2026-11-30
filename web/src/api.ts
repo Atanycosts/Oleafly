@@ -43,7 +43,7 @@ export interface WebProjectDetail {
   role: CollabProjectRole;
   files: WebFile[];
   features: WebFeatures;
-  people: WebPerson[];
+  members: WebPerson[];
 }
 
 export interface WebText {
@@ -116,11 +116,10 @@ export function parseProjectDetail(value: unknown, projectId: string): WebProjec
   const summary = parseSummary(raw.project) ?? { projectId, title: "", owner: null, role: "unknown" };
   const role = raw.role === undefined ? summary.role : parseRole(raw.role);
   const files = Array.isArray(raw.files) ? raw.files.map(parseFile).filter((file): file is WebFile => file !== null) : [];
-  const peopleSource = Array.isArray(raw.people) ? raw.people : Array.isArray(raw.members) ? raw.members : [];
-  const people = peopleSource
-    .map((entry: unknown) => parsePerson(record(entry).person ?? entry))
-    .filter((person): person is WebPerson => person !== null);
-  return { project: { ...summary, role }, role, files, features: parseFeatures(raw.features), people };
+  const members = Array.isArray(raw.members)
+    ? raw.members.map(parsePerson).filter((person): person is WebPerson => person !== null)
+    : [];
+  return { project: { ...summary, role }, role, files, features: parseFeatures(raw.features), members };
 }
 
 async function failure(response: Response): Promise<ApiError> {

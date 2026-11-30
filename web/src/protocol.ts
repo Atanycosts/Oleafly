@@ -57,7 +57,7 @@ export type ServerFrame =
       role: CollabProjectRole;
       features: WebFeatures;
       files: WebFile[];
-      people: WebPerson[];
+      members: WebPerson[];
       compile: CompileSettings;
     }
   | { t: "opened"; fileId: string; rev: number; text: string; resumed: boolean | null }
@@ -317,7 +317,7 @@ function parseKnown(frame: Raw): ServerFrame | null {
         role: parseRole(frame.role),
         features: parseFeatures(frame.features),
         files: list(frame.files, parseFile),
-        people: list(frame.people ?? frame.members, parsePerson),
+        members: list(frame.members, parsePerson),
         compile: parseCompileSettings(frame.compile),
       };
     case "opened":

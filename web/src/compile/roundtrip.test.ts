@@ -71,7 +71,7 @@ async function opened() {
     openSyncTex: syncTexOpener(() => loadSyncTex(wasm)),
   });
   await controller.start();
-  socket.current.emit({ t: "hello", role: "owner", features: {}, files: FILES, compile: { main_doc: "f-main", engine: "latex" } });
+  socket.current.emit({ t: "hello", role: "owner", features: {}, files: FILES, members: [], compile: { main_doc: "f-main", engine: "latex" } });
   await vi.waitFor(() => expect(useWeb.getState().compile.ready).toBe(true));
   return { controller, server };
 }

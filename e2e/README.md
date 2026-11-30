@@ -101,6 +101,11 @@ OLEAFLY_E2E_APP_BINARY="$PWD/src-tauri/target/debug/bundle/macos/Oleafly.app/Con
 the packaged compilers beside that executable without using Rust or staging
 another set of compilers.
 
+The Bash runner puts disposable data and logs in its own ignored
+`.private/acceptance-runs/e2e.*` directory and removes that directory when it
+exits. It retains diagnostic output in `test-results/` and `e2e-artifacts/`;
+an explicitly reused data directory is never removed by the runner.
+
 Each run starts by deleting the e2e identifier's storage, so
 a local run begins as empty as a CI runner. Storage still survives the app
 restarts inside one run, just as it does inside a CI shard. In
@@ -322,7 +327,10 @@ It is enabled only when `OLEAFLY_REAL_DOCX` and its exact SHA-256 are supplied.
 The Microsoft cache sub-scenario is enabled separately with
 `OLEAFLY_DOCX_MICROSOFT_FONT_CACHE=1` and a local directory containing the exact
 `office-preview.pkg` and `eadengfontpack.exe` catalog archives. The runner verifies
-their hashes and seeds only the isolated archive cache. The test installs all four
+the isolated archive bytes against the catalog before launch. Keep one seed set;
+the runner uses APFS clones where available and temporary copies otherwise. It
+removes those run-local archives after the app stops and retains the hash receipt
+and test outputs. The test installs all four
 Microsoft families through Settings, Downloads, then checks that the Word surface
 does not download proprietary fonts, cache archives do not change, extraction
 receipts and native faces match, the same editor session refreshes, and the saved

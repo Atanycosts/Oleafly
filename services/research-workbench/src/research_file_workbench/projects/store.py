@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import cast
 
 from research_file_workbench.common.json_io import JsonObject
+from research_file_workbench.common.sqlite import note_journal_commit
 from research_file_workbench.projects import (
     artifact_records,
     author_decision_records,
@@ -76,19 +77,28 @@ class ProjectStore:
         provenance: JsonObject | None = None,
     ) -> JsonObject:
         """Atomically bind an immutable input after replay and expected-baseline checks."""
-        with connect_project(self.database_path) as connection, connection:
-            connection.execute("BEGIN IMMEDIATE")
-            return baseline_records.apply_baseline(
-                connection,
-                request,
-                source_bytes=source_bytes,
-                source_path=source_path,
-                confirmation_reason=confirmation_reason,
-                evidence=evidence,
-                reader_version=reader_version,
-                original_bytes=original_bytes,
-                provenance=provenance,
-            )
+        with connect_project(self.database_path) as connection:
+            before = connection.total_changes
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                result = baseline_records.apply_baseline(
+                    connection,
+                    request,
+                    source_bytes=source_bytes,
+                    source_path=source_path,
+                    confirmation_reason=confirmation_reason,
+                    evidence=evidence,
+                    reader_version=reader_version,
+                    original_bytes=original_bytes,
+                    provenance=provenance,
+                )
+            if (
+                request.expected_baseline_id is not None
+                and result["status"] == "APPLIED"
+                and connection.total_changes != before
+            ):
+                note_journal_commit()
+            return result
 
     def record_rejection(
         self, request: BaselineRequest, *, source_path: str, confirmation_reason: str, reason: str

@@ -181,7 +181,7 @@ export class ProjectController implements ProjectActions, EditorBridge {
         role: detail.role,
         features: detail.features,
         files: state.files.length > 0 ? state.files : detail.files,
-        people: mergePeople(state.people, [detail.project.owner, ...detail.people]),
+        people: mergePeople(state.people, [detail.project.owner, ...detail.members]),
       });
     } catch (error) {
       if (this.stopped) return;
@@ -701,7 +701,7 @@ export class ProjectController implements ProjectActions, EditorBridge {
           role: info.role,
           roleChanged: this.greeted && info.role !== state.role ? info.role : state.roleChanged,
           features: info.features,
-          people: mergePeople(state.people, info.people),
+          people: mergePeople(state.people, info.members),
           compileSettings: info.compile,
           ...(info.fresh ? { threads: {}, suggestions: {} } : {}),
         });

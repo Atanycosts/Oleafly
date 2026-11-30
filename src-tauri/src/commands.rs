@@ -1,3 +1,6 @@
+use oleafly_preflight::{
+    compile_rules::run_compile_rules, types::PdfPageFacts, CompileContext, Finding,
+};
 use tauri::ipc::Response;
 use tauri::{Manager, State};
 
@@ -62,6 +65,16 @@ pub fn display_homes() -> Vec<String> {
 #[tauri::command]
 pub fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+#[tauri::command]
+pub async fn preflight_compile_findings(
+    compile: CompileContext,
+    pages: Vec<PdfPageFacts>,
+) -> Result<Vec<Finding>, String> {
+    tauri::async_runtime::spawn_blocking(move || run_compile_rules(Some(&compile), &pages))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

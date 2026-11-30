@@ -87,7 +87,11 @@ fn golden_compile_rules() {
     run_suite("compile-rules", 15, |case| {
         let compile: Option<CompileContext> = parse_optional(case, "compile");
         let pdf: Option<PdfFacts> = parse_optional(case, "pdf");
-        findings(run_compile_rules(compile.as_ref(), pdf.as_ref()))
+        let pages = pdf
+            .as_ref()
+            .map(|facts| facts.pages.as_slice())
+            .unwrap_or_default();
+        findings(run_compile_rules(compile.as_ref(), pages))
     });
 }
 

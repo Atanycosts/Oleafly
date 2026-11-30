@@ -125,7 +125,7 @@ available. Source-only results are marked partial until a current PDF exists.
 ## Engineering anchors
 
 - `packages/preflight/src/engine.ts`: orchestration.
-- `packages/preflight/src/source-rules.ts`, `compile-rules.ts`,
+- `packages/preflight/src/source-rules.ts`,
   `submission-rules.ts`, `refs-rules.ts`, and `pdf-rules.ts`: rules.
 - `packages/preflight/src/profiles.ts`: declarative publication profiles.
 - `packages/preflight/src/pdf-text.ts` and `structure.ts`: output analysis.
@@ -133,6 +133,10 @@ available. Source-only results are marked partial until a current PDF exists.
 - `packages/preflight/src/tagging-status.ts`: the vendored compatibility data.
 - `packages/preflight/src/accessible-prep.ts`: tagged-export preparation.
 - `src/components/preflight/`: product surface.
-- `crates/oleafly-preflight/`: the same source rules in Rust, for `oleafly check`
-  and research tasks. Golden fixtures generated from `packages/preflight`
-  keep the two in step.
+- `crates/oleafly-preflight/src/compile_rules.rs`: the single implementation of
+  compile-log and mixed-page-size rules. The desktop sends its compiler verdict,
+  log and PDF.js page dimensions to Rust via `preflight_compile_findings`. The
+  CLI reads its own artifacts and only infers a verdict if the log has no build
+  result. The same compile-rule fixtures run through Rust and desktop IPC.
+- `crates/oleafly-preflight/`: the remaining Rust source checks for `oleafly check`
+  and research tasks. Shared golden fixtures check parity with the desktop source rules.

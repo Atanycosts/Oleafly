@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runRefsRules } from "@oleafly/preflight";
-import type { RefsContext } from "@oleafly/preflight";
+import type { Finding, RefsContext } from "@oleafly/preflight";
 import enCore from "@/i18n/locales/en/core.json" with { type: "json" };
 import { LATEX_ENGINE } from "@/lib/document-engine";
 import { useCompileStore } from "@/store/compile";
@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   extractForPreflight: vi.fn(),
   isCompileCheckpointCurrent: vi.fn(() => false),
   logError: vi.fn(),
+  preflightCompileFindings: vi.fn(),
   report: {
     findings: [],
     scores: { ats: 100, compile: 100, a11y: 100, refs: 100, submission: 100, privacy: 100 },
@@ -61,7 +62,7 @@ vi.mock("@/lib/log", () => ({ logError: mocks.logError }));
 
 vi.mock("@/lib/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/tauri")>();
-  return { ...actual, projectFileSizes: mocks.projectFileSizes };
+  return { ...actual, projectFileSizes: mocks.projectFileSizes, preflightCompileFindings: mocks.preflightCompileFindings };
 });
 
 import { preflightEngineFor, usePreflightStore } from "./preflight";
@@ -152,6 +153,7 @@ beforeEach(() => {
   mocks.extractForPreflight.mockReset();
   mocks.isCompileCheckpointCurrent.mockReset().mockReturnValue(false);
   mocks.logError.mockClear();
+  mocks.preflightCompileFindings.mockReset().mockResolvedValue([]);
   mocks.runPreflight.mockReset().mockReturnValue(mocks.report);
   mocks.projectFileSizes.mockReset().mockResolvedValue({});
 });
@@ -343,6 +345,15 @@ describe("preflight store", () => {
   it("assembles project-wide source, reference, asset, and compile context", async () => {
     seedProject();
     useCompileStore.setState({ status: "error", log: "Undefined control sequence" });
+    const findings: Finding[] = [{
+      id: "compile-failed",
+      severity: "error",
+      lens: "compile",
+      title: { key: "rules.compile-failed.title" },
+      detail: { key: "rules.compile-failed.detail" },
+      method: "compile-log",
+    }];
+    mocks.preflightCompileFindings.mockResolvedValue(findings);
 
     await usePreflightStore.getState().run();
 
@@ -350,12 +361,15 @@ describe("preflight store", () => {
       expect.stringContaining("documentclass"),
     );
     expect(mocks.runPreflight).toHaveBeenCalledOnce();
+    expect(mocks.preflightCompileFindings).toHaveBeenCalledExactlyOnceWith(
+      { status: "error", log: "Undefined control sequence" }, [],
+    );
     const input = mocks.runPreflight.mock.calls[0][0];
     expect(input).toMatchObject({
       source: "Text \\cite{alpha,beta}. % \\cite{ignored}",
       submissionProfile: "journal",
       anonymousReview: false,
-      compile: { status: "error", log: "Undefined control sequence" },
+      compile: { status: "error", findings },
       project: { mainFile: "main.tex" },
       engine: "bundled",
     });
@@ -751,11 +765,12 @@ describe("preflight store", () => {
 
     expect(mocks.detectSubmissionProfile).not.toHaveBeenCalled();
     expect(mocks.extractForPreflight).not.toHaveBeenCalled();
+    expect(mocks.preflightCompileFindings).not.toHaveBeenCalled();
     expect(mocks.runPreflight).toHaveBeenCalledWith(
       expect.objectContaining({
         submissionProfile: "acm",
         anonymousReview: true,
-        compile: { status: "idle", log: "" },
+        compile: { status: "idle", findings: [] },
       }),
     );
   });
@@ -775,7 +790,7 @@ describe("preflight store", () => {
         structureFailedPages: [],
       },
       struct: { tags: [] },
-      facts: { pageCount: 2 },
+      facts: { pages: [{ width: 612, height: 792, rotation: 0 }], pageCount: 2 },
     };
     mocks.isCompileCheckpointCurrent.mockReturnValue(true);
     mocks.extractForPreflight.mockResolvedValue(extraction);
@@ -789,6 +804,9 @@ describe("preflight store", () => {
     await usePreflightStore.getState().run();
 
     expect(mocks.extractForPreflight).toHaveBeenCalledWith(new Uint8Array([3, 4]));
+    expect(mocks.preflightCompileFindings).toHaveBeenCalledExactlyOnceWith(
+      { status: "success", log: "clean" }, extraction.facts.pages,
+    );
     expect(mocks.runPreflight).toHaveBeenCalledWith(
       expect.objectContaining({
         pages: extraction.pages,
@@ -797,7 +815,7 @@ describe("preflight store", () => {
         readerText: "Page one\nPage two",
         struct: extraction.struct,
         facts: extraction.facts,
-        compile: { status: "success", log: "clean" },
+        compile: { status: "success", findings: [] },
       }),
     );
     expect(usePreflightStore.getState()).toMatchObject({
@@ -819,6 +837,25 @@ describe("preflight store", () => {
 
     expect(mocks.runPreflight).not.toHaveBeenCalled();
     expect(usePreflightStore.getState()).toMatchObject({ report: null, running: false });
+  });
+
+  it.each(["project change", "reset"])("drops native findings that arrive after %s", async (change) => {
+    seedProject();
+    seedCurrentPdf();
+    let resolveFindings!: (findings: Finding[]) => void;
+    mocks.preflightCompileFindings.mockReturnValue(new Promise<Finding[]>((resolve) => {
+      resolveFindings = resolve;
+    }));
+
+    const run = usePreflightStore.getState().run();
+    await vi.waitFor(() => expect(mocks.preflightCompileFindings).toHaveBeenCalledOnce());
+    if (change === "project change") useFilesStore.setState({ projectId: "another-project" });
+    else usePreflightStore.getState().reset();
+    resolveFindings([]);
+    await run;
+
+    expect(mocks.runPreflight).not.toHaveBeenCalled();
+    expect(usePreflightStore.getState()).toMatchObject({ report: null, pageText: [], running: false });
   });
 
   it("clears the report and Reader for a different effective main document, not for a supporting tab", async () => {

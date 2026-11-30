@@ -205,7 +205,7 @@ function person(account: Account) {
   return { account_id: account.accountId, display_name: account.name, avatar_url: null, email: account.email, login: account.login };
 }
 
-function people(project: MockProject) {
+function membersOf(project: MockProject) {
   return [...project.roles.keys()]
     .map((id) => ACCOUNTS.find((account) => account.accountId === id))
     .filter((account): account is Account => account !== undefined)
@@ -489,7 +489,7 @@ function upgrade(request: IncomingMessage, socket: Duplex): void {
     role,
     features: { suggestions: true, chat: true, web: true },
     files: filesOf(project),
-    people: people(project),
+    members: membersOf(project),
     compile: project.compile,
   });
   peer.send({ t: "chat", messages: project.chatPage() });
@@ -659,7 +659,7 @@ const server = createServer((request, response) => {
     return;
   }
   if (!match[2]) {
-    json(response, 200, { project: summary(project, role), role, files: filesOf(project), features: { suggestions: true, chat: true }, members: people(project) });
+    json(response, 200, { project: summary(project, role), role, files: filesOf(project), features: { suggestions: true, chat: true }, members: membersOf(project) });
     return;
   }
   if (match[2] === "blobs") {

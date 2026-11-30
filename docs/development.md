@@ -383,6 +383,38 @@ when the machine has capacity. The CI workflow explicitly uses two compilation
 jobs on GitHub-hosted runners. This setting does not limit Rust test execution
 threads or frontend build memory.
 
+The root [`Cargo.toml`](../Cargo.toml) defines the `dev` and `test` profiles.
+Workspace crates keep incremental compilation and line tables for file and line
+numbers in backtraces. Non-workspace crates build without debug information or
+incremental state. These profiles do not change release builds.
+
+### Build directories and checkouts
+
+Keep one permanent development checkout. The workspace
+[Cargo configuration](../.cargo/config.toml) puts compiler output in
+`src-tauri/target` relative to each checkout. A short-lived worktree uses its own
+output directory, not the main checkout's `target` or a shared binary cache.
+Worktrees share the Cargo registry and Git download caches through the same
+`CARGO_HOME`. Put both the checkout and its `target` on APFS on macOS, not on an
+ExFAT volume. The macOS `pnpm tauri` launcher checks the checkout, the resolved
+target, and Cargo's intermediate build directory before starting `dev`, `build`,
+or `bundle`. Keep both Cargo output directories inside the owning checkout.
+
+Put new local acceptance runs under the checkout's ignored
+`.private/acceptance-runs/`, not beside the checkout. Keep exported deliverables,
+input hashes, and evidence there; retire temporary unpacks and build output once
+the retained artifact can be read back. Before removing a worktree, preserve any
+unmerged branch, tracked or untracked edits, and local acceptance data. Then
+remove it through Codex's worktree archival or `git worktree remove`, as
+appropriate; do not prune worktrees by age.
+
+For a cache reset, stop processes using the target and preserve any bundle you
+need to keep outside `target`. Run `cargo clean --profile dev` from the owning
+checkout to remove its dev and test outputs without dropping release outputs or
+the download cache. Run `cargo clean --dry-run --profile dev` to preview the
+scope. Compare allocated size with `du -sh src-tauri/target` and actual volume
+headroom with `df -h .`.
+
 The command-line adapter ships inside the desktop app and has a dedicated
 standalone release workflow. Cargo builds it locally as `oleaflyc`, because the
 desktop package already owns the name `oleafly` in this workspace. The shipped

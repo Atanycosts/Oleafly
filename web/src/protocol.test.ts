@@ -5,9 +5,12 @@ import { parseFeatures, parseRole, parseServerFrame } from "./protocol";
 import { abilitiesFor, canWithdraw, effectiveMode } from "./roles";
 
 const ALL = { comments: true, suggestions: true, chat: true };
+const MEMBER = { accountId: "u1", displayName: "Ana", login: "ana" };
+const PARSED_MEMBER = { accountId: "u1", name: "Ana", avatarUrl: null, login: "ana" };
+const LEGACY_MEMBER = { accountId: "old", displayName: "Old" };
 
 describe("parseServerFrame", () => {
-  it("reads hello with roles, features, files, people and compile settings", () => {
+  it("reads hello with roles, features, files, members and compile settings", () => {
     expect(
       parseServerFrame(
         JSON.stringify({
@@ -20,7 +23,8 @@ describe("parseServerFrame", () => {
             { fileId: "c", path: "sec", kind: "dir" },
             { path: "no-id.tex" },
           ],
-          people: [{ account_id: "u1", display_name: "Ana" }],
+          members: [MEMBER],
+          people: [LEGACY_MEMBER],
           compile: { main_doc: "a", engine: "latex", typst_reproducible: true },
         }),
       ),
@@ -33,9 +37,14 @@ describe("parseServerFrame", () => {
         { fileId: "b", path: "img.png", kind: "blob", blob: "h1" },
         { fileId: "c", path: "sec", kind: "dir", blob: null },
       ],
-      people: [{ accountId: "u1", name: "Ana", avatarUrl: null, login: null }],
+      members: [PARSED_MEMBER],
       compile: { main_doc: "a", engine: "latex" },
     });
+  });
+
+  it("does not get members from an old people field", () => {
+    expect(parseServerFrame(JSON.stringify({ t: "hello", role: "viewer", people: [LEGACY_MEMBER] })))
+      .toMatchObject({ t: "hello", members: [] });
   });
 
   it("reads compile settings frames and an older hello without them", () => {
@@ -212,13 +221,21 @@ describe("web api parsing", () => {
       parseProjects({ projects: [{ project_id: "p", title: "T", role: "viewer", owner: { account_id: "o", display_name: "O" } }] }),
     ).toEqual([{ projectId: "p", title: "T", role: "viewer", owner: { accountId: "o", name: "O", avatarUrl: null, login: null } }]);
     const detail = parseProjectDetail(
-      { project: { project_id: "p", title: "T" }, role: "commenter", files: [{ fileId: "a", path: "x.tex", kind: "text" }] },
+      {
+        project: { project_id: "p", title: "T" },
+        role: "commenter",
+        files: [{ fileId: "a", path: "x.tex", kind: "text" }],
+        members: [MEMBER],
+        people: [LEGACY_MEMBER],
+      },
       "p",
     );
     expect(detail.role).toBe("commenter");
     expect(detail.project.role).toBe("commenter");
     expect(detail.files).toHaveLength(1);
     expect(detail.features).toEqual(ALL);
+    expect(detail.members).toEqual([PARSED_MEMBER]);
+    expect(parseProjectDetail({ people: [LEGACY_MEMBER] }, "p").members).toEqual([]);
     expect(parseProjectDetail(null, "p").project.projectId).toBe("p");
   });
 

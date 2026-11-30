@@ -27,6 +27,13 @@ export interface StandardRef {
 
 export type PreflightEngine = "bundled" | "pdflatex" | "lualatex" | "xelatex" | "typst" | "unknown";
 
+export type CompileStatus = "idle" | "success" | "error" | "unavailable";
+
+export interface CompileContext {
+  readonly status: CompileStatus;
+  readonly log: string;
+}
+
 export type FindingMethod = "pdf-object-model" | "source-heuristic" | "compile-log" | "layout-heuristic";
 
 export interface Finding {

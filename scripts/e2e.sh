@@ -55,8 +55,10 @@ set -- "${PLAYWRIGHT_ARGS[@]}"
 source scripts/e2e-run-lock.sh
 source scripts/e2e-specs.sh
 acquire_e2e_lock
+trap release_e2e_lock EXIT
 
 APP_PID=""
+RUN_TMP=""
 LOG=""
 DATA_DIR=""
 LOG_STREAM_PID=""
@@ -157,11 +159,8 @@ cleanup() {
   if [[ -n "$DATA_DIR" ]] && [[ -f "$DATA_DIR/app.log" ]]; then
     mkdir -p test-results && cp "$DATA_DIR/app.log" test-results/user-app.log 2>/dev/null || true
   fi
-  if [[ -n "$DATA_DIR" && -z "${OLEAFLY_E2E_REUSE_DATA_DIR:-}" ]]; then
-    rm -rf "$DATA_DIR" 2>/dev/null || true
-  fi
-  if [[ -n "$LOG" ]]; then
-    rm -f "$LOG" 2>/dev/null || true
+  if [[ -n "$RUN_TMP" ]]; then
+    rm -rf "$RUN_TMP" 2>/dev/null || true
   fi
   release_e2e_lock
 }
@@ -171,8 +170,11 @@ trap 'exit 143' TERM
 
 bash scripts/ensure-e2e-sidecars.sh "$APP_BINARY"
 
-DATA_DIR="${OLEAFLY_E2E_REUSE_DATA_DIR:-$(mktemp -d /tmp/oleafly-e2e.XXXXXX)}"
-LOG="$(mktemp /tmp/oleafly-e2e-log.XXXXXX)"
+mkdir -p .private/acceptance-runs
+RUN_TMP="$(mktemp -d "$PWD/.private/acceptance-runs/e2e.XXXXXX")"
+DATA_DIR="${OLEAFLY_E2E_REUSE_DATA_DIR:-$RUN_TMP/data}"
+LOG="$RUN_TMP/app.log"
+: > "$LOG"
 reset_e2e_web_storage
 export OLEAFLY_DATA_DIR="$DATA_DIR"
 export OLEAFLY_PACKS_BASE_URL="${OLEAFLY_PACKS_BASE_URL:-http://127.0.0.1:38999}"
@@ -219,7 +221,8 @@ stop_heartbeat() {
 }
 
 SKIPPED_TOTAL=0
-SKIPPED_LIST="$(mktemp)"
+SKIPPED_LIST="$RUN_TMP/skipped.txt"
+: > "$SKIPPED_LIST"
 
 run_playwright() {
   local label="$1"
@@ -228,7 +231,7 @@ run_playwright() {
   start_heartbeat "$label"
   local status=0
   local captured
-  captured="$(mktemp)"
+  captured="$(mktemp "$RUN_TMP/playwright.XXXXXX")"
   # pipefail is set, so this still reports Playwright's status, not tee's.
   pnpm exec playwright test -c e2e/playwright.config.ts \
     "$@" 2>&1 | tee "$captured" || status=$?

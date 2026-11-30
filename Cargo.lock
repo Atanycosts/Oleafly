@@ -6170,6 +6170,7 @@ dependencies = [
  "oleafly-forge",
  "oleafly-history",
  "oleafly-online",
+ "oleafly-preflight",
  "oleafly-research",
  "oleafly-s3",
  "oleafly-sandbox",

@@ -10,7 +10,7 @@ const DETAIL: WebProjectDetail = {
   role: "owner",
   files: [],
   features: { comments: true, suggestions: true, chat: true },
-  people: [{ accountId: "ana", name: "Ana", avatarUrl: null, login: "ana" }],
+  members: [{ accountId: "ana", name: "Ana", avatarUrl: null, login: "ana" }],
 };
 
 function fakeApi(project: WebApi["project"] = vi.fn(async () => DETAIL)): WebApi {
@@ -83,7 +83,7 @@ async function settle<T>(work: Promise<T>, answer: () => void): Promise<T> {
 describe("ProjectController", () => {
   beforeEach(() => sessionStorage.clear());
 
-  it("loads the project and opens the main file after hello", async () => {
+  it("loads the project, opens the main file and refreshes member names from hello", async () => {
     const context = await started("editor");
     const state = useWeb.getState();
     expect(state.title).toBe("Thesis");
@@ -97,6 +97,8 @@ describe("ProjectController", () => {
     await openMain(context);
     expect(useWeb.getState().loaded["f-main"]).toBe(true);
     expect(context.controller.sessionFor("main.tex")?.text()).toBe("Hello world");
+    context.server.current.emit(hello("editor", { members: [{ accountId: "bob", displayName: "Bob" }] }));
+    expect(useWeb.getState().people.bob?.name).toBe("Bob");
   });
 
   it("ends signed out or without access when the project cannot be read", async () => {

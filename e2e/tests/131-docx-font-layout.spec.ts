@@ -6,6 +6,7 @@ import { strToU8, unzipSync, zipSync } from "fflate";
 import type { TauriPage } from "@srsholmes/tauri-playwright";
 import type { DocxDocumentRead } from "../../packages/ai-tools/src/tools";
 import type { DocxRender } from "../../src/lib/docx-render";
+import type { JournalComponent, JournalWorld } from "../../src/lib/journal-workbench";
 import { test, expect } from "../fixtures";
 import { chooseDocxAction, createBlankProject, expectJournalPanelReady, openRailTab, openSettings } from "../helpers";
 import { placeWordCaret, readWordCaret } from "../helpers/word-workspace";
@@ -326,10 +327,30 @@ async function minimizeWord(page: Page) {
 
 async function selectFontWorld(page: Page, family: string) {
   await minimizeWord(page);
-  const world = await page.evaluate<{ version_id: string }>(`window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(m => m.journalRequest('/api/worlds', {
-    journal_id: 'controlled-font-' + ${scriptValue(family.toLowerCase())} + '-' + Date.now(), journal_name: 'Controlled exact font ' + ${scriptValue(family)}, article_type: 'research_article', stage: 'initial_submission', language: 'en',
-    sources: [{ name: 'controlled-font-guide.txt', kind: 'guide_text', content_base64: ${scriptValue(Buffer.from(`Body text must use ${family} font.`).toString("base64"))} }]
-  }))`);
+  const journalId = `controlled-font-${family.toLowerCase()}-${Date.now()}`;
+  const guide = `Body text must use ${family} font.`;
+  const component: JournalComponent = {
+    schema_version: "journal-rule-component-1.0.0",
+    component_id: "body-font",
+    component_version: "1.0.0",
+    applicability: {
+      journal_ids: [journalId], article_types: ["research_article"], stages: ["initial_submission"], languages: ["en"],
+      basis: "The controlled guide names the required body font.",
+    },
+    sources: [{ source_id: "guide", title: "Controlled font guide", locator: "line:1", quote: guide }],
+    rules: [{ property: "body_font_family", unit: "font_family", expected: family, source_refs: ["guide"] }],
+  };
+  const world = await page.evaluate<JournalWorld>(`window.__oleaflyE2EImport('/src/lib/journal-workbench.ts').then(async m => {
+    const base = await m.journalRequest('/api/worlds', ${scriptValue({
+      journal_id: journalId, journal_name: `Controlled exact font ${family}`, article_type: "research_article", stage: "initial_submission", language: "en",
+      sources: [{ name: "controlled-font-guide.txt", kind: "guide_text", content_base64: Buffer.from(guide).toString("base64") }],
+    })});
+    return m.journalRequest('/api/world-component', {
+      version_id: base.version_id, name: 'body-font.json',
+      content_base64: ${scriptValue(Buffer.from(JSON.stringify(component)).toString("base64"))},
+      decisions: ${scriptValue([{ property: "body_font_family", expected: family, reason: "Confirmed against the controlled guide." }])},
+    });
+  })`);
   await openRailTab(page, "Journal checks");
   await expectJournalPanelReady(page);
   await page.click('[aria-label="Refresh journal checks"]');
@@ -496,10 +517,10 @@ test("native DOCX uses byte-backed local fonts and preserves source formatting",
   await page.screenshot({ path: output("opened.png") });
   layoutChecks.push(await verifyTitleLayout(page, "opened"));
 
-  const snapshot = await live(page);
-  const sourceBefore = await baselineSource(page, snapshot);
-  expect(snapshot.document.dirty).toBe(false);
-  expect(snapshot.document.sourceSha256).toBe(hash(sourceBefore));
+  const beforeClose = await live(page);
+  const sourceBefore = await baselineSource(page, beforeClose);
+  expect(beforeClose.document.dirty).toBe(false);
+  expect(beforeClose.document.sourceSha256).toBe(hash(sourceBefore));
   const originalExport = output("no-change.docx");
   await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(originalExport)})`);
   await chooseDocxAction(page, "docx-download");
@@ -538,7 +559,11 @@ print('authored styles, font table, section, frame and font properties retained'
   await expect(page.locator(workingFontsPanel)).toHaveCount(0);
   await openFontsPanel(page);
   await waitFontsSettled(page);
-  expect((await live(page)).document.dirty).toBe(false);
+  const snapshot = await live(page);
+  expect(snapshot.document.sessionId).not.toBe(beforeClose.document.sessionId);
+  expect(snapshot.document.baselineId).toBe(beforeClose.document.baselineId);
+  expect(snapshot.document.dirty).toBe(false);
+  expect(hash(await baselineSource(page, snapshot))).toBe(hash(sourceBefore));
   expect((await editorState(page)).missingFamilies).toMatch(/宋体|SimSun/);
   layoutChecks.push(await verifyTitleLayout(page, "reopened"));
   expect(hash(await readFile(input!))).toBe(inputHash);
@@ -712,13 +737,16 @@ print('authored styles, font table, section, frame and font properties retained'
   expect(afterDirtyRefresh.document.dirty).toBe(true);
   expect(afterDirtyRefresh.paragraphs.map(item => item.text)).toEqual(dirty.paragraphs.map(item => item.text));
   expect(hash(await baselineSource(page, afterDirtyRefresh))).toBe(hash(beforeDirtyRefresh));
-  await page.evaluate(`(() => {
-    const button = Array.from(document.querySelectorAll('[data-testid="docx-editor-surface"] button')).find(item => (item.getAttribute('aria-label') ?? '').startsWith('Undo'));
-    if (!button || button.disabled) throw new Error('Undo is unavailable after font refresh');
-    button.click();
-  })()`);
-  await expect.poll(() => live(page).then(value => value.paragraphs.some(item => item.text.includes("FONT SAVE CHECK")))).toBe(false);
-  await expect.poll(() => live(page).then(value => value.document.dirty)).toBe(false);
+  const undo = page.getByTestId("word-formatting-toolbar").locator('button[aria-label="Undo (Mod+Z)"]');
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await expect.poll(() => live(page).then(value => value.paragraphs.map(item => item.text)))
+    .toEqual(reopenSnapshot.paragraphs.map(item => item.text));
+  const undone = await live(page);
+  expect(undone.document.sessionId).toBe(dirty.document.sessionId);
+  expect(undone.document.sessionRevision).toBeGreaterThan(dirty.document.sessionRevision);
+  expect(undone.document.savedRevision).toBe(dirty.document.savedRevision);
+  expect(hash(await baselineSource(page, undone))).toBe(hash(beforeDirtyRefresh));
 
   const savedEdit = await applyPlainTextEdit(page, " FONT SAVE CHECK");
   expect(savedEdit).toEqual(edited);

@@ -14,9 +14,10 @@ use std::process::Stdio;
 use tauri::{Manager, State};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
-const HTTP_CONTRACT_VERSION: &str = "journal-http-1.20.0";
+const HTTP_CONTRACT_VERSION: &str = "journal-http-1.21.0";
+const JOURNAL_COMMIT_HEADER: &str = "X-RFW-Journal-Commit";
 const BUNDLED_ENGINE_DIRECTORY: &str = "resources/research-workbench";
 const BUNDLED_ENGINE_NAME: &str = if cfg!(windows) {
     "rfw-workbench.exe"
@@ -28,6 +29,7 @@ const BUNDLED_ENGINE_NAME: &str = if cfg!(windows) {
 pub struct JournalWorkbenchState(
     pub(crate) Mutex<Option<Session>>,
     std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    Notify,
 );
 
 pub(crate) struct Session {
@@ -252,7 +254,7 @@ pub(crate) async fn request(
     path: &str,
     payload: Option<Value>,
 ) -> Result<Value, String> {
-    let (status, body) = request_response(session, path, payload).await?;
+    let (status, body, _) = request_response(session, path, payload).await?;
     response_body(status, body)
 }
 
@@ -260,7 +262,7 @@ async fn request_response(
     session: &Session,
     path: &str,
     payload: Option<Value>,
-) -> Result<(reqwest::StatusCode, Value), String> {
+) -> Result<(reqwest::StatusCode, Value, bool), String> {
     if !path.starts_with("/api/") {
         return Err("Choose a Workbench API operation.".into());
     }
@@ -281,8 +283,12 @@ async fn request_response(
         .await
         .map_err(|error| format!("Workbench request failed: {error}"))?;
     let status = response.status();
+    let committed = response
+        .headers()
+        .get(JOURNAL_COMMIT_HEADER)
+        .is_some_and(|value| value == "1");
     let body: Value = response.json().await.map_err(|error| error.to_string())?;
-    Ok((status, body))
+    Ok((status, body, committed))
 }
 
 fn response_body(status: reqwest::StatusCode, body: Value) -> Result<Value, String> {
@@ -310,7 +316,7 @@ pub(crate) async fn request_docx_baseline(
         .as_str()
         .ok_or("The fixed DOCX save needs a request ID.")?
         .to_string();
-    let (status, body) = request_response(session, "/api/baseline", Some(payload)).await?;
+    let (status, body, _) = request_response(session, "/api/baseline", Some(payload)).await?;
     docx_baseline_response(status, body, &request_id)
 }
 
@@ -346,6 +352,11 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(HTTP_CONTRACT_VERSION, contract["method_versions"]["http"]);
+        assert_eq!(
+            JOURNAL_COMMIT_HEADER,
+            contract["http"]["journal_commit"]["response_header"]
+        );
+        assert_eq!("1", contract["http"]["journal_commit"]["value"]);
     }
 
     #[test]
@@ -513,7 +524,6 @@ pub async fn journal_workbench_connect(
 
 #[tauri::command]
 pub async fn journal_workbench_request(
-    app: tauri::AppHandle,
     state: State<'_, JournalWorkbenchState>,
     path: String,
     payload: Option<Value>,
@@ -528,20 +538,11 @@ pub async fn journal_workbench_request(
         *current = None;
         return Err(format!("Workbench exited ({status}). Reconnect to continue.").into());
     }
-    let changed =
-        payload.is_some() && !matches!(path.as_str(), "/api/docx-query" | "/api/docx-normalize");
-    let (status, body) = request_response(session, &path, payload).await?;
+    let (status, body, committed) = request_response(session, &path, payload).await?;
     let result = ipc_response_body(status, body)?;
     drop(current);
-    if changed {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = reconcile_and_schedule(&app).await {
-                let _ = crate::project::append_app_log(format!(
-                    "Workbench committed; task synchronization remains pending: {error}"
-                ));
-            }
-        });
+    if committed {
+        state.2.notify_one();
     }
     Ok(result)
 }
@@ -823,11 +824,15 @@ fn start_reconciliation(
     }
     let app = app.clone();
     *worker = Some(tokio::spawn(async move {
+        let workbench = app.state::<JournalWorkbenchState>();
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_error = None;
         loop {
-            interval.tick().await;
+            tokio::select! {
+                _ = interval.tick() => {},
+                _ = workbench.2.notified() => {},
+            }
             let outcome = reconcile_and_schedule(&app).await;
             match outcome {
                 Ok(()) => last_error = None,

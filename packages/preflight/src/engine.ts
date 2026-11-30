@@ -1,4 +1,4 @@
-import type { CheckCoverage, Coverage, Finding, PdfExtractionStatus, PdfFacts, PositionedText, PreflightEngine, PreflightReport, ProjectContext } from "./types";
+import type { CheckCoverage, CompileStatus, Coverage, Finding, PdfExtractionStatus, PdfFacts, PositionedText, PreflightEngine, PreflightReport, ProjectContext } from "./types";
 import type { StructDoc } from "./structure";
 import { runSourceRules } from "./source-rules";
 import { runPdfRules } from "./pdf-rules";
@@ -6,7 +6,6 @@ import { verifyStructure } from "./structure";
 import { simulateAtsParse, atsParseFindings } from "./ats-parse";
 import { runRefsRules, type RefsContext } from "./refs-rules";
 import { computeScores } from "./score";
-import { runCompileRules, type CompileContext } from "./compile-rules";
 import { runSubmissionRules } from "./submission-rules";
 import { pdfUaCoverage, type PdfUaAvailability } from "./standards";
 import type { SubmissionProfileId } from "./profiles";
@@ -42,7 +41,7 @@ export interface PreflightInput {
   refs?: RefsContext;
   facts?: PdfFacts;
   project?: ProjectContext;
-  compile?: CompileContext;
+  compile?: { readonly status: CompileStatus; readonly findings: readonly Finding[] };
   submissionProfile?: SubmissionProfileId;
   anonymousReview?: boolean;
   engine?: PreflightEngine;
@@ -196,7 +195,7 @@ export function runPreflight({
     ...structureOnlyFindings(struct, extraction, meta),
     ...(atsParse ? atsParseFindings(atsParse, facts) : []),
     ...refsFindings,
-    ...runCompileRules(compile, facts),
+    ...(compile?.findings ?? []),
     ...(rules && project ? rules.submission(ruleInput, project) : []),
   ]);
 

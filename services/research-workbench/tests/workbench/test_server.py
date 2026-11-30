@@ -21,13 +21,14 @@ from research_file_workbench.journals.store import WorldStoreError
 from research_file_workbench.projects.models import BaselineConflictError
 from research_file_workbench.projects.render_service import register_render_bytes
 from research_file_workbench.projects.service import open_project
+from research_file_workbench.workbench.http_boundary import JOURNAL_COMMIT_HEADER
 from research_file_workbench.workbench.server import WorkbenchHttpServer
 from research_file_workbench.workbench.service import WorkbenchService
 from tests.journals.test_analysis import docx_bytes, template_bytes
 from tests.journals.test_components import component
 
 
-def _request(server: WorkbenchHttpServer, method: str, path: str, payload=None, token=None):
+def _response(server: WorkbenchHttpServer, method: str, path: str, payload=None, token=None):
     connection = HTTPConnection(*server.server_address, timeout=10)
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Accept": "application/json"}
@@ -39,7 +40,20 @@ def _request(server: WorkbenchHttpServer, method: str, path: str, payload=None, 
     response = connection.getresponse()
     content = response.read()
     connection.close()
-    return response.status, json.loads(content.decode("utf-8"))
+    return (
+        response.status,
+        json.loads(content.decode("utf-8")),
+        response.getheader(JOURNAL_COMMIT_HEADER),
+    )
+
+
+def _request(
+    server: WorkbenchHttpServer, method: str, path: str, payload=None, token=None, *, committed=None
+):
+    status, body, receipt = _response(server, method, path, payload, token)
+    if committed is not None:
+        assert receipt == ("1" if committed else None)
+    return status, body
 
 
 def _binary_request(server: WorkbenchHttpServer, path: str):
@@ -265,9 +279,11 @@ def test_source_page_preview_serves_pdf_and_refuses_invalid_targets(running_serv
 def test_http_user_flow_uses_display_name_and_actual_filename(running_server):
     _, session = _request(running_server, "GET", "/api/session")
     token = session["token"]
-    assert session["contract_version"] == "journal-http-1.20.0"
+    assert session["contract_version"] == "journal-http-1.21.0"
     assert len(session["asset_version"]) == 64
-    status, world = _request(running_server, "POST", "/api/worlds", _world_payload(), token)
+    status, world = _request(
+        running_server, "POST", "/api/worlds", _world_payload(), token, committed=True
+    )
     assert status == 200
     status, project = _request(
         running_server,
@@ -279,21 +295,21 @@ def test_http_user_flow_uses_display_name_and_actual_filename(running_server):
             "content_base64": base64.b64encode(template_bytes()).decode(),
         },
         token,
+        committed=False,
     )
     assert status == 200, project
     assert project["name"] == "中文论文展示名"
-    status, bound = _request(
-        running_server,
-        "POST",
-        "/api/bind",
-        {
-            "project_id": project["project_id"],
-            "world_version_id": world["version_id"],
-            "expected_binding_id": None,
-        },
-        token,
-    )
+    bind = {
+        "project_id": project["project_id"],
+        "world_version_id": world["version_id"],
+        "expected_binding_id": None,
+    }
+    status, bound = _request(running_server, "POST", "/api/bind", bind, token, committed=True)
     assert status == 200, bound
+    assert _request(running_server, "POST", "/api/bind", bind, token, committed=False) == (
+        200,
+        bound,
+    )
     status, check = _request(
         running_server,
         "POST",
@@ -302,14 +318,62 @@ def test_http_user_flow_uses_display_name_and_actual_filename(running_server):
             "project_id": project["project_id"],
         },
         token,
+        committed=True,
     )
     assert status == 200, check
     assert check["summary"]["observed_match"] == 7
     assert check["world"]["journal_name"] == "Test Journal"
-    _, state = _request(running_server, "GET", "/api/state")
+    _, state = _request(running_server, "GET", "/api/state", committed=False)
     assert state["worlds"][0]["journal_name"] == "Test Journal"
     assert "name" not in state["worlds"][0]
     assert state["projects"][0]["latest_check"]["check_id"] == check["check_id"]
+
+
+def test_journal_commit_receipt_does_not_mark_applied_baseline_replay_or_refusal(running_server):
+    token, _, project, _ = _create_check_flow(running_server)
+    payload = {
+        "project_id": project["project_id"],
+        "expected_baseline_id": project["baseline_id"],
+        "filename": "revision.docx",
+        "reason": "Save the updated manuscript.",
+        "request_id": "fixed-save",
+        "content_base64": base64.b64encode(template_bytes()).decode(),
+    }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(_response, running_server, "POST", "/api/baseline", payload, token)
+        second = pool.submit(_response, running_server, "POST", "/api/baseline", payload, token)
+        status, saved, receipt = first.result()
+        retry_status, retry_result, retry_receipt = second.result()
+        assert (retry_status, retry_result) == (status, saved)
+        assert {receipt, retry_receipt} == {"1", None}
+    assert status == 200 and saved["status"] == "APPLIED"
+    assert _request(running_server, "POST", "/api/baseline", payload, token, committed=False) == (
+        200,
+        saved,
+    )
+    status, refused = _request(
+        running_server,
+        "POST",
+        "/api/baseline",
+        {**payload, "request_id": "stale-save"},
+        token,
+        committed=False,
+    )
+    assert status == 409 and refused["status"] == "BASELINE_CONFLICT"
+    status, updated = _request(
+        running_server,
+        "POST",
+        "/api/baseline",
+        {
+            **payload,
+            "request_id": "next-save",
+            "expected_baseline_id": saved["result_baseline_id"],
+        },
+        token,
+        committed=True,
+    )
+    assert status == 200 and updated["status"] == "APPLIED"
+    assert updated["result_baseline_id"] != saved["result_baseline_id"]
 
 
 def test_complex_object_addresses_round_trip_only_on_the_retained_baseline(running_server):
@@ -772,7 +836,9 @@ def test_component_import_retains_sources_decisions_and_binding(running_server):
             {"property": "columns", "expected": 1, "reason": "Use single column at initial review."}
         ],
     )
-    status, preview = _request(running_server, "POST", "/api/world-component", payload, token)
+    status, preview = _request(
+        running_server, "POST", "/api/world-component", payload, token, committed=False
+    )
     assert status == 200
     assert running_server.service.store.list_worlds() == before
     assert (
@@ -782,8 +848,13 @@ def test_component_import_retains_sources_decisions_and_binding(running_server):
         == "human_decision"
     )
     payload["preview"] = False
-    status, adopted = _request(running_server, "POST", "/api/world-component", payload, token)
+    status, adopted = _request(
+        running_server, "POST", "/api/world-component", payload, token, committed=True
+    )
     assert status == 200
+    assert _request(
+        running_server, "POST", "/api/world-component", payload, token, committed=False
+    ) == (200, adopted)
     assert adopted["version_id"] == preview["version_id"]
     assert len(adopted["sources"]) == len(world["sources"]) + 2
     assert running_server.service.store.get_binding(project["project_id"]) == original_binding

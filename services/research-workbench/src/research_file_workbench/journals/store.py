@@ -15,7 +15,7 @@ from research_file_workbench.common.json_io import (
     decode_json_object,
     encode_json_object,
 )
-from research_file_workbench.common.sqlite import sqlite_file_uri
+from research_file_workbench.common.sqlite import journal_transaction, sqlite_file_uri
 from research_file_workbench.journals.store_bindings import (
     bind_project as bind_project_record,
 )
@@ -219,7 +219,7 @@ class WorldStore:
         self, world: JsonObject, sources: dict[str, bytes], *, refresh_of: str | None = None
     ) -> JsonObject:
         """Atomically retain source bytes and an immutable world."""
-        with self._connection() as connection, connection:
+        with self._connection() as connection, journal_transaction(connection):
             connection.execute("BEGIN IMMEDIATE")
             if refresh_of is None:
                 return save_world_record(connection, world, sources)
@@ -298,7 +298,7 @@ class WorldStore:
         surface: str,
     ) -> JsonObject:
         """Compare and switch a project's immutable world binding atomically."""
-        with self._connection() as connection, connection:
+        with self._connection() as connection, journal_transaction(connection):
             connection.execute("BEGIN IMMEDIATE")
             return bind_project_record(
                 connection,
@@ -323,7 +323,7 @@ class WorldStore:
 
     def save_check(self, check: JsonObject) -> JsonObject:
         """Retain an immutable check while its exact project binding is current."""
-        with self._connection() as connection, connection:
+        with self._connection() as connection, journal_transaction(connection):
             connection.execute("BEGIN IMMEDIATE")
             return save_check_record(connection, check)
 
@@ -355,7 +355,7 @@ class WorldStore:
         self, check_id: str, rule_id: str, action: str, note: str, actor_id: str, *, surface: str
     ) -> JsonObject:
         """Append an operator note or deferral while preserving the original verdict."""
-        with self._connection() as connection, connection:
+        with self._connection() as connection, journal_transaction(connection):
             connection.execute("BEGIN IMMEDIATE")
             return record_disposition_record(
                 connection, check_id, rule_id, action, note, actor_id, surface=surface

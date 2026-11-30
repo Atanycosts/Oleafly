@@ -15,6 +15,7 @@ import {
   extractEmail,
   extractPhoneNumber,
   extractTypstTemplates,
+  type Finding,
   looksLikeResumeSource,
   maskComments,
   matchResumeSectionHeading,
@@ -24,7 +25,6 @@ import {
   type ProjectContext,
   type RefsContext,
   requestsTaggedPdf,
-  runCompileRules,
   runPreflight,
   runRefsRules,
   runSourceRules,
@@ -41,7 +41,7 @@ import {
 import { parseEntry } from "@/lib/citation/bibtex";
 import { hayagrivaKeys, looksLikeHayagriva } from "@/lib/citation/hayagriva";
 import { resolveTypstPath, typstVersionAtLeast } from "../../../../packages/preflight/src/typst-scan";
-import { expectGolden, normalizeFindings, PREFLIGHT_FIXTURES, readCases } from "./support";
+import { expectGolden, normalizeFindings, PREFLIGHT_FIXTURES, readCases, readJson } from "./support";
 
 type Case = { name: string } & Record<string, unknown>;
 
@@ -112,12 +112,13 @@ function helper(testCase: Case): unknown {
   }
 }
 
-function engineOutput(input: Record<string, unknown>) {
-  const preflightInput = {
-    ...input,
+function engineOutput(input: Omit<PreflightInput, "compile"> & { compile?: CompileContext }, findings: Finding[]) {
+  const { compile, ...sourceInput } = input;
+  const report = runPreflight({
+    ...sourceInput,
     ...(input.sourceProfile === "typst" ? { sourceRules: TYPST_SOURCE_RULES } : {}),
-  } as PreflightInput;
-  const report = runPreflight(preflightInput);
+    ...(compile || findings.length ? { compile: { status: compile?.status ?? "idle", findings } } : {}),
+  });
   return {
     findings: normalizeFindings(report.findings),
     scores: report.scores,
@@ -150,10 +151,6 @@ const SUITES: [string, (testCase: Case) => unknown][] = [
   ],
   ["submission-rules", (c) => normalizeFindings(runSubmissionRules(submissionInput(c)))],
   [
-    "compile-rules",
-    (c) => normalizeFindings(runCompileRules(c.compile as CompileContext | undefined, c.pdf as PdfFacts | undefined)),
-  ],
-  [
     "typst-source-rules",
     (c) => normalizeFindings(runTypstSourceRules(c.text as string, c.version ? { version: c.version as string } : {})),
   ],
@@ -172,11 +169,18 @@ const SUITES: [string, (testCase: Case) => unknown][] = [
   ],
   ["typst-submission-rules", (c) => normalizeFindings(runTypstSubmissionRules(submissionInput(c)))],
   ["helpers", helper],
-  ["engine", (c) => engineOutput(c.input as Record<string, unknown>)],
 ];
 
 describe("preflight case goldens", () => {
   it.each(SUITES)("%s matches the committed golden", (suite, run) => {
     golden(suite, run);
+  });
+
+  it("assembles the engine report with the expected native compile findings", () => {
+    const reports = readJson<Record<string, { findings: Finding[] }>>(expected("engine"));
+    golden("engine", (testCase) => engineOutput(
+      testCase.input as Omit<PreflightInput, "compile"> & { compile?: CompileContext },
+      reports[testCase.name].findings.filter((finding) => finding.method === "compile-log"),
+    ));
   });
 });

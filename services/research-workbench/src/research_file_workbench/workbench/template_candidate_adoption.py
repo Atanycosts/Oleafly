@@ -13,7 +13,7 @@ from research_file_workbench.common.json_io import (
     decode_json_object,
     encode_json_object,
 )
-from research_file_workbench.common.sqlite import sqlite_file_uri
+from research_file_workbench.common.sqlite import journal_transaction, sqlite_file_uri
 from research_file_workbench.docx.reader import read_docx_bytes
 from research_file_workbench.docx.report import READER_VERSION
 from research_file_workbench.journals.models import (
@@ -150,7 +150,10 @@ def adopt_template_candidate(service: WorkbenchService, payload: JsonObject) -> 
         raise ValueError("候选包含无法解析的内容，请重新检查。")
     evidence = source_evidence(parsed)
 
-    with connect_project(target_root / DATABASE_NAME) as connection, connection:
+    with (
+        connect_project(target_root / DATABASE_NAME) as connection,
+        journal_transaction(connection),
+    ):
         _attach_candidate(connection, candidate_root)
         connection.execute("BEGIN IMMEDIATE")
 

@@ -7,7 +7,7 @@ use crate::msg;
 use crate::standards::annotate;
 use crate::text::{js_number_to_string, js_round, js_to_fixed, js_trim};
 use crate::types::{
-    Certainty, CompileContext, CompileStatus, Finding, FindingMethod, Lens, PdfFacts, Severity,
+    Certainty, CompileContext, CompileStatus, Finding, FindingMethod, Lens, PdfPageFacts, Severity,
 };
 
 fn finding(id: &str, severity: Severity, title: MessageRef, detail: MessageRef) -> Finding {
@@ -218,9 +218,9 @@ fn tagging_log_findings(log_lines: &[&str]) -> Vec<Finding> {
 }
 
 /// Page sizes rounded to 0.1 pt and printed like JavaScript numbers.
-pub fn distinct_page_sizes(pdf: &PdfFacts) -> Vec<String> {
+fn distinct_page_sizes(pages: &[PdfPageFacts]) -> Vec<String> {
     let mut sizes: Vec<String> = Vec::new();
-    for page in &pdf.pages {
+    for page in pages {
         let width = js_round(page.width * 10.0) / 10.0;
         let height = js_round(page.height * 10.0) / 10.0;
         let size = format!(
@@ -271,7 +271,7 @@ pub fn infer_compile_status(log: &str) -> CompileStatus {
     }
 }
 
-pub fn run_compile_rules(context: Option<&CompileContext>, pdf: Option<&PdfFacts>) -> Vec<Finding> {
+pub fn run_compile_rules(context: Option<&CompileContext>, pages: &[PdfPageFacts]) -> Vec<Finding> {
     let mut out = Vec::new();
     let log = context.map(|context| context.log.as_str()).unwrap_or("");
     let log_lines: Vec<&str> = log.split('\n').collect();
@@ -365,20 +365,18 @@ pub fn run_compile_rules(context: Option<&CompileContext>, pdf: Option<&PdfFacts
         ));
     }
 
-    if let Some(pdf) = pdf {
-        let sizes = distinct_page_sizes(pdf);
-        if sizes.len() > 1 {
-            out.push(finding(
-                "compile-mixed-page-sizes",
-                Severity::Warning,
-                message("rules.compile-mixed-page-sizes.title"),
-                msg!(
-                    "rules.compile-mixed-page-sizes.detail",
-                    "count" => sizes.len(),
-                    "sizes" => sizes.join(", ")
-                ),
-            ));
-        }
+    let sizes = distinct_page_sizes(pages);
+    if sizes.len() > 1 {
+        out.push(finding(
+            "compile-mixed-page-sizes",
+            Severity::Warning,
+            message("rules.compile-mixed-page-sizes.title"),
+            msg!(
+                "rules.compile-mixed-page-sizes.detail",
+                "count" => sizes.len(),
+                "sizes" => sizes.join(", ")
+            ),
+        ));
     }
 
     out.extend(tagging_log_findings(&log_lines));
@@ -389,7 +387,6 @@ pub fn run_compile_rules(context: Option<&CompileContext>, pdf: Option<&PdfFacts
 mod tests {
     use super::*;
     use crate::messages::ParamValue;
-    use crate::types::PdfPageFacts;
 
     fn log(text: &str) -> CompileContext {
         CompileContext {
@@ -435,7 +432,7 @@ mod tests {
 
     #[test]
     fn overfull_width_of_ten_points_is_an_error() {
-        let found = run_compile_rules(Some(&log("Overfull \\hbox (10.0pt too wide)")), None);
+        let found = run_compile_rules(Some(&log("Overfull \\hbox (10.0pt too wide)")), &[]);
         let overfull = found
             .iter()
             .find(|f| f.id == "compile-overfull-box")
@@ -445,7 +442,7 @@ mod tests {
             overfull.detail.params["width"],
             ParamValue::Text("10.0".into())
         );
-        let narrow = run_compile_rules(Some(&log("Overfull \\hbox (9.9pt too wide)")), None);
+        let narrow = run_compile_rules(Some(&log("Overfull \\hbox (9.9pt too wide)")), &[]);
         assert_eq!(narrow[0].severity, Severity::Warning);
     }
 
@@ -456,22 +453,8 @@ mod tests {
             height,
             rotation: 0,
         };
-        let facts = PdfFacts {
-            version: Some("1.7".into()),
-            page_count: 2,
-            pages: vec![page(612.0, 792.0), page(595.276, 841.89)],
-            outline_count: 0,
-            link_count: 0,
-            attachment_count: 0,
-            form_field_count: 0,
-            restricted: Some(false),
-            author: None,
-            creator: None,
-            producer: None,
-            fonts: Vec::new(),
-        };
         assert_eq!(
-            distinct_page_sizes(&facts),
+            distinct_page_sizes(&[page(612.0, 792.0), page(595.276, 841.89)]),
             vec!["612 × 792", "595.3 × 841.9"]
         );
     }
@@ -479,12 +462,33 @@ mod tests {
     #[test]
     fn tagging_status_report_lists_blocking_files() {
         let text = "Status report of the tagging support\n article.cls is compatible\n1. Unsupported:\n foo.sty\n5. Unknown:\n bar.sty\nEnd of status report";
-        let found = run_compile_rules(Some(&log(text)), None);
+        let found = run_compile_rules(Some(&log(text)), &[]);
         let status = found
             .iter()
             .find(|f| f.id == "output-tagging-status")
             .unwrap();
         assert_eq!(status.title.params["count"], ParamValue::Int(2));
         assert_eq!(status.detail_parts.as_ref().map(Vec::len), Some(3));
+    }
+
+    #[test]
+    fn parses_supported_files_and_names_an_unsupported_class() {
+        let text = "Status report of the tagging support\n beamer.cls is unsupported\n3. Partially compatible\n hyperref.sty\n4. Compatible\n booktabs.sty\nEnd of status report";
+        let report = parse_tagging_status_report(&text.lines().collect::<Vec<_>>()).unwrap();
+        let status = run_compile_rules(Some(&log(text)), &[]).remove(0);
+        assert_eq!(report.partial, ["hyperref.sty"]);
+        assert_eq!(report.compatible, ["booktabs.sty"]);
+        assert_eq!(
+            status.detail_parts.unwrap()[0],
+            msg!("rules.output-tagging-status.partClass", "name" => "beamer.cls", "status" => "unsupported")
+        );
+    }
+
+    #[test]
+    fn stays_quiet_when_only_partial_packages_are_listed_or_the_report_is_absent() {
+        let text = "Status report of the tagging support\n article.cls is compatible\n3. Partially compatible\n hyperref.sty\nEnd of status report";
+        assert!(run_compile_rules(Some(&log(text)), &[]).is_empty());
+        assert!(parse_tagging_status_report(&["A normal log line"]).is_none());
+        assert!(run_compile_rules(Some(&log("A normal log line")), &[]).is_empty());
     }
 }

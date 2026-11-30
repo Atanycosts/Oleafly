@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlparse
 
 from research_file_workbench.common.json_io import JsonDocumentError
+from research_file_workbench.common.sqlite import journal_committed, track_journal_commits
 from research_file_workbench.docx.models import DocxReadError
 from research_file_workbench.docx.normalization import (
     DocxNormalizationError,
@@ -26,6 +27,7 @@ from research_file_workbench.projects.render_service import (
 from research_file_workbench.workbench.get_routes import handle_api_get
 from research_file_workbench.workbench.http_boundary import (
     HTTP_CONTRACT_VERSION,
+    JOURNAL_COMMIT_HEADER,
     REQUEST_TIMEOUT_SECONDS,
     RequestError,
     SessionError,
@@ -105,6 +107,10 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             self._error(exc)
 
     def do_POST(self) -> None:  # noqa: N802
+        with track_journal_commits():
+            self._handle_post()
+
+    def _handle_post(self) -> None:
         template_transition = False
         try:
             self._require_local_origin()
@@ -552,6 +558,8 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(content)))
         if allow is not None:
             self.send_header("Allow", allow)
+        if status == HTTPStatus.OK and journal_committed():
+            self.send_header(JOURNAL_COMMIT_HEADER, "1")
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(

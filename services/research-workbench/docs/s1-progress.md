@@ -15,6 +15,14 @@ shell. The old root retains only existing `var/` data and a migration pointer; d
 paths and manuscript records were not rewritten. Use `pnpm workbench:setup` from
 the Oleafly root and this service's `.venv` for development.
 
+The [HTTP contract](../contracts/journals/world-contract.json) now reports a new
+journal commit separately from its response body. A component preview, an exact
+replay, and a rolled-back transaction do not produce a receipt. Ruff format, Ruff
+lint, mypy, and the portable Python suite passed (1,327 passed, 33 environment
+skips, five existing PyMuPDF/SWIG warnings). The packaged engine passed readiness
+and two-instance isolation. The native subscription test verified both receipt
+and polling paths with a scripted provider.
+
 On 2026-11-22 the Apple Silicon desktop boundary gained a self-contained engine. The normal Tauri
 release build stages a PyInstaller onedir executable below the application resources; packaged
 builds start only that executable and ignore environment, saved Python settings, system Python and

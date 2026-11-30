@@ -8,7 +8,6 @@ export * from "./engine";
 export * from "./doc-type";
 export * from "./score";
 export * from "./profiles";
-export * from "./compile-rules";
 export * from "./submission-rules";
 export * from "./structure";
 export * from "./mask";

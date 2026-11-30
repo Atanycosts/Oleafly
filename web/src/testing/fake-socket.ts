@@ -85,5 +85,5 @@ export const TEST_FILES = [
 ];
 
 export function hello(role = "owner", extra: Record<string, unknown> = {}) {
-  return { t: "hello", role, features: { suggestions: true, chat: true }, files: TEST_FILES, ...extra };
+  return { t: "hello", role, features: { suggestions: true, chat: true }, files: TEST_FILES, members: [], ...extra };
 }

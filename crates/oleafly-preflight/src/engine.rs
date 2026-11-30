@@ -238,7 +238,11 @@ pub fn run_preflight(input: &PreflightInput) -> PreflightReport {
         .unwrap_or_default();
     findings.extend(refs);
     findings.extend(jsre::with_scope("compile-rules", || {
-        run_compile_rules(input.compile, input.facts)
+        let pages = input
+            .facts
+            .map(|facts| facts.pages.as_slice())
+            .unwrap_or_default();
+        run_compile_rules(input.compile, pages)
     }));
     if let Some(project) = input.project {
         findings.extend(submission_findings(input, project));

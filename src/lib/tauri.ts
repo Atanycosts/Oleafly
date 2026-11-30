@@ -37,6 +37,7 @@ export interface McpRegistrySearchResult {
 export const mcpRegistrySearch = (request: McpRegistrySearchRequest) =>
   invoke<McpRegistrySearchResult>("mcp_registry_search", { request });
 import type { ApprovalMode } from "@oleafly/ai-tools";
+import type { CompileContext, Finding, PdfPageFacts } from "@oleafly/preflight";
 import type { SkillEntry } from "@/lib/skills";
 
 import type {
@@ -245,6 +246,9 @@ export const compileProject = (
     haltOnError,
     typstVariant,
   });
+
+export const preflightCompileFindings = (compile: CompileContext, pages: readonly PdfPageFacts[]) =>
+  invoke<Finding[]>("preflight_compile_findings", { compile, pages });
 
 export const checkpointList = (projectId: string) =>
   invoke<CheckpointSummary[]>("checkpoint_list", { projectId });

@@ -41,7 +41,7 @@ export interface HelloInfo {
   role: CollabProjectRole;
   features: WebFeatures;
   files: WebFile[];
-  people: WebPerson[];
+  members: WebPerson[];
   compile: CompileSettings;
 }
 
@@ -452,7 +452,7 @@ export class WebGateway {
       role: frame.role,
       features: frame.features,
       files: frame.files,
-      people: frame.people,
+      members: frame.members,
       compile: frame.compile,
     });
     this.resume();

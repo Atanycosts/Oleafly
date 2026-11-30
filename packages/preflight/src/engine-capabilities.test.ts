@@ -53,7 +53,7 @@ describe("engine-aware preflight", () => {
       engine: "typst",
       refs: typstRefs(),
       project: { mainFile: "main.typ", files: [{ path: "main.typ", content: main }, { path: "refs.bib" }] },
-      compile: { status: "success", log: "" },
+      compile: { status: "success", findings: [] },
       pages: [[{ str: "Paper", x: 10, y: 10, width: 20 }]],
       meta: { lang: "en", title: "Paper", tagged: true },
       facts: {

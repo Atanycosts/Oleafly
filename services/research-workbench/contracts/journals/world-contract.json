@@ -4,7 +4,7 @@
     "world_schema": "journal-world-1.1.0",
     "analyzer": "journal-world-analyzer-1.6.0",
     "checker": "journal-geometry-checker-1.2.0",
-    "http": "journal-http-1.20.0",
+    "http": "journal-http-1.21.0",
     "strict_docx_normalization": "strict-docx-normalization-1.0.0"
   },
   "scope": "journal_sources_and_selected_docx_template_comparison",
@@ -140,8 +140,13 @@
     "Disposition actions are note or defer and retain the original check verdict."
   ],
   "http": {
-    "contract_version": "journal-http-1.20.0",
+    "contract_version": "journal-http-1.21.0",
     "transport": "same_origin_json_on_ipv4_loopback_only",
+    "journal_commit": {
+      "response_header": "X-RFW-Journal-Commit",
+      "value": "1",
+      "semantics": "A successful POST carries this receipt only after it commits a new world, binding, check, disposition, or replacement manuscript baseline. Replays, previews, captured read receipts, and derived format/render artifacts alone do not emit it. The receipt does not schedule work; Oleafly reconciles retained facts and recovers missed receipts by polling."
+    },
     "session": {
       "route": "GET /api/session",
       "response_fields": [

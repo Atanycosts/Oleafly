@@ -4,6 +4,7 @@ import { describe, it } from "vitest";
 import {
   type CompileContext,
   detectSubmissionProfile,
+  type Finding,
   type PdfFacts,
   type PreflightEngine,
   type ProjectContext,
@@ -30,7 +31,6 @@ import {
 } from "./support";
 
 const MAX_TEXT_BYTES = 2_000_000;
-const MAX_LOG_BYTES = 4 * 1024 * 1024;
 const MAX_MEASURED_IMAGES = 256;
 
 interface FixtureCase {
@@ -110,10 +110,6 @@ function withImageSizes(root: string, project: ProjectContext): ProjectContext {
   };
 }
 
-function readLog(file: string): string {
-  return normalizeEndings(new TextDecoder().decode(fs.readFileSync(file).subarray(0, MAX_LOG_BYTES)));
-}
-
 function fixtureNames(): string[] {
   return fs
     .readdirSync(PROJECTS, { withFileTypes: true })
@@ -138,9 +134,10 @@ describe("preflight project goldens", () => {
       const mainText = texts[fixture.mainDocument] ?? "";
       const typst = testCase.sourceProfile === "typst";
       const project = typst ? withImageSizes(root, baseProject) : baseProject;
-      const compile = testCase.buildLog
-        ? { status: testCase.buildStatus ?? "success", log: readLog(path.join(root, testCase.buildLog)) }
-        : undefined;
+      const goldenPath = path.join(base, "expected", `${testCase.name}.json`);
+      const golden = readJson<{ report: { findings: Finding[] } }>(goldenPath);
+      const findings = golden.report.findings.filter((finding) => finding.method === "compile-log");
+      const status = testCase.buildLog ? testCase.buildStatus ?? "success" : "idle";
       const pdf = testCase.pdfFacts ? facts[testCase.pdfFacts] : undefined;
       if (testCase.pdfFacts && !pdf) throw new Error(`No PDF facts for ${testCase.pdfFacts}`);
       const profile = testCase.profile ?? detectSubmissionProfile(mainText);
@@ -151,13 +148,13 @@ describe("preflight project goldens", () => {
         ...(typst && testCase.typstVersion ? { typstVersion: testCase.typstVersion } : {}),
         refs,
         project,
-        ...(compile ? { compile } : {}),
+        compile: { status, findings },
         submissionProfile: profile,
         anonymousReview: testCase.anonymousReview,
         engine: testCase.engine,
         ...(pdf ? { facts: pdf } : {}),
       });
-      expectGolden(path.join(base, "expected", `${testCase.name}.json`), {
+      expectGolden(goldenPath, {
         profile,
         refs: testCase.sourceProfile === "none" ? null : refs,
         project: {

@@ -89,10 +89,11 @@ async fn a_socket_from_another_origin_or_without_a_session_is_refused() {
 }
 
 #[tokio::test]
-async fn the_hello_names_the_role_features_files_and_people_then_chat_output_and_presence() {
+async fn the_hello_names_the_role_features_files_and_members_then_chat_output_and_presence() {
     let (stage, shared, mut socket, _browser) = alice_in(ProjectRole::Editor).await;
     let hello = next_web(&mut socket).await.expect("hello");
     assert_eq!(hello["t"], "hello");
+    assert!(hello.get("people").is_none());
     assert_eq!(hello["role"], "editor");
     assert_eq!(
         hello["features"],

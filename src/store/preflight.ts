@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { CHECK_IDS, detectSubmissionProfile, runPreflight } from "@oleafly/preflight";
-import type { CheckId, PreflightEngine, PreflightReport, SubmissionProfileId } from "@oleafly/preflight";
-import type { DocumentEngineDescriptor, TexFlavor } from "@/lib/tauri";
+import type { PdfExtract } from "@oleafly/preflight/pdf-extract";
+import type { CheckId, CompileContext, PreflightEngine, PreflightReport, SubmissionProfileId } from "@oleafly/preflight";
+import { preflightCompileFindings, type DocumentEngineDescriptor, type TexFlavor } from "@/lib/tauri";
 import { buildProjectContext, buildRefsContext, type PreflightContextInput } from "@/lib/preflight-context";
 import { i18n } from "@/i18n";
 import { logError } from "@/lib/log";
@@ -40,7 +41,7 @@ function engineNotLoadedMessage(files: FilesState): string {
 
 function compileInputFor(compileState: ReturnType<typeof useCompileStore.getState>): {
   outputIsCurrent: boolean;
-  compile: { readonly status: "success" | "idle" | "error" | "unavailable"; readonly log: string };
+  compile: CompileContext;
 } {
   const outputIsCurrent = isCompileCheckpointCurrent(compileState.lastCompileCheckpoint);
   const settledStatus =
@@ -150,29 +151,34 @@ export const usePreflightStore = create<PreflightStore>((set, get) => ({
         refs,
         project: typst?.project ?? project,
         ...(typst ? { sourceRules: typst.sourceRules, typstVersion: typst.typstVersion } : {}),
-        compile,
         submissionProfile: submissionProfile ?? detectSubmissionProfile(profileSource),
         anonymousReview,
         engine,
       };
-      if (!bytes) {
-        set({ ...IDLE_RUN, report: runPreflight(common), pageText: [], showReader: false });
-        return;
+      let extracted: PdfExtract | undefined;
+      if (bytes) {
+        const { extractForPreflight } = await import("@oleafly/preflight/pdf-extract");
+        if (stale()) return;
+        extracted = await extractForPreflight(bytes);
+        if (stale()) return;
       }
-      const { extractForPreflight } = await import("@oleafly/preflight/pdf-extract");
-      if (stale()) return;
-      const extracted = await extractForPreflight(bytes);
+      const findings = compile.status === "idle" && !extracted
+        ? []
+        : await preflightCompileFindings(compile, extracted?.facts.pages ?? []);
       if (stale()) return;
       const report = runPreflight({
         ...common,
-        pages: extracted.pages,
-        meta: { lang: extracted.lang, title: extracted.title, tagged: extracted.tagged },
-        extraction: extracted.extraction,
-        readerText: extracted.pageText.join("\n"),
-        struct: extracted.struct,
-        facts: extracted.facts,
+        compile: { status: compile.status, findings },
+        ...(extracted ? {
+          pages: extracted.pages,
+          meta: { lang: extracted.lang, title: extracted.title, tagged: extracted.tagged },
+          extraction: extracted.extraction,
+          readerText: extracted.pageText.join("\n"),
+          struct: extracted.struct,
+          facts: extracted.facts,
+        } : {}),
       });
-      set({ ...IDLE_RUN, report, pageText: extracted.pageText });
+      set({ ...IDLE_RUN, report, pageText: extracted?.pageText ?? [], ...(!extracted ? { showReader: false } : {}) });
     } catch (e) {
       if (!stale()) set({ ...IDLE_RUN, error: String(e) });
       void logError("preflight", e);

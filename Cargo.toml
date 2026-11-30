@@ -6,6 +6,22 @@ resolver = "2"
 [workspace.dependencies]
 tempfile = "3.27"
 
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+incremental = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = true
+
+[profile.test.package."*"]
+debug = false
+incremental = false
+
 [profile.release]
 opt-level = "s"
 lto = true

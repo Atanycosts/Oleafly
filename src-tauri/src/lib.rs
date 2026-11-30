@@ -781,6 +781,7 @@ pub fn run() {
             updater::confirm_update_install,
             updater::settle_update_work,
             commands::compile_project,
+            commands::preflight_compile_findings,
             commands::cancel_compile,
             commands::clear_build_dir,
             commands::read_compiled_pdf,

@@ -1,8 +1,8 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
-import { access, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,12 +222,14 @@ const webStores = [
 ].map((path) => join(homedir(), path));
 const moves = [];
 const lifecycle = [];
+const seededArchives = [];
+const interruption = new AbortController();
 let app;
+let appClosed;
 let playwright;
 let locked = false;
 let outcome = "FAILED";
 let failure;
-let cleaning;
 let relay;
 let normalizedTemplate;
 const wire = [];
@@ -278,63 +280,57 @@ async function record() {
 }
 
 async function stopApp(signal, required = false) {
-  if (!app || app.exitCode !== null || app.signalCode !== null) {
-    if (required) throw new Error(`The app exited before the required ${signal} fault injection.`);
-    return;
+  const running = app?.pid && app.exitCode === null && app.signalCode === null;
+  if (required && !running) throw new Error(`The app exited before the required ${signal} fault injection.`);
+  if (!app) return;
+  const { pid } = app;
+  if (running) {
+    lifecycle.push({ action: "signal", pid, signal, at: new Date().toISOString() });
+    if (!app.kill(signal)) throw new Error(`Could not send ${signal} to owned app PID ${pid}.`);
   }
-  const owned = app;
-  const stopped = new Promise((accept) => owned.once("exit", (code, receivedSignal) => accept({ code, signal: receivedSignal })));
-  // Workbench inherits stderr and exits when the app's owner pipe closes.
-  // ChildProcess.close waits for those inherited handles as well as app exit.
-  const closed = new Promise((accept) => owned.once("close", accept));
-  lifecycle.push({ action: "signal", pid: owned.pid, signal, at: new Date().toISOString() });
-  if (!owned.kill(signal)) throw new Error(`Could not send ${signal} to owned app PID ${owned.pid}.`);
   const timeout = new AbortController();
   let result;
-  try { result = await Promise.race([Promise.all([stopped, closed]).then(([exit]) => exit), delay(10_000, null, { signal: timeout.signal })]); }
+  try { result = await Promise.race([appClosed, delay(10_000, null, { signal: timeout.signal })]); }
   finally { timeout.abort(); }
-  if (result === null) throw new Error(`Owned app PID ${owned.pid} did not exit after ${signal}.`);
-  if (signal === "SIGKILL" && result.signal !== "SIGKILL") throw new Error(`Owned app PID ${owned.pid} exited without the requested SIGKILL.`);
-  lifecycle.push({ action: "exit", pid: owned.pid, ...result, at: new Date().toISOString() });
+  if (result === null) throw new Error(`Owned app PID ${pid} did not close after ${signal}.`);
+  if (required && result.signal !== signal) throw new Error(`Owned app PID ${pid} exited without the requested ${signal}.`);
+  lifecycle.push({ action: "exit", pid, ...result, at: new Date().toISOString() });
   app = undefined;
   await rm(socket, { force: true });
 }
 
 async function cleanup() {
-  if (cleaning) return cleaning;
-  cleaning = (async () => {
-    if (playwright && playwright.exitCode === null && playwright.signalCode === null) playwright.kill("SIGTERM");
-    await stopApp("SIGKILL");
-    if (relay) {
-      for (const request of forwarded) request.destroy();
-      relay.closeAllConnections();
-      await new Promise(accept => relay.close(accept));
+  await stopApp("SIGKILL");
+  if (relay) {
+    for (const request of forwarded) request.destroy();
+    relay.closeAllConnections();
+    await new Promise(accept => relay.close(accept));
+  }
+  for (const entry of [...moves].reverse()) {
+    if (entry.restored) continue;
+    const backupExists = await exists(entry.backup);
+    if (entry.existed && !backupExists) { entry.restored = true; continue; }
+    if (await exists(entry.original)) await move(entry.original, entry.after);
+    if (backupExists) await move(entry.backup, entry.original);
+    entry.restored = true;
+    await record();
+  }
+  await rm(socket, { force: true });
+  if (locked) {
+    const owner = await readFile(join(lock, "owner"), "utf8");
+    if (owner.trim() === String(process.pid)) await rm(lock, { recursive: true });
+    locked = false;
+  }
+  for (const archive of seededArchives) await rm(archive, { force: true });
+  if (seededArchives.length) lifecycle.push({ action: "reclaim-font-seed", count: seededArchives.length, at: new Date().toISOString() });
+  if (liveTask) await writeFile(join(run, "live-wire.json"), JSON.stringify({ upstream: liveUpstream.href, requests: wire }, null, 2));
+  await assertInputsUnchanged();
+  if (normalizedTemplate) {
+    const normalizedHash = sha256(await readFile(normalizedTemplate.path));
+    if (normalizedHash !== normalizedTemplate.expectedHash) {
+      throw new Error(`normalized template input SHA-256 changed: expected ${normalizedTemplate.expectedHash}, found ${normalizedHash}.`);
     }
-    for (const entry of [...moves].reverse()) {
-      if (entry.restored) continue;
-      const backupExists = await exists(entry.backup);
-      if (entry.existed && !backupExists) { entry.restored = true; continue; }
-      if (await exists(entry.original)) await move(entry.original, entry.after);
-      if (backupExists) await move(entry.backup, entry.original);
-      entry.restored = true;
-      await record();
-    }
-    await rm(socket, { force: true });
-    if (locked) {
-      const owner = await readFile(join(lock, "owner"), "utf8");
-      if (owner.trim() === String(process.pid)) await rm(lock, { recursive: true });
-      locked = false;
-    }
-    if (liveTask) await writeFile(join(run, "live-wire.json"), JSON.stringify({ upstream: liveUpstream.href, requests: wire }, null, 2));
-    await assertInputsUnchanged();
-    if (normalizedTemplate) {
-      const normalizedHash = sha256(await readFile(normalizedTemplate.path));
-      if (normalizedHash !== normalizedTemplate.expectedHash) {
-        throw new Error(`normalized template input SHA-256 changed: expected ${normalizedTemplate.expectedHash}, found ${normalizedHash}.`);
-      }
-    }
-  })();
-  return cleaning;
+  }
 }
 
 const bootSeed = {
@@ -373,27 +369,33 @@ const environment = {
 
 async function startApp(stage) {
   await rm(socket, { force: true });
+  interruption.signal.throwIfAborted();
   const log = createWriteStream(join(run, `${stage}-app.log`));
   app = spawn(binary, [], { cwd: repository, env: environment, stdio: ["ignore", "pipe", "pipe"] });
   app.stdout.pipe(log, { end: false });
   app.stderr.pipe(log, { end: false });
-  app.once("close", () => log.end());
+  appClosed = new Promise(accept => app.once("close", (code, signal) => {
+    log.end();
+    accept({ code, signal });
+  }));
   let launchError;
   app.once("error", (error) => { launchError = error; });
   lifecycle.push({ action: "launch", pid: app.pid, stage, at: new Date().toISOString() });
   await record();
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
+    interruption.signal.throwIfAborted();
     if (launchError) throw launchError;
     if (app.exitCode !== null || app.signalCode !== null) throw new Error(`Native app exited during ${stage}; see ${stage}-app.log.`);
     if (await exists(socket)) return;
-    await delay(250);
+    await delay(250, undefined, { signal: interruption.signal });
   }
   throw new Error(`Native bridge did not appear during ${stage}; see ${stage}-app.log.`);
 }
 
 async function runStage(stage) {
   await startApp(stage);
+  interruption.signal.throwIfAborted();
   console.log(`docx-recovery: ${stage}, owned app PID ${app.pid}`);
   const log = createWriteStream(join(run, `${stage}-playwright.log`));
   const specifications = manuscriptLive
@@ -431,10 +433,11 @@ async function runStage(stage) {
   playwright.stderr.pipe(log, { end: false });
   const code = await new Promise((accept, reject) => {
     playwright.once("error", reject);
-    playwright.once("exit", accept);
+    playwright.once("close", accept);
   });
   log.end();
   playwright = undefined;
+  interruption.signal.throwIfAborted();
   if (code !== 0) throw new Error(`${stage} failed with Playwright exit ${code}.`);
   if (manuscriptLive) {
     const reportPath = join(run, "word-manuscript-live-report.json");
@@ -494,10 +497,11 @@ async function runStage(stage) {
   await record();
 }
 
-for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => {
-  failure = `Runner received ${signal}`;
-  void cleanup().then(record).then(() => process.exit(130), (error) => { console.error(error); process.exit(1); });
-});
+const handleSignal = (signal) => {
+  interruption.abort(new Error(`Runner received ${signal}`));
+  if (playwright && playwright.exitCode === null && playwright.signalCode === null) playwright.kill("SIGTERM");
+};
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, handleSignal);
 
 try {
   await mkdir(lock);
@@ -508,15 +512,26 @@ try {
   if (fontPackages) {
     const catalog = JSON.parse(await readFile(resolve("src-tauri/resources/font-packs.json"), "utf8"));
     const packages = [...new Map(catalog.filter(pack => pack.package).map(pack => [pack.package.id, pack.package])).values()];
+    const source = resolve(fontPackages);
     const cache = join(data, "assets", "font-packages");
     await mkdir(cache, { recursive: true });
     for (const pack of packages) {
-      const original = join(resolve(fontPackages), pack.name);
-      const bytes = await readFile(original);
-      if (bytes.length !== pack.size || sha256(bytes) !== pack.sha256) throw new Error(`Retained font package differs from the catalog: ${pack.name}`);
-      await cp(original, join(cache, `${pack.sha256}-${pack.name}`), { errorOnExist: true, force: false });
+      interruption.signal.throwIfAborted();
+      const original = join(source, pack.name);
+      const metadata = await stat(original);
+      if (!metadata.isFile() || metadata.size !== pack.size) throw new Error(`Retained font package size or type differs from the catalog: ${pack.name}`);
+      const archive = join(cache, `${pack.sha256}-${pack.name}`);
+      await copyFile(original, archive, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
+      seededArchives.push(archive);
+      const hash = createHash("sha256");
+      let size = 0;
+      for await (const chunk of createReadStream(archive, { signal: interruption.signal })) {
+        size += chunk.length;
+        hash.update(chunk);
+      }
+      if (size !== pack.size || hash.digest("hex") !== pack.sha256) throw new Error(`Retained font package differs from the catalog: ${pack.name}`);
     }
-    await writeFile(join(run, "font-package-seed.json"), JSON.stringify({ source: resolve(fontPackages), packages, scope: "Verified complete official packages seeded in the isolated archive cache; extracted fonts remain absent. This run tests native package reuse and extraction, not a new network download." }, null, 2));
+    await writeFile(join(run, "font-package-seed.json"), JSON.stringify({ source, packages, scope: "Verified official packages in the temporary isolated archive cache; the runner reclaims the seeded archives after exit. This tests native package reuse and extraction, not a new network download." }, null, 2));
   }
   if (liveTask) {
     const started = await startLiveRelay(liveUpstream, wire, forwarded);
@@ -524,6 +539,7 @@ try {
     environment.OLEAFLY_DOCX_LIVE_URL = started.baseURL;
   }
   for (const [index, original] of webStores.entries()) {
+    interruption.signal.throwIfAborted();
     const entry = { original, backup: join(run, "webkit-before", String(index)), after: join(run, "webkit-after", String(index)), existed: await exists(original), backedUp: false, restored: false };
     moves.push(entry);
     await record();
@@ -580,6 +596,12 @@ try {
   } catch (error) { failure = `${failure ?? ""}\n${error.stack ?? error}`; outcome = "FAILED"; process.exitCode = 1; }
   try { await cleanup(); }
   catch (error) { failure = `${failure ?? ""}\nCleanup failed: ${error.stack ?? error}`; outcome = "FAILED"; process.exitCode = 1; console.error(failure); }
+  if (interruption.signal.aborted) {
+    outcome = "FAILED";
+    failure = [interruption.signal.reason.message, failure].filter(Boolean).join("\n");
+    process.exitCode = 130;
+  }
+  for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, handleSignal);
   await record();
   console.log(`docx-recovery: ${outcome}, evidence ${run}`);
 }
