@@ -2,7 +2,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { commandLabel, registry, type AppContext } from "@oleafly/registry";
 import enShell from "@/i18n/locales/en/shell.json" with { type: "json" };
-import { LATEX_ENGINE } from "@/lib/document-engine";
+import { LATEX_ENGINE, UNKNOWN_ENGINE } from "@/lib/document-engine";
 import { useTypstDocumentPanelStore } from "@/store/typst-document-panels";
 
 const mocks = vi.hoisted(() => ({
@@ -30,7 +30,6 @@ const engines = {
   latexmk: { ...LATEX_ENGINE, id: "latexmk" },
   typst: { ...LATEX_ENGINE, id: "typst", source_format: "typst", source_extensions: ["typ"] },
   markdown: { ...LATEX_ENGINE, id: "markdown", source_format: "markdown", source_extensions: ["md"] },
-  unknown: { ...LATEX_ENGINE, id: "unknown", source_format: "unknown", source_extensions: [] },
 };
 
 function insights() {
@@ -50,7 +49,7 @@ describe("Document insights command", () => {
       mocks.state.engine = engines[name];
       expect(insights().when?.(CTX)).toBe(true);
     }
-    mocks.state.engine = engines.unknown;
+    mocks.state.engine = UNKNOWN_ENGINE;
     expect(insights().when?.(CTX)).toBe(false);
     mocks.state.engine = engines.latex;
     mocks.state.projectKind = "diagram";

@@ -42,9 +42,14 @@ vi.mock("@/lib/update-install-guard", () => ({
 }));
 vi.mock("@/lib/crash-report", () => ({ reportCrashToGithub: vi.fn(async () => {}) }));
 vi.mock("@/components/SpecimenIllustration", () => ({ SpecimenIllustration: () => null }));
-vi.mock("@/store/files", () => ({
-  useFilesStore: { getState: () => ({ projectId: "main-project", flushForQuit: mocks.flushForQuit }) },
-}));
+vi.mock("@/store/files", () => {
+  const state = { projectId: "main-project", flushForQuit: mocks.flushForQuit };
+  return {
+    useFilesStore: Object.assign((select: (value: typeof state) => unknown) => select(state), {
+      getState: () => state,
+    }),
+  };
+});
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { QuitGuard } from "@/components/layout/QuitGuard";
@@ -162,9 +167,10 @@ describe("quit requests after a UI crash", () => {
     uninstall = await installQuitFallback();
     const view = render(<MainWindow crash={false} />);
     await settle();
+    expect(screen.getByText("workspace")).toBeInTheDocument();
 
     view.rerender(<MainWindow crash />);
-    expect(screen.getByTestId("error-boundary")).toBeInTheDocument();
+    expect(screen.getByTestId("error-boundary")).toHaveTextContent("workspace exploded");
 
     requestQuit(false);
     await waitFor(() => expect(mocks.confirmQuitFlush).toHaveBeenCalledTimes(1));
