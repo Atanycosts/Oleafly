@@ -1,6 +1,6 @@
 # S1 implementation and acceptance status
 
-Status date: 2026-11-22
+Status date: 2026-12-02
 
 This document records the Workbench-domain slice only. Current cross-system entry points are
 the [Oleafly integration guide](../../../docs/research-workbench-integration.md),
@@ -15,13 +15,26 @@ shell. The old root retains only existing `var/` data and a migration pointer; d
 paths and manuscript records were not rewritten. Use `pnpm workbench:setup` from
 the Oleafly root and this service's `.venv` for development.
 
-The [HTTP contract](../contracts/journals/world-contract.json) now reports a new
+On 2026-12-01 Oleafly took over the saved-DOCX MCP surface and the Python adapter
+was retired. Workbench keeps existing read receipts and their caller correlation. An
+HTTP regression reopened a library and recovered the original response with its receipt
+and caller fields. Stdio regressions use the built CLI and an independent Workbench
+process to verify scoped manuscript reads, both check modes, Strict DOCX submission,
+structured conflicts and byte-exact historical DOCX and PDF exports. A rules check for an
+explicitly named current baseline carries the selected rules world forward and commits
+the new binding with the check. The regression submits a revised DOCX, verifies the new
+observations and reads the old check as historical. HTTP tests also verify binding
+conflicts and rollback during the check commit. On 2026-12-02 the Workbench suite with
+stdio tests enabled passed 1,308 tests, with 33 environment skips and five PyMuPDF/SWIG
+warnings. Ruff and mypy passed.
+See [Oleafly MCP](../../../docs/mcp.md#saved-word-manuscripts).
+
+The [HTTP contract](../contracts/journals/world-contract.json) reports a new
 journal commit separately from its response body. A component preview, an exact
-replay, and a rolled-back transaction do not produce a receipt. Ruff format, Ruff
-lint, mypy, and the portable Python suite passed (1,327 passed, 33 environment
-skips, five existing PyMuPDF/SWIG warnings). The packaged engine passed readiness
-and two-instance isolation. The native subscription test verified both receipt
-and polling paths with a scripted provider.
+replay, and a rolled-back transaction do not produce a receipt. The earlier
+commit-receipt regression verified packaged readiness and two-instance isolation.
+Its native subscription test exercised receipt and polling paths with a scripted
+provider. Current desktop lifecycle acceptance is recorded in the [Agent status](../../../docs/agent/status.md#统一-docx-mcp-与独立-workbench2026-12-01).
 
 On 2026-11-22 the Apple Silicon desktop boundary gained a self-contained engine. The normal Tauri
 release build stages a PyInstaller onedir executable below the application resources; packaged
@@ -270,10 +283,8 @@ historical MCP boundary experiment verified 11 read-only tools, write/typo refus
 persisted recovery; the 2026-11-05 source-app task then verified real-provider native
 execution, caller correlation and exact structured-response recovery, ending in
 `awaiting_review`. Those private reports remain historical evidence and are not available in
-the public clean checkout. The current machine-readable MCP surface is
-[`contracts/s1/mcp-surface.json`](../contracts/s1/mcp-surface.json); current source and the
-[Agent status](../../../docs/agent/status.md) govern present behavior. Full product and
-independent S1/IJAM acceptance remain pending.
+the public clean checkout. Full product and independent S1/IJAM acceptance remain
+pending. See [Agent status](../../../docs/agent/status.md).
 
 Earlier execution counts remain in their original local evidence under
 `.private/workspace-consolidation-20261109/workbench-original-source/reports/`. They are
@@ -307,12 +318,11 @@ configuration. Reported usage was 259734 input and 8322 output tokens; cost is u
 full experiment record remains local historical evidence under
 `.private/workspace-consolidation-20261109/workbench-original-source/reports/integration-investigation/`.
 
-The original release-app ResearchTask advertised all 18 MCP tools, unlike CLI Agent's
-11-tool filter. The MCP contract is now `workbench-mcp-0.4.1`: `--read-only` registers only the 11
-reading/discovery tools, and both modes reject unknown top-level argument names.
-The default operator surface retains its 18 tools. Read receipts still persist;
-library-wide read scope is not project/task authorization. The isolated preview's
-configured MCP launcher passes `--read-only`.
+The original release-app ResearchTask advertised all 18 MCP tools. At the time of this
+experiment, the Python adapter's `--read-only` registered only the 11 read and discovery
+tools. Both modes rejected unknown top-level arguments. Read scope covered the library
+and content reads still produced receipts. The isolated preview used `--read-only`
+for the experiment. See [Oleafly MCP](../../../docs/mcp.md) for the current entry.
 
 The 2026-11-05 source-app task, `task-005dd6cfb25a3b2d4101911087c6a6ab`, generation `1`, ran
 directly against the real supplier with `gpt-6.1-sol`. With task commands off, it called `method_versions`,
@@ -561,7 +571,7 @@ implementation below `workbench/web/`.
   as content read. Inputs and outputs stay within the recorded application and author boundaries.
 - Repeated fields within one paragraph have distinct source occurrence numbers. Paragraph byte
   ranges refer to the original part. Object IDs, query cursors and page mappings bind the
-  [reader method](../contracts/s1/mcp-surface.json) and cannot be reused under a different method.
+  [reader method](../contracts/s1/read-query.json#L4) and cannot be reused under a different method.
 - The single-DOCX project slice retains immutable source bytes, baselines, source-observation
   EvidenceItems, local operator decisions, management results, tasks and exact read responses.
   It supports idempotent import, concurrent expected-baseline checks, history and dependency-based
@@ -696,22 +706,13 @@ portability and a supported macOS delivery/verification path remain separate pla
 
 ## Not implemented or not established
 
-- The three local surfaces — the browser workbench, the operator CLI (`rfw-workbench`,
-  `rfw-project`), and the local MCP entry (`rfw-workbench-mcp`, `workbench-mcp-0.4.1`) — project
-  the same `WorkbenchService` operations: MCP and CLI agents can import worlds and manuscripts,
-  update a manuscript as a new retained baseline, review, revise, bind, run checks, record
-  dispositions, read with receipts, and preview retained PDF pages. Retained refusals (baseline
-  compare-and-swap, idempotency reuse, unreadable input) surface as typed reasons on every
-  surface, and bindings, checks and dispositions record which local surface drove them, per
-  `s1-project-storage-1.4.0`. Two capabilities stay operator-only on purpose: author decisions
-  refuse agent proposals by design, and render-bundle registration records independent human
-  evidence through the CLI or browser. The MCP layer holds no business rule; its declared
-  boundary, versions and limits are in `contracts/s1/mcp-surface.json`. The local MCP write
-  scope follows the 方案文档 v1.3 amendment (trusted local single-operator entry sharing the
-  process token). Authenticated MCP (remote or multi-user callers), task-material directories,
-  handoff bookmarks and cache governance remain S1 work. Multiple independently authored source
-  documents per project are not implemented; derived render artifacts for one DOCX source are
-  retained.
+- The Workbench browser and operator CLI (`rfw-workbench`, `rfw-project`) share
+  `WorkbenchService` for journal administration, manuscript history, retained reads and page
+  evidence. Oleafly exposes saved DOCX operations through the same service over local HTTP.
+  Operators confirm author decisions and register independent render evidence. Remote or
+  multi-user authentication, task-material directories, handoff bookmarks and cache governance
+  remain S1 work. Workbench retains one independently authored DOCX per project and its derived
+  render artifacts. See [Oleafly MCP](../../../docs/mcp.md#saved-word-manuscripts).
 - Explicit author decisions are recorded rather than inferred. `rfw-project decide`, `decision` and
   `decisions` store one only on a trusted user confirmation, keep an update as a new version naming
   the version it replaces, and refuse an agent proposal, an undeclared kind and a blank required

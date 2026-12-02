@@ -25,13 +25,11 @@ redirect it, take over, and decide what to adopt. Agents should reuse the
 application's tools within the granted scope, including through MCP and CLI
 where those interfaces expose them.
 
-The [DOCX formatting acceptance](agent/status.md#docx-模板排版候选2026-11-21)
-covers preparing, reviewing, adopting, and exporting a separate journal-format
-candidate entirely in Oleafly. The figure replacement trial is recorded
-separately. See [Agent status](agent/status.md) for what has been checked,
-[Word documents](Editor.md#word-documents) for editing behavior, and the
-[integration overview](research-workbench-integration.md) for how Agent
-execution uses Workbench's document and journal services.
+See how the desktop Word workflow was tested from editing through format review,
+version restore, and export in [Agent status](agent/status.md#桌面-word-改稿到导出2026-12-01).
+For editing and daily use, see [Word documents](Editor.md#word-documents).
+The [integration overview](research-workbench-integration.md) describes how
+Agent execution uses Workbench's document and journal services.
 
 ## Reference by area
 

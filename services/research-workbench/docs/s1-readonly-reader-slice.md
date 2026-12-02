@@ -86,7 +86,7 @@ mean that structural reading failed.
 
 Existing run snapshots can be queried with `rfw-s1-query` for object discovery and bounded reads.
 See [on-demand reading](s1-on-demand-reading.md) for region/object/page filters, pagination,
-response receipts and evidence requirements. The [reader method](../contracts/s1/mcp-surface.json)
-assigns distinct occurrence numbers to repeated fields within a paragraph and records each
-paragraph's byte range inside its original part. Page queries need mappings compatible with the
-current reader. Historical reports and saved responses keep their original method.
+response receipts and evidence requirements. The reader assigns distinct occurrence numbers to
+repeated fields within a paragraph and records each paragraph's byte range inside its original
+part. Page queries need mappings compatible with the current reader. Historical reports and saved
+responses keep their original method. See the [query contract](../contracts/s1/read-query.json).

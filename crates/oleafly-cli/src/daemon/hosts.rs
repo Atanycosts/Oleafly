@@ -893,9 +893,6 @@ impl TaskHost for DaemonTaskHost {
     fn task_mcp_tools(&self, context: &TaskRunContext) -> TaskRuntimeFuture<Vec<TaskMcpTool>> {
         let reader = self.reader();
         let task_id = context.task_id.clone();
-        let caller_task_id = context.task_id.clone();
-        let project_id = context.project_id.clone();
-        let generation = context.execution_generation;
         let brief = context.brief.clone();
         let log = self.log.clone();
         Box::pin(async move {
@@ -939,14 +936,7 @@ impl TaskHost for DaemonTaskHost {
             for warning in warnings {
                 log.event("warning", "task_mcp", &[("message", &warning)]);
             }
-            Ok(Arc::new(hub).as_task_tools(serde_json::json!({
-                "com.oleafly/research-task": {
-                    "system": "oleafly",
-                    "project_id": project_id,
-                    "task_id": caller_task_id,
-                    "generation": generation,
-                }
-            })))
+            Ok(Arc::new(hub).as_task_tools())
         })
     }
 

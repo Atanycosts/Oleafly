@@ -66,8 +66,6 @@
 | `workbench/request_handler.py`, `get_routes.py` | HTTP request framing, session/origin refusal, route dispatch and response encoding | `common`, `docx`, `projects`, `journals`, `workbench` |
 | `workbench/http_boundary.py` | Shared HTTP field, upload, framing, session and static-asset boundary rules | `common`, `workbench` |
 | `workbench/cli.py`, `launcher.py` | Operator and agent command surface and owned desktop service lifecycle | `common`, `workbench` |
-| `workbench/mcp.py` | Local Model Context Protocol transport identity, startup and error boundary | `common`, `docx`, `journals`, `workbench`, `mcp`, `pydantic` |
-| `workbench/mcp_tools.py` | Registration of the local read and write MCP tool handlers over `WorkbenchService` | `common`, `docx`, `workbench`, `mcp`, `pydantic` |
 | `workbench/web/` | Browser views, transport validation and semantic styles; no source of truth | Browser APIs only |
 | `tools/desktop/` | Retained packaging helpers covered by existing tests | Product state or an active second shell |
 | Each `cli.py` | Arguments, output and exit codes | Its owning capability |
@@ -75,7 +73,8 @@
 Journal check records reference the retained world by `world_version_id`. The service joins the
 world for presentation and derives current validity, update availability and disposition history;
 neither the browser nor an embedded duplicate manifest is a second world authority. The current
-world/HTTP boundary is maintained in `contracts/journals/world-contract.json`.
+world/HTTP boundary is maintained in `contracts/journals/world-contract.json`. Oleafly owns
+the [MCP tool surface](../../../../docs/mcp.md) and calls Workbench over its local HTTP interface.
 
 Common helpers need actual callers. They must not import domain packages; DOCX runtime must not
 depend on Phase 0 or persistent project orchestration. SQL helpers accept one connection and never

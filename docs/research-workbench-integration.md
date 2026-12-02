@@ -1,6 +1,6 @@
 # Oleafly 与 Research Workbench 集成
 
-核对日期：2026-11-09。本文是集成导航与所有权概览；各模块维护自己的现行状态。
+核对日期为 2026-12-01。本文提供集成导航和分工，各模块维护自己的现行状态。
 过去逐轮追加的运行记录已冻结在本地忽略目录，避免与今天的指引混读。
 
 | 要了解的内容 | 现行入口 |
@@ -10,6 +10,7 @@
 | 上游机制与实际复用范围 | [复用依据](agent/reuse.md) |
 | Workbench 领域实现与验收 | [S1 状态](../services/research-workbench/docs/s1-progress.md) |
 | 服务安装与开发 | [模块 README](../services/research-workbench/README.md)、[开发入口](development.md#journal-workbench-service) |
+| 外部客户端、保存版工具与独立服务 | [MCP 连接](mcp.md#saved-word-manuscripts)、[Workbench 启停](cli.md#oleafly-workbench) |
 | 领域字段与版本语义 | [期刊合同](../services/research-workbench/contracts/journals/world-contract.json)、[其他合同](../services/research-workbench/contracts/) |
 
 ## 一套应用，明确所有者
@@ -22,9 +23,9 @@ Oleafly 的 Agent runtime/TaskStore 负责任务、成员、过程、标注和�
 `services/research-workbench/` 的 Python 服务负责保留文档字节、基线、期刊规则、
 显式绑定、检查和领域有效性。两边关联已有记录，不复制领域数据库或另建调度平台。
 
-桌面提交后，Workbench 只为已提交且影响任务领域事实的变更返回
-[HTTP 回执](../services/research-workbench/contracts/journals/world-contract.json)。Oleafly 据此唤醒同一个同步 worker；
-它仍按原有规则定时补扫，恢复没有即时回执的外部提交或中断，并由 TaskStore 去重和调度。
+Workbench 对已提交且影响任务领域事实的变更返回 HTTP 回执。桌面用回执唤醒现有同步任务，
+并定时发现独立入口提交的版本。版本列表和检查状态随之刷新，打开的稿件保留当前内容和未保存编辑。
+TaskStore 继续负责记录去重和任务调度。字段见 [HTTP 合同](../services/research-workbench/contracts/journals/world-contract.json)。
 
 同仓不表示合库或把 Python 改写成 Rust。独立 Workbench 的活动源码已归入本仓库，
 旧独立桌面 shell 已退役；已有用户库和稿件数据没有因源码合并而搬迁。

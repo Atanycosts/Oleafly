@@ -1,68 +1,58 @@
 # MCP server
 
-Oleafly can act as an MCP (Model Context Protocol) server. Any MCP client (Claude Desktop, Claude Code, Cursor, Codex CLI, Grok CLI, and others) can read, edit, search, and compile the project you have open, using the same tools and the same approval prompts as Oleafly's built-in assistant. You do not need an API key in Oleafly for this. The external app brings its own model.
-
-This is useful when you already have a Claude (or similar) subscription and want that chat app to drive Oleafly, without pasting an API key into Settings.
+Connect your MCP (Model Context Protocol) client to `oleafly mcp`. It gives the
+client project tools such as reading, search and compilation. When it bridges to
+the running desktop app, it also uses the app's editing tools and approval
+prompts. The client brings its own model and API credentials.
 
 Oleafly can also be the client. Settings → AI Assistant → MCP lists the MCP servers the assistant can use. Add one by hand, bring in the ones you already use with **Import from other tools**, or search the official MCP registry with **Browse registry**. alphaXiv connects from Settings → Integrations with an API key, and the assistant asks you before each alphaXiv call.
 
-## Enable it
-
-1. Open **Settings → Integrations → Oleafly MCP**.
-2. Toggle **Enable MCP server** on.
-
-The server runs only while the Oleafly application process is open. It listens
-on `127.0.0.1` only (this computer), never on the network. When you turn it off
-or quit Oleafly, the endpoint disappears. Native project tools remain available
-if the renderer window closes while the application process stays active.
-
-Oleafly prefers port `5323` (`http://127.0.0.1:5323/mcp`). If it is unavailable, the server automatically binds another free local port and saves it for the next launch. Settings shows the active URL. Its restart button reuses the current port when possible or selects another free one.
-
 ## Connect your client
 
-Settings shows copy-paste snippets for common clients. Copy the live URL because the selected port may differ from `5323`, then replace `<token>` with the bearer token from Settings (Reveal / Copy).
+Install the `oleafly` command from **Settings → General → Terminal command**.
+In a project, `oleafly mcp` uses the project's folder. Its default bridge mode
+uses the desktop app when that app has the same project open and its MCP server
+enabled. To connect to whichever project is open in the app, use
+`oleafly mcp --bridge always`. The [CLI reference](cli.md#oleafly-mcp) covers the
+other bridge modes.
+
+Use the full path to `oleafly` in your client's configuration if it has a
+different `PATH` from your terminal. `oleafly mcp config --client CLIENT`
+prints a snippet for supported clients.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http oleafly http://127.0.0.1:5323/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport stdio oleafly -- oleafly mcp
 ```
 
 ### Claude Desktop
 
-Add to `claude_desktop_config.json` (stdio bridge via `mcp-remote`, because Desktop prefers stdio):
+Open the `oleafly.mcpb` extension from an Oleafly release, or add this entry to
+`claude_desktop_config.json`. Enable the [desktop MCP server](#desktop-http-bridge)
+and open the project before connecting.
 
 ```json
 {
   "mcpServers": {
     "oleafly": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "mcp-remote@latest",
-        "http://127.0.0.1:5323/mcp",
-        "--header",
-        "Authorization: Bearer <token>",
-        "--transport",
-        "http-only"
-      ]
+      "command": "/absolute/path/to/oleafly",
+      "args": ["mcp", "--bridge", "always"]
     }
   }
 }
 ```
 
-### Cursor / VS Code
+### Cursor
 
-In `.cursor/mcp.json` (or your client's MCP config):
+Add this entry to `.cursor/mcp.json`.
 
 ```json
 {
   "mcpServers": {
     "oleafly": {
-      "url": "http://127.0.0.1:5323/mcp",
-      "headers": {
-        "Authorization": "Bearer <token>"
-      }
+      "command": "oleafly",
+      "args": ["mcp"]
     }
   }
 }
@@ -70,30 +60,109 @@ In `.cursor/mcp.json` (or your client's MCP config):
 
 ### Codex CLI
 
-In `~/.codex/config.toml`:
+Add this entry to `~/.codex/config.toml`.
 
 ```toml
 [mcp_servers.oleafly]
-command = "npx"
-args = ["-y", "mcp-remote@latest", "http://127.0.0.1:5323/mcp", "--header", "Authorization: Bearer <token>", "--transport", "http-only"]
+command = "oleafly"
+args = ["mcp"]
+tool_timeout_sec = 300
 ```
 
-### Grok CLI
+## Saved Word manuscripts
 
-In `~/.grok/config.toml`:
+Choose the connection when configuring your client. `oleafly mcp --library-root PATH`
+serves saved versions from that library with or without the desktop. `oleafly mcp --bridge always`
+connects to the running desktop for its project tools, live Word sessions, and approvals.
+Each connection keeps its selected mode while it is open.
+
+For a direct library connection, use an Oleafly build that can launch the
+Workbench engine and start the service for the library you intend to expose.
+
+```bash
+oleafly workbench start --library-root /absolute/path/to/journal-library
+oleafly workbench status --library-root /absolute/path/to/journal-library
+```
+
+Configure the client with the same library path. For example, a Codex entry for
+reading, viewing saved check results and exporting retained files can use
+`--read-only`.
 
 ```toml
 [mcp_servers.oleafly]
-url = "http://127.0.0.1:5323/mcp"
-headers = { Authorization = "Bearer <token>" }
+command = "/absolute/path/to/oleafly"
+args = ["mcp", "--library-root", "/absolute/path/to/journal-library", "--read-only"]
+tool_timeout_sec = 300
 ```
 
-The `mcp.json` file next to your Oleafly data (shown in Settings) contains the same URL and token if you prefer to script your setup. It is written only while the server is running (mode `0600` on Unix) and deleted when the server stops. Treat it like any other local secret.
+Add `--workbench-project <id>` to restrict the connection to one Workbench
+manuscript. Omit `--read-only` only when you want the local client to submit a
+new saved version or run and retain a check. This connection serves the named
+library directly and takes its scope from the client arguments. Use
+`oleafly workbench stop` with the same `--library-root` when done. After a
+Workbench restart, new requests use the verified instance for the same library.
+For a submission interrupted before its reply arrived, confirm the saved version
+or explicitly retry with the same `request_id` and payload. See the
+[Workbench setup and platform guidance](../services/research-workbench/docs/engineering/development-guide.md#oleafly-application-and-mcp-connection).
+
+Replace any existing `rfw-workbench-mcp` client command with this `oleafly mcp`
+configuration. Restart the client to discover the saved-DOCX tools. The
+Workbench library retains existing baselines, checks and read receipts. Use
+Workbench's browser or operator commands for journal world administration and
+`rfw-project response` to recover an older object read by its receipt ID.
+
+Start with `list_docx_manuscripts` to find the Workbench manuscript ID.
+`read_saved_docx` returns the baseline's catalog and evidence. Use
+`export_saved_docx` for retained DOCX bytes or a PDF already rendered from that
+baseline. Other saved tools list versions, read or run checks, and submit a
+new baseline. Edit live Word content and review format candidates in the
+interactive Word workspace.
+
+Desktop MCP scopes saved operations to the active project's linked Workbench
+manuscripts. Mutating saved operations require desktop approval.
+
+| Saved tool | Operation |
+|---|---|
+| `list_docx_manuscripts` | Find manuscripts in the configured scope |
+| `read_saved_docx`, `list_docx_versions` | Read retained evidence and version history |
+| `read_docx_check` | Read existing checks and their applicability |
+| `run_docx_check` | Run and retain a check for the expected current version. Rules use the already selected rule version after a new save. Template mode requires matching retained format facts. |
+| `submit_saved_docx` | Commit a complete DOCX with `expected_baseline_id` and `request_id`. Keep the request ID for exact retries. |
+| `export_saved_docx` | Export a named saved version. PDF requires a retained render bundle for that version. |
+
+The JSON request for a full DOCX submission can be up to 20 MiB, including
+the Base64 text and other arguments.
+
+Read export bytes from `structuredContent`. If it contains `content_base64`,
+decode it as one complete file. For a larger file, decode `chunk_base64` and
+request `next_offset` as `offset` for the same project, version, format, and
+PDF render bundle. Append the decoded bytes in order until `next_offset` is
+`null`, then verify `total_bytes` and `source_sha256` for DOCX or `sha256` for PDF.
+Each reply carries up to 1 MiB of file bytes before Base64 encoding.
+
+The desktop adds live session tools such as `read_docx_document`,
+`replace_docx_text_range`, `write_docx_equation`, and `save_docx_document`.
+Read the current session ID and revision first. Start a new request after
+switching manuscripts or reconnecting a closed working copy. Review and apply
+formatting candidates in the Word workspace. It keeps the open draft in place
+when a new version appears. A conflicting save returns the Workbench 409
+receipt in `structuredContent` so a client can identify the winning version.
+
+## Desktop HTTP bridge
+
+Enable **Settings → Integrations → Oleafly MCP** for a desktop connection.
+The app listens on `127.0.0.1` while its process is running. It prefers port
+`5323` and selects another free local port if needed. Settings shows the
+active URL. To connect an HTTP client directly, copy that `/mcp` URL and send
+the bearer token shown there in the `Authorization` header.
+
+The `mcp.json` file next to your Oleafly data contains the same URL and token.
+Oleafly writes it while the bridge is running (mode `0600` on Unix) and deletes
+it on shutdown. Treat it like any other local secret.
 
 ## What the tools can do
 
-The MCP tool list is registered from the same tool objects as the in-app
-assistant, so names, descriptions, and schemas stay in lockstep. File reads,
+The desktop bridge shares project tools with the in-app assistant. File reads,
 listing, and search execute in Rust. File writes, replacement, creation,
 renaming, and deletion use the renderer coordinator while a window is active so
 dirty editor buffers cannot overwrite an external change. After the renderer
@@ -177,20 +246,21 @@ valid Oleafly skill into that agent's own `skills/` subfolder (`~/.claude/skills
 skill written once in Oleafly is available from disk with no MCP connection
 involved. Turning the setting off removes the symlinks again.
 
-## Approvals and safety
+## Desktop approvals and safety
 
-Your MCP client (Claude Desktop, Claude Code, and others) already asks you to approve tool use on its side before it ever calls Oleafly. Oleafly's own approval is a second, deeper gate that shows the actual change, and it is the one that still protects you after you click "Always allow" in the client. Choose how much of it you want with the **approval policy** in Settings:
+The **approval policy** in Settings governs project file actions independently
+of approvals in your MCP client.
 
 - **Confirm every change** (default): every write, rename, and delete shows an approval card in Oleafly (with a red/green diff when content rewrites, a rendered image for figures). The card floats as "External agent request (MCP)".
 - **Auto-approve edits, confirm deletes**: writes and renames apply immediately while an Oleafly window owns the renderer session. Deletes still show a card. **Always allow** on a card turns this on for the rest of the session.
-- **Trust this connection**: mutating tools do not prompt, but still require an active Oleafly renderer to enforce the policy. Use this only when you trust the client and its own approval controls.
+- **Trust this connection**: project file changes can proceed without a prompt under this policy. Live Word writes, saved submissions and new Word checks still require desktop approval.
 - **Read-only mode** (separate toggle) removes mutating tools from `tools/list` entirely, so an external app can read and compile but never modify files, whatever the policy.
 - **Bearer token**: 256-bit random value stored in authenticated encrypted
   local storage under `~/.oleafly/`. `get_config` never sends the token to the
   webview. Only Settings connection info exposes it while the server is
   running.
 - **Localhost only**: bind address is `127.0.0.1`. Requests with a browser `Origin` header are rejected, and `Host` must be loopback.
-- **No arbitrary paths**: native tools accept only project-relative paths inside the project last reported by the app. Calls cannot supply another project ID, and the backend never guesses from other library projects.
+- **Project scope**: native file tools accept project-relative paths inside the open project's root. Saved Word tools accept Workbench manuscript IDs that are linked to that project.
 
 ### Why claude.ai in the browser cannot connect
 
@@ -205,9 +275,12 @@ A cloud chat service cannot reach `127.0.0.1` on your machine. Use **Claude Desk
 | HTTP 401 | Token mismatch (e.g. after Regenerate). Copy the new token into the client. |
 | HTTP 403 | Client sent an `Origin` header or a non-loopback `Host`. Use a native MCP client, not a browser tab. |
 | Call timed out | Each tool call waits up to **5 minutes** (300 s) for compiles or for you to click Approve. Approve or reject pending cards, or retry. |
-| Tool requires an active window | The tool mutates state or needs UI context. Open an Oleafly window and retry. Only bounded read-only file tools remain available without the renderer. |
-| Cannot connect | The Oleafly application process must be running with MCP enabled. The server does not run after the application quits. |
+| Tool requires an active window | Open an Oleafly window and retry. Review the approval card when the tool asks for a decision. |
+| Desktop bridge unavailable | Open Oleafly and enable its MCP server in Settings. |
+| Saved Word tools unavailable | Run `oleafly workbench status` for the library in the client's configuration and start that service if stopped. |
 
 ## Non-goals (for now)
 
-MCP resources, prompts, SSE push notifications, per-tool enable toggles, multi-window routing, tunnel support, and a bundled stdio binary are not in this release.
+The tool server supports project and saved-document operations. MCP resources,
+prompts, SSE push notifications, per-tool enable toggles, multi-window routing
+and tunnel support remain outside this release.

@@ -260,6 +260,7 @@ load, and `skills path` prints where they are.
 
 ```bash
 oleafly mcp [--bridge auto|always|never]
+oleafly mcp --library-root PATH [--workbench-project ID] [--read-only]
 oleafly mcp config --client CLIENT [--scope project|user] [--command PATH] [--name NAME]
                    [--write] [--yes]
 ```
@@ -270,6 +271,14 @@ doctor report, citation lookup) and `compile`. When the app has the project
 open, it bridges to the app's own MCP server instead, so you get the app's
 tools and its approval prompts (`--bridge always` requires the app,
 `--bridge never` never uses it).
+
+`--library-root` serves saved Word manuscripts from the independently running
+Workbench for that library. This mode stays on the named library while the
+connection is open. Start a desktop bridge connection to use live Word tools
+and desktop approvals. `--workbench-project` scopes the direct connection to
+one Workbench manuscript ID. `--read-only` removes write tools. Add
+`-C <folder>` before `mcp` to include the headless source-project tools.
+See [Saved Word manuscripts](mcp.md#saved-word-manuscripts).
 
 `mcp config` prints the entry for `claude-code`, `claude-desktop`, `codex`,
 `cursor` or `gemini`, and with `--write` adds it to that client's settings
@@ -290,6 +299,25 @@ Each release also carries `oleafly.mcpb`, a Claude Desktop extension. Open it
 and Claude Desktop installs it. It runs `oleafly mcp --bridge always` with the
 `oleafly` command the app installed, so it needs the app. The MCP Registry
 lists the same bundle as `io.github.Oleafly/oleafly`.
+
+### `oleafly workbench`
+
+```bash
+oleafly workbench start --library-root PATH
+oleafly workbench status --library-root PATH
+oleafly workbench stop --library-root PATH
+```
+
+These commands manage an independent local Workbench service for the selected
+library. Start the service before connecting a saved-Word MCP client. `status`
+reports `running` for a verified independent service, `in_use` when a launcher
+holds the library without an independent descriptor, and `stopped` when the
+library is free. `stop` accepts only a verified independent instance.
+
+A stale or mismatched descriptor is reported as an error. If a previous launch
+ended abruptly, verify that the instance has exited before removing its
+`.oleafly-workbench/instance.json` from the selected library. The development
+guide covers [engine setup and supported builds](../services/research-workbench/docs/engineering/development-guide.md#oleafly-application-and-mcp-connection).
 
 ### `oleafly version`, `oleafly help`, `oleafly completions`, `oleafly man`
 

@@ -16,7 +16,7 @@ The backend is split by data ownership and failure semantics:
 | `docx` | Immutable OOXML observations, query selection and read receipts | `common`, `docx` |
 | `projects` | Project SQLite state, source baselines, evidence and saved reads | `common`, `docx`, `projects` |
 | `journals` | Retained rule worlds, deterministic analysis and geometry checks | `common`, `docx`, `journals` |
-| `workbench` | Composition, local HTTP, browser transport and MCP transport | `common`, `docx`, `projects`, `journals`, `workbench` |
+| `workbench` | Composition, local HTTP and the browser UI | `common`, `docx`, `projects`, `journals`, `workbench` |
 
 The dependency direction is one-way. `common` never imports a domain package. Domain SQL
 helpers accept an existing transaction connection and never commit independently. The HTTP,
@@ -32,21 +32,17 @@ SQL operations on the caller-owned connection.
 
 ## Boundary and core rules
 
-External values enter through one boundary conversion: CLI arguments, HTTP JSON, MCP tool
-arguments, SQLite payloads and captured file bytes are validated before they reach core logic.
-Unknown fields, duplicate JSON keys, invalid paths and unsupported versions are explicit errors.
-The MCP surface is a declared SDK exception: its schema layer ignores unknown tool keys, so the
-MCP contract records that limit and handlers must never use ignored keys to broaden a selection.
-An error is never converted to an empty collection, a default object or a successful status.
+Validate CLI arguments, HTTP JSON, SQLite payloads and captured file bytes at their boundaries
+before they reach core logic. Report unknown fields, duplicate JSON keys, invalid paths and
+unsupported versions as errors.
 
-The browser, the operator CLI and the local MCP entry project the same `WorkbenchService`
-operations, so a capability added to one surface must be reachable from all three in the same
-change. Two records stay operator-only on purpose: author decisions refuse agent proposals, and
-render-bundle registration captures independent human evidence.
+The browser and operator CLI share `WorkbenchService` operations. Oleafly exposes selected
+operations over MCP by calling the same service through local HTTP. The operator confirms
+author decisions and registers independent render evidence. See [Oleafly MCP](../../../../docs/mcp.md).
 
 Core functions receive typed values and return a real result or raise a domain-specific error.
-Top-level adapters translate that error into a nonzero CLI exit, an HTTP status, a `ToolError`
-or a failed startup. Library code does not print and does not decide a fallback implementation.
+Top-level adapters translate that error into a nonzero CLI exit, an HTTP status or a failed
+startup.
 
 Use `dataclass` for immutable internal observations and validated request values, `TypedDict`
 for stable JSON shapes, and Pydantic only at a genuinely complex external boundary. Do not
@@ -78,10 +74,10 @@ storage and writes generated reports only under `reports/` or `var/`. Every path
 the declared root and reparse-point chain before access. These checks are an application boundary,
 not an operating-system sandbox against a hostile concurrent process.
 
-The desktop shell owns the Python process and window lifecycle. The Python service owns HTTP
-and product state. The service advertises a dynamically bound IPv4 loopback address only after
-its library and static assets validate; the shell never connects to a fixed port or another
-process.
+Oleafly owns the Python process lifecycle. The Python service owns HTTP and library state. The
+service advertises a dynamically bound IPv4 loopback address after its library and static assets
+validate. Desktop supervision controls its child process. The CLI can attach to a verified
+independent service for its selected library. See [Workbench setup](development-guide.md#oleafly-application-and-mcp-connection).
 
 ## Tests and acceptance
 

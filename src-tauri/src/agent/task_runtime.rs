@@ -338,14 +338,6 @@ impl TaskHost for NativeTaskHost {
     }
 
     fn task_mcp_tools(&self, context: &TaskRunContext) -> TaskRuntimeFuture<Vec<TaskMcpTool>> {
-        let task_meta = json!({
-            "com.oleafly/research-task": {
-                "system": "oleafly",
-                "project_id": context.project_id,
-                "task_id": context.task_id,
-                "generation": context.execution_generation,
-            }
-        });
         let pdf_pages = crate::research_tasks::pdf_pages::tool(
             self.app.clone(),
             crate::paths::oleafly_root().map(|root| root.join("research-tasks")),
@@ -361,11 +353,9 @@ impl TaskHost for NativeTaskHost {
                 .into_iter()
                 .flat_map(|server| {
                     let server_name = server.name;
-                    let task_meta = task_meta.clone();
                     server.tools.into_iter().map(move |tool| {
                         let server = server_name.clone();
                         let handle = tool.tool_handle.clone();
-                        let task_meta = Some(task_meta.clone());
                         TaskMcpTool {
                             schema: oleafly_agent::ToolSchema {
                                 name: tool.name,
@@ -376,10 +366,9 @@ impl TaskHost for NativeTaskHost {
                             call: Arc::new(move |arguments| {
                                 let server = server.clone();
                                 let handle = handle.clone();
-                                let task_meta = task_meta.clone();
                                 Box::pin(async move {
                                     crate::mcp::client::call_enabled_server_tool(
-                                        &server, &handle, arguments, task_meta,
+                                        &server, &handle, arguments,
                                     )
                                     .await
                                 })

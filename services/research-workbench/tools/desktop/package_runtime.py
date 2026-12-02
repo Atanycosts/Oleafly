@@ -26,9 +26,6 @@ def copy_tree(source: Path, destination: Path) -> None:
             "idlelib",
             "tkinter",
             "turtledemo",
-            # The packaged shell exposes HTTP/browser only; the MCP adapter stays host-installed
-            # with its declared mcp/pydantic dependencies instead of being copied without them.
-            "mcp.py",
         ),
     )
 

@@ -101,19 +101,3 @@ def test_bundled_inspector_uses_explicit_fixture_root_for_deep_var_output(
     package_runtime.verify_bundled_inspector(output, runtime, fixture_root)
 
     assert calls == [([str(inspector), str(fixture)], output)]
-
-
-def test_http_package_excludes_mcp_adapter_without_its_runtime_dependencies(
-    tmp_path: Path,
-) -> None:
-    """The isolated desktop package contains only the HTTP/browser application surface."""
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "server.py").write_text("# HTTP application\n", encoding="utf-8")
-    (source / "mcp.py").write_text("# host-only adapter\n", encoding="utf-8")
-    destination = tmp_path / "destination"
-
-    package_runtime.copy_tree(source, destination)
-
-    assert (destination / "server.py").is_file()
-    assert not (destination / "mcp.py").exists()

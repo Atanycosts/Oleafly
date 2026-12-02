@@ -576,7 +576,7 @@ Oleafly 与 Super-agent 的固定提交已列于第 2 节；各专项报告提�
 | S7 | `src/app/store.ts:58`；`effects.ts:130`；`migration.ts:35` | 事务、副作用、迁移 |
 | S8 | `src/executor/dsh.ts:255`、`:434` | prepare 失败目录重试 |
 | S9 | `src/app/outbox.ts:27`；`src/sources/github-channel.ts:34`；`feishu-channel.ts:23` | 外部回复去重 |
-| W1 | [MCP 合同](../contracts/s1/mcp-surface.json)；`workbench/mcp.py:127`；`mcp_tools.py:221` | 当前工具与版本、读取 |
+| W1 | 历史 Python MCP 合同 `contracts/s1/mcp-surface.json` 与 `workbench/mcp.py:127`、`mcp_tools.py:221`（见 Git 历史）。现行入口见 [Oleafly MCP](../../../docs/mcp.md)。 | 调研时的工具、版本和读取 |
 | W2 | [World 合同](../contracts/journals/world-contract.json)；`journals/checker.py:32` | 属性、依据、裁决与失效 |
 | W3 | `projects/read_records.py:109`；`render_service.py:185`；`journals/store_checks.py:50` | 历史与依赖 |
 | W4 | [标注复核记录](../annotations/s1/ijam-english-working/review-notes.md) | Agent 标注与 Mac 历史链 |

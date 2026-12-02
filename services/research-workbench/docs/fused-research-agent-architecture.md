@@ -5,7 +5,8 @@
 > 修订核对日期：2026-11-05，Asia/Shanghai
 > 事实勘误：2026-11-04，Phase 0 源路径诊断；设计范围未扩展。当前 Agent 状态与架构见
 > [Agent status](../../../docs/agent/status.md) 和
-> [Agent architecture](../../../docs/agent/architecture.md)
+> [Agent architecture](../../../docs/agent/architecture.md)。当前 MCP 入口见
+> [Oleafly MCP](../../../docs/mcp.md)。
 > 文档性质：冻结的产品定位、架构决策、接口边界与分阶段历史设计输入
 > 实施状态：三方源码摸排已形成记录；现有核心有历史验证及未通过项，融合产品尚未实现和验收
 > 适用范围：个人、本地、自用的科研工作台
@@ -217,7 +218,7 @@ Oleafly project 与工作台 project 的关联是待实现的小型映射，不�
 
 ### 6.2 不新增通用证据真源
 
-原设计稿中“可直接建表”的 EvidenceRecord、VersionPointer、RuleVersion、CheckReceipt 不作为实施 schema。现有核心已经保存对应事实，新层只保存必要的关联与派生索引。具体字段以 [MCP 合同](../contracts/s1/mcp-surface.json)、[World 合同](../contracts/journals/world-contract.json)和服务响应为准。[W1][W2]
+原设计稿中“可直接建表”的 EvidenceRecord、VersionPointer、RuleVersion、CheckReceipt 不作为实施 schema。现有核心已经保存对应事实，新层只保存必要的关联与派生索引。复核时的字段依据见 [W1][W2]。
 
 一次结果至少应能沿引用恢复：所属项目与基线、保留源件、规则世界与绑定（若涉及检查）、实际读取或检查记录、生成记录的方法版本和覆盖范围。页级证据还依赖 render bundle、PDF/页面身份及映射方法，不能只留下源文件哈希。
 
@@ -272,7 +273,7 @@ Oleafly 的聊天 MCP 配置不等于研究任务 MCP 配置；任务路径有�
 
 ### 7.2 现有 MCP 边界与需要补齐的部分
 
-`rfw-workbench-mcp` 当前是可信本地单操作者入口，启动后注册全部 18 个工具；它没有已实现的任务级工具 allowlist 或项目 ACL。read-only annotations 是能力说明，不是授权检查。库内路径校验也不等于某个任务获得整座库的访问权。[W1]
+设计复核时，`rfw-workbench-mcp` 面向可信本地单操作者，默认注册 18 个工具。客户端选择库和启动模式，服务按库限制路径。当时的实现没有任务级工具清单或项目授权。[W1]
 
 自主接入必须在可信入口实施工具及对象范围限制，并使执行器不能直接绕过该入口修改领域库或作者目录。仅从模型菜单隐藏工具、不显示数据库路径，均不足以成为不可绕过的边界。首轮用独立测试库；若执行器仍持有任意 shell 与宿主写权限，应将结果标为受信协作验证，不宣称强隔离。
 
@@ -756,7 +757,7 @@ O 类相对固定版本 Oleafly 仓库，S 类相对固定版本 Super-agent 调
 | S1 | `README.md`；`src/core/model.ts`；`src/core/tickets.ts`；`src/app/runtime.ts`、`src/app/sessions.ts` | 原型定位、领域身份、DSH 装配与授权边界 |
 | S2 | `src/app/store.ts`、`src/app/effects.ts`、`src/app/outbox.ts`；`src/sources/github-channel.ts`、`src/sources/feishu-channel.ts` | 事务、副作用、回复去重和真实外部验证缺口 |
 | S3 | `src/core/tickets.ts`；`src/core/assignments.ts`；`src/executor/dsh.ts` | 输入归属、投递/取得区分与执行恢复 |
-| W1 | [MCP 合同](../contracts/s1/mcp-surface.json)；[MCP 服务](../src/research_file_workbench/workbench/mcp.py)；[工具注册](../src/research_file_workbench/workbench/mcp_tools.py) | 18 工具、版本、全工具入口与未知字段限制 |
+| W1 | 历史 Python MCP 合同 `contracts/s1/mcp-surface.json` 与 `workbench/mcp.py`、`workbench/mcp_tools.py`（见 Git 历史）。现行入口见 [Oleafly MCP](../../../docs/mcp.md)。 | 历史工具、版本和参数边界 |
 | W2 | [World 合同](../contracts/journals/world-contract.json)；[检查器](../src/research_file_workbench/journals/checker.py)；[检查存储](../src/research_file_workbench/journals/store_checks.py) | basis/verdict、世界引用、派生状态与当前绑定校验 |
 | W3 | [服务入口](../src/research_file_workbench/workbench/service.py)；[读取记录](../src/research_file_workbench/projects/read_records.py)；[渲染服务](../src/research_file_workbench/projects/render_service.py) | 当前执行范围、精确响应与基线依赖 |
 | W4 | 研究核心证据报告（本地历史证据，见下方历史报告目录）；[标注复核记录](../annotations/s1/ijam-english-working/review-notes.md) | 80/80 Agent 标注、Mac 历史链与设计复核时的库实例 |

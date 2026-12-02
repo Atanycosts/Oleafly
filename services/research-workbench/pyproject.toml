@@ -15,13 +15,6 @@ authors = [{ name = "Grace Young" }]
 # product differentiator; everything else prefers a maintained upstream component.
 # Adding a dependency requires a matching update to the development guide.
 dependencies = [
-  # Official Model Context Protocol SDK. The baseline declares MCP the unified entry for
-  # agents; implementing the protocol by hand would drop version negotiation, capability
-  # negotiation, cancellation and the streamable HTTP transport.
-  "mcp>=2.3,<3",
-  # Imported directly for field constraints on the MCP tool schemas. It arrives with mcp, but
-  # a direct import is declared directly rather than relied on transitively.
-  "pydantic>=2.12,<3",
   # PDF text-layer extraction for journal source fragments (page/bbox binding). PyMuPDF is
   # AGPL-3.0; local/internal use is accepted under the operator's private-tool decision, but
   # public binary bundling is separately gated. The public release omits the Workbench engine
@@ -53,7 +46,6 @@ rfw-s1-read = "research_file_workbench.docx.cli:main"
 rfw-s1-query = "research_file_workbench.docx.query_cli:main"
 rfw-project = "research_file_workbench.projects.cli:main"
 rfw-workbench = "research_file_workbench.workbench.cli:main"
-rfw-workbench-mcp = "research_file_workbench.workbench.mcp:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

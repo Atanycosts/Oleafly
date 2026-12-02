@@ -14,11 +14,12 @@ from research_file_workbench.docx.query import (
     CONTINUATION_EXHAUSTED,
     QUERY_VERSION,
 )
-from research_file_workbench.docx.report import COVERAGE_STATUS
+from research_file_workbench.docx.read_receipt import READ_RECEIPT_VERSION
+from research_file_workbench.docx.report import COVERAGE_STATUS, READER_VERSION, REPORT_VERSION
 from research_file_workbench.journals import models
 from research_file_workbench.journals.template_models import SNAPSHOT_METHOD
 from research_file_workbench.projects.render_validation import BUNDLE_VERSION
-from research_file_workbench.workbench import mcp, server
+from research_file_workbench.workbench import server
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "src/research_file_workbench"
@@ -127,24 +128,17 @@ def test_active_contract_methods_match_domain_and_http_implementations() -> None
         "strict_docx_normalization": STRICT_NORMALIZATION_VERSION,
     }
     assert world["template_comparison"]["snapshot_method"] == SNAPSHOT_METHOD
-    assert (
-        load_json_object(ROOT / "contracts/s1/read-query.json")["contract_version"] == QUERY_VERSION
-    )
+    query = load_json_object(ROOT / "contracts/s1/read-query.json")
+    assert query["contract_version"] == QUERY_VERSION
+    assert query["method_versions"] == {
+        "reader": READER_VERSION,
+        "report": REPORT_VERSION,
+        "read_receipt": READ_RECEIPT_VERSION,
+    }
     assert (
         load_json_object(ROOT / "contracts/s1/render-bundle.json")["contract_version"]
         == BUNDLE_VERSION
     )
-    mcp_contract = load_json_object(ROOT / "contracts/s1/mcp-surface.json")
-    assert mcp_contract["contract_version"] == mcp.CONTRACT_VERSION
-    assert mcp_contract["server_id"] == mcp.SERVER_ID
-    assert mcp_contract["entry_point"] == "rfw-workbench-mcp"
-    assert mcp_contract["method_versions"] == mcp.METHOD_VERSIONS
-    entry_points = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert (
-        entry_points["project"]["scripts"]["rfw-workbench-mcp"]
-        == "research_file_workbench.workbench.mcp:main"
-    )
-
     javascript = "\n".join(
         path.read_text(encoding="utf-8") for path in server.STATIC_ROOT.rglob("*.js")
     )

@@ -92,10 +92,10 @@ until author-input paths, rendering environments and fonts have been independent
 
 ### DOCX font and render integration
 
-Native font setup on this Mac requires the Homebrew `sevenzip` package and `tar`; both are
-installed. The native application is the sole production source of `OLEAFLY_FONT_DIRS`, passing
-its download and exact-resolved font-cache roots as a `os.pathsep`-separated launch value. HTTP and MCP callers do
-not choose font directories.
+Native font setup on this Mac uses the Homebrew `sevenzip` package and `tar`. The native
+application and `oleafly workbench start` supply `OLEAFLY_FONT_DIRS` at launch. They pass the
+downloaded and exact-resolved font-cache roots from the configured Oleafly data directory as an
+`os.pathsep`-separated value. Those launchers own font-directory selection for HTTP and MCP calls.
 
 Every LibreOffice render uses its own temporary profile and stages the current TTF/OTF cache bytes
 into `profile/user/fonts`, deduplicating by SHA-256 and verifying available source receipts.
@@ -128,12 +128,12 @@ downloads, and Word/WPS visual equivalence remains unverified. See the owning
 
 Since 2026-11-09 this service lives in `services/research-workbench/` within the Oleafly
 repository. From the repository root run `pnpm workbench:setup`; `pnpm tauri dev` selects
-that environment through `OLEAFLY_WORKBENCH_PYTHON`. Debug and test builds may use that explicit
-development setup. A packaged Apple Silicon release that includes the engine starts only its bundled
-`research-workbench/rfw-workbench` executable from the application resources. Packaged builds do
-not use the environment variable, the old saved Python setting, system Python or a service on a
-known port. The HTTP/MCP versions and library ownership are unchanged. The earlier standalone
-shell is frozen local history, outside the active build.
+that environment through `OLEAFLY_WORKBENCH_PYTHON`. An internal Apple Silicon bundle starts
+`research-workbench/rfw-workbench` from its application resources. Both can reuse an independent
+instance after verifying the private descriptor in the selected library. The desktop stops its
+own child through the owner pipe when it exits. Oleafly owns MCP and service lifecycle.
+Workbench owns the library and local HTTP contract. The earlier standalone shell is frozen local
+history, outside the active build.
 
 `pnpm workbench:bundle` builds the engine with PyInstaller using Python 3.12 or later, stages it
 under `src-tauri/resources/research-workbench/`, and runs a packaged readiness test with two
@@ -149,15 +149,14 @@ there is no fallback to local bundling. This prevents a public artifact from car
 while its distribution route remains unresolved.
 
 PyInstaller 6.x is a build-only dependency under GPL-2.0-or-later with its non-free
-distribution exception; `pyinstaller-hooks-contrib` is GPL-2.0-or-later. Runtime dependencies
-are already declared above, including MCP and pydantic under MIT and PyMuPDF under AGPL-3.0 or
-a commercial licence. The build writes their collected licence texts and the Python PSF licence
-to `THIRD_PARTY_NOTICES.txt` in the staged engine. A notices file alone does not establish
-AGPL corresponding-source compliance. Before a public bundle can be considered, retain the exact
-MuPDF/PyMuPDF version and complete corresponding source for the shipped binaries, the AGPL text,
-build scripts, modification notices and a valid offer, or obtain written commercial clearance
-that covers Oleafly's public binary distribution of that exact version. A release verifier must
-check that evidence against the built files before the workflow policy changes.
+distribution exception. `pyinstaller-hooks-contrib` is GPL-2.0-or-later. PyMuPDF is available
+under AGPL-3.0 or a commercial licence. The build writes the collected dependency licence texts
+and the Python PSF licence to `THIRD_PARTY_NOTICES.txt` in the staged engine. Before considering a
+public bundle, retain the exact MuPDF/PyMuPDF version and complete corresponding source for the
+shipped binaries, the AGPL text, build scripts, modification notices and a valid offer, or obtain
+written commercial clearance that covers Oleafly's public binary distribution of that exact
+version. A release verifier must check that evidence against the built files before the workflow
+policy changes.
 
 Portable tests use committed synthetic fixtures and test-only Phase 0 contracts. Private author
 catalogs, real render baselines, annotations, reports and libraries remain local. Actual Phase 0
@@ -190,18 +189,39 @@ existing data without changing the original, copy its `journal-library` director
 trusted development checkout:
 
 ```sh
-cp -R "<OLEAFLY_DATA_DIR>/journal-library" /tmp/journal-library-inspection
+cp -R "<OLEAFLY_DATA_DIR>/journal-library" /absolute/path/to/journal-library-inspection
 services/research-workbench/.venv/bin/rfw-workbench \
-  --library-root /tmp/journal-library-inspection state
-services/research-workbench/.venv/bin/rfw-workbench-mcp \
-  --library-root /tmp/journal-library-inspection --read-only
+  --library-root /absolute/path/to/journal-library-inspection state
 ```
 
-`state` reads discovery data from the copy. The MCP `--read-only` flag omits management tools,
-but read receipts can still be retained by that server; it is not a claim that no file can be
-written. A later build with a compatible engine can open the original library at its existing
-path; no snapshot, normalization or cross-process identity migration is involved. Back up the
-directory before using a different build version.
+`state` reads discovery data from the copy. A compatible build opens the original library at
+its existing path. Back up the directory before using a different build version.
+
+For saved-manuscript MCP without a desktop session, use the `oleafly` CLI on a Unix local
+build. A debug CLI on macOS or Linux uses the development interpreter. Set the following from
+the repository root after `pnpm workbench:setup`, then start the service for the copy.
+
+```sh
+export OLEAFLY_WORKBENCH_PYTHON="$PWD/services/research-workbench/.venv/bin/python"
+oleafly workbench start --library-root /absolute/path/to/journal-library-inspection
+```
+
+An internal Apple Silicon bundle that includes the Workbench engine uses the packaged engine.
+Use the same library path with `oleafly workbench status` and `oleafly workbench stop`.
+The independent service reports readiness before MCP connects to it. See the connection,
+read-only and project scope options in [Saved Word manuscripts](../../../../docs/mcp.md#saved-word-manuscripts).
+
+Run the saved DOCX stdio regression with a debug CLI and the Workbench development environment.
+From the repository root, build `cargo build -p oleafly-cli --bin oleaflyc`, then from
+`services/research-workbench` run:
+
+```sh
+OLEAFLY_TEST_CLI_BINARY="$PWD/../../src-tauri/target/debug/oleaflyc" \
+  .venv/bin/python -m pytest tests/workbench/test_oleafly_saved_docx.py
+```
+
+The tests start and stop Workbench through the CLI against isolated libraries. They verify saved
+checks, version submission, conflict details, and export of retained DOCX and PDF bytes.
 
 **研究期刊要求 / Research journal requirements** starts an existing Oleafly ResearchTask
 with the selected provider, model, reasoning effort and budget. The host supplies the
@@ -249,8 +269,8 @@ uv pip install --python /Volumes/Studio/Projects/Oleafly/services/research-workb
 The path check remains in force. The actual desktop workflow test is
 `../../e2e/tests/116-journal-checks.spec.ts`; set
 `OLEAFLY_WORKBENCH_PYTHON` when running it against the adjacent native test app.
-Development and packaged runs passed. The operator HTTP bridge does not register
-management tools for the Agent; agent-facing MCP still has the following boundary.
+Development and packaged runs passed. Journal requirements use the captured context described
+above. Saved Word manuscript operations over MCP use the Oleafly entry documented above.
 The real-provider extension requires `OLEAFLY_JOURNAL_RESEARCH_LIVE=1`,
 `OLEAFLY_JOURNAL_MANUSCRIPT` and `OLEAFLY_JOURNAL_GUIDE`. It uses the saved provider
 credentials and is opt-in because it consumes model usage.
@@ -276,29 +296,9 @@ runs as an isolated macOS source application. See the repository-level
 [Agent architecture](../../../../docs/agent/architecture.md) for current integration state and
 runtime boundaries. The 2026-11-05 source-build report is retained only as local historical
 evidence under `.private/workspace-consolidation-20261109/workbench-original-source/reports/`;
-it is not part of the public clean checkout.
-Use an application-owned library and start the agent-facing server with explicit read-only scope:
-
-```sh
-PYTHONPATH=src .venv/bin/python -m research_file_workbench.workbench.mcp \
-  --library-root /absolute/path/to/library --read-only
-```
-
-`--read-only` omits the seven management tools; the remaining 11 tools still persist normal
-read receipts. The default operator entry retains all 18 tools. Both modes reject unknown
-top-level tool argument names before any service operation; the SDK still validates values.
-This small argument-name check uses the official SDK's public middleware hook, whose 2.x
-signature is provisional. Real-stdio tests exercise the hook and direct calls to omitted tools.
-There is no new runtime dependency, permission service or retry layer.
-
-Read-only scope covers the selected library, not one project or task. Oleafly now sends
-project/task/generation as optional `_meta` on `read_objects` calls to the Workbench MCP server;
-the values are retained for local receipt correlation only, not authentication or access control.
-The desktop native task path preserves `readOnlyHint`, so a configured server's read-only
-tools work with task commands turned off; other MCP tools retain the existing approval gate.
-The server enforces the 11-tool surface independently of these client hints. Both legacy and
-modern MCP request paths retain caller metadata; modern protocol metadata is preserved alongside
-it. The recorded native run uses the modern `2026-07-28` protocol.
+it is local historical evidence. The run used the retired Python MCP adapter and verified
+caller correlation in saved read receipts. Existing receipts can be recovered through the
+retained read operation. See the dated record in [S1 progress](../s1-progress.md#oleafly-integration-history-2026-11-05-frozen).
 
 Native ResearchTask exposes supported reasoning-effort choices for custom suppliers. If an older
 stored model list has no reasoning metadata, refresh it through Settings, AI, the supplier's model
@@ -332,9 +332,8 @@ Old page bundles remain retained, but new page reads reject incompatible method 
 Re-register independently authored inputs to create a current bundle; do not relabel an old record.
 
 Current query and read-receipt versions are recorded in the
-[Workbench method versions](../../contracts/s1/mcp-surface.json).
-Optional Oleafly task metadata is retained as local correlation in new read receipts only; it is
-not authentication. Cursor decoding uses the shared strict JSON
+[Workbench query contract](../../contracts/s1/read-query.json). Existing receipt caller fields
+identify the local task that opened the read. Cursor decoding uses the shared strict JSON
 boundary: duplicate keys, non-finite values, malformed Base64 or an unexpected cursor shape are
 refused. A cursor from a different query method cannot continue because the method is part of the
 cursor binding.

@@ -5,7 +5,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from research_file_workbench.common.hashing import sha256_bytes
-from research_file_workbench.docx.query import QUERY_VERSION
+from research_file_workbench.docx.query import QUERY_VERSION, ReadQuery
+from research_file_workbench.docx.read_receipt import ReadCaller
 from research_file_workbench.workbench.service import WorkbenchService
 from tests.workbench.test_server import _request
 
@@ -117,3 +118,30 @@ def test_read_delivers_exact_retained_comment_and_accepted_text_without_saving_d
     )
     assert original["text"] == revised["content"]["source_text"]
     assert "text_projection" not in original
+
+
+def test_http_recovers_legacy_mcp_read_with_its_task_correlation(running_server):
+    service = running_server.service
+    project = service.import_manuscript("Captured DOCX", FIXTURE.name, FIXTURE.read_bytes())
+    project_id = project["project_id"]
+    caller = ReadCaller(
+        system="oleafly", project_id="linked-project", task_id="task-1", generation=3
+    )
+    response = service.read(
+        project_id,
+        ReadQuery(region="body", object_type="text_block", page_size=1),
+        project["baseline_id"],
+        None,
+        client_id="workbench-mcp",
+        caller=caller,
+    )
+    receipt = response["read_receipt"]
+    assert receipt["client_id"] == "workbench-mcp"
+    assert receipt["caller"] == caller.to_json()
+
+    running_server.service = WorkbenchService(service.root)
+    assert _request(
+        running_server,
+        "GET",
+        f"/api/read?project_id={project_id}&read_record_id={receipt['read_record_id']}",
+    ) == (200, response)

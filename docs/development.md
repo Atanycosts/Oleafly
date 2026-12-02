@@ -148,13 +148,15 @@ AGPL notices/offer or written commercial clearance, plus a release check that ti
 evidence to the shipped version. Neither path is approved in this checkout. Local bundles
 must not be uploaded as public release artifacts. See [Releasing](releasing.md#public-workbench-engine).
 
-Packaged builds start only the engine inside their own application resources. They do not
-read `workbench-python.json`, accept `OLEAFLY_WORKBENCH_PYTHON`, attach to a service on a known
-port, or fall back to system Python. Intel macOS, Windows and Linux builds, and the current
-public Apple Silicon build, show an explicit unavailable state. That state keeps the existing
-`<OLEAFLY_DATA_DIR>/journal-library` in place and does not migrate or rewrite it. To inspect
-that data without changing the original, copy the directory and open the copy with a trusted
-development checkout; see the
+Development and internal builds discover a running Workbench by its private descriptor
+under the selected library. The desktop checks that instance in the background and starts
+its own engine on demand when the library is free. After attaching to an independent
+service, the desktop keeps that library selected through an outage. New requests resume
+after the same library's restarted instance is verified. The desktop closes its own
+process's owner pipe at app exit. A packaged internal build uses the engine in its app
+resources when starting a service. Public builds omit the engine and disable service reuse.
+An unavailable engine leaves `<OLEAFLY_DATA_DIR>/journal-library` in place for inspection
+with a compatible build. See the
 [Workbench development guide](../services/research-workbench/docs/engineering/development-guide.md#oleafly-application-and-mcp-connection).
 
 For a local daily installation, set `VITE_LOCAL_WORKBENCH=1` when building the
@@ -221,7 +223,10 @@ to the JavaScript heap, not to the build process's total memory.
 The project file remains a read-only source. Opening an unmanaged document
 imports it into a Workbench working copy and records the path-to-workbench
 mapping. **Save** commits the current editor bytes as a new baseline;
-**Download DOCX** exports those bytes without changing the baseline. Concurrent
+**Export** distinguishes current editor bytes (DOCX) from a render of the
+retained baseline (PDF). **Versions** reads the ordered manuscript baselines
+and verifies the requested source before preview. Restoring uses the normal
+fixed-request save and compare-and-swap to create a new baseline. Concurrent
 opens are deduplicated, and a later open reads the latest saved baseline.
 Same-path, same-source opens restore that working copy, renames follow the
 content hash, and an external replacement offers the old draft, an exact draft
@@ -233,8 +238,8 @@ layout switches. The shared tab strip routes Word close requests through the
 existing save/discard flow; it cannot bypass an in-flight save or check.
 `useWorkspaceSurfaceStore` owns navigation only. The existing document and
 Workbench stores continue to own sessions, saved versions and journal records.
-Journal checks uses one controller: it renders manuscript/template selection
-and check actions into the sidebar and displays results in the center.
+Journal checks owns manuscript and template selection and historical results.
+A check started in Word uses the existing result browser beside that draft.
 Rule evidence, retained annotation sources, source-library reviews, version comparisons
 and historical-check selection share the controller's request sequence, so a late response cannot
 replace the details after another manuscript opens from the file tree.
@@ -303,13 +308,11 @@ family, PostScript name, weight, style and recorded version. This verifies the c
 without adding a version requirement to a journal rule that only names a family. Source receipts
 retain actual versions/hashes; the font UI presents names, versions and provenance. The render record distinguishes supplied cache bytes
 from actual PDF font names; same-family versions selected by system and LibreOffice may differ.
-DOCX work maintains new UI keys in the Chinese and English catalogs. Complete
-other-language coverage and validation are outside this round's scope. The current
-verified DOCX browser flow is macOS-only; Windows native validation is out of scope
-for this round rather than a pending check. See the current
-[Agent status](agent/status.md#docx-任务活动与保存归属2026-11-12).
+DOCX work maintains new UI keys in the Chinese and English catalogs. See the
+[desktop Word acceptance](agent/status.md#桌面-word-改稿到导出2026-12-01)
+for the verified macOS workflow and platform coverage.
 
-Saved DOCX PDF previews use a locally installed LibreOffice executable. The native bridge checks
+Saved DOCX PDF previews and exports use a locally installed LibreOffice executable. The native bridge checks
 `OLEAFLY_LIBREOFFICE`, the configured `soffice` locator, and standard macOS/Windows install
 locations; the sidebar also accepts an explicit executable path. Workbench reads only the retained
 baseline, creates a private temporary LibreOffice profile below its own library, checks the PDF

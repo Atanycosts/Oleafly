@@ -1520,7 +1520,7 @@ async fn connect_stdio_server_with_probe_timeout(
     let mut probe = StdioTransport::spawn(command, args, environment).await?;
     let discovery = tokio::time::timeout(probe_timeout, discover_server(&mut probe)).await;
     match discovery {
-        Ok(Ok((true, _))) => {
+        Ok(Ok(true)) => {
             let result = list_tools(&mut probe, 2, true).await;
             probe.shutdown().await;
             result
@@ -1529,7 +1529,7 @@ async fn connect_stdio_server_with_probe_timeout(
             probe.shutdown().await;
             Err(error)
         }
-        Ok(Ok((false, _))) | Ok(Err(_)) | Err(_) => {
+        Ok(Ok(false)) | Ok(Err(_)) | Err(_) => {
             probe.shutdown().await;
             let mut transport = StdioTransport::spawn(command, args, environment).await?;
             let result = connect_legacy_and_list_tools(&mut transport).await;
@@ -1553,7 +1553,6 @@ where
         server,
         tool_handle,
         arguments,
-        None,
         authorize,
         tokio::time::Instant::now() + AGENT_TOOL_TIMEOUT,
     )
@@ -1564,7 +1563,6 @@ async fn connect_server_and_call_until<F>(
     server: McpServerConfig,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     authorize: F,
     execution_deadline: tokio::time::Instant,
 ) -> Result<serde_json::Value, McpConnectionError>
@@ -1579,7 +1577,6 @@ where
                 &env,
                 tool_handle,
                 arguments,
-                task_meta,
                 authorize,
                 MODERN_STDIO_PROBE_TIMEOUT,
                 execution_deadline,
@@ -1590,7 +1587,7 @@ where
             let mut transport = RemoteTransport::new_for_tool_call(&url, &headers)?;
             let result = tokio::time::timeout_at(
                 execution_deadline,
-                connect_and_call_tool(&mut transport, tool_handle, arguments, task_meta, authorize),
+                connect_and_call_tool(&mut transport, tool_handle, arguments, authorize),
             )
             .await
             .unwrap_or(Err(McpConnectionError::ToolTimeout));
@@ -1619,7 +1616,6 @@ where
         environment,
         tool_handle,
         arguments,
-        None,
         authorize,
         probe_timeout,
         tokio::time::Instant::now() + AGENT_TOOL_TIMEOUT,
@@ -1634,7 +1630,6 @@ async fn connect_stdio_server_and_call_until<F>(
     environment: &std::collections::BTreeMap<String, String>,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     authorize: F,
     probe_timeout: Duration,
     execution_deadline: tokio::time::Instant,
@@ -1650,20 +1645,10 @@ where
     );
     let discovery = tokio::time::timeout_at(probe_deadline, discover_server(&mut probe)).await;
     match discovery {
-        Ok(Ok((true, server_name))) => {
-            let task_meta =
-                task_meta.filter(|_| server_name.as_deref() == Some("research-file-workbench"));
+        Ok(Ok(true)) => {
             let result = tokio::time::timeout_at(
                 execution_deadline,
-                list_authorize_and_call(
-                    &mut probe,
-                    2,
-                    true,
-                    tool_handle,
-                    arguments,
-                    task_meta,
-                    authorize,
-                ),
+                list_authorize_and_call(&mut probe, 2, true, tool_handle, arguments, authorize),
             )
             .await
             .unwrap_or(Err(McpConnectionError::ToolTimeout));
@@ -1674,26 +1659,16 @@ where
             probe.shutdown().await;
             Err(error)
         }
-        Ok(Ok((false, _))) | Ok(Err(_)) | Err(_) => {
+        Ok(Ok(false)) | Ok(Err(_)) | Err(_) => {
             probe.shutdown().await;
             if tokio::time::Instant::now() >= execution_deadline {
                 return Err(McpConnectionError::ToolTimeout);
             }
             let mut transport = StdioTransport::spawn(command, args, environment).await?;
             let result = tokio::time::timeout_at(execution_deadline, async {
-                let server_name = initialize_legacy(&mut transport).await?;
-                let task_meta =
-                    task_meta.filter(|_| server_name.as_deref() == Some("research-file-workbench"));
-                list_authorize_and_call(
-                    &mut transport,
-                    3,
-                    false,
-                    tool_handle,
-                    arguments,
-                    task_meta,
-                    authorize,
-                )
-                .await
+                initialize_legacy(&mut transport).await?;
+                list_authorize_and_call(&mut transport, 3, false, tool_handle, arguments, authorize)
+                    .await
             })
             .await
             .unwrap_or(Err(McpConnectionError::ToolTimeout));
@@ -1710,8 +1685,7 @@ where
     T: McpClientTransport,
 {
     transport.set_protocol_version(Some(MODERN_PROTOCOL_VERSION))?;
-    let (modern, _) = discover_server(transport).await?;
-    if modern {
+    if discover_server(transport).await? {
         return list_tools(transport, 2, true).await;
     }
     transport.set_protocol_version(None)?;
@@ -1728,7 +1702,7 @@ where
     list_tools(transport, 3, false).await
 }
 
-async fn initialize_legacy<T>(transport: &mut T) -> Result<Option<String>, McpConnectionError>
+async fn initialize_legacy<T>(transport: &mut T) -> Result<(), McpConnectionError>
 where
     T: McpClientTransport,
 {
@@ -1754,10 +1728,6 @@ where
         )));
     }
     transport.set_protocol_version(Some(protocol_version))?;
-    let server_name = result
-        .pointer("/serverInfo/name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned);
     let initialized = serde_json::json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized"
@@ -1767,14 +1737,13 @@ where
             "notifications/initialized returned an unexpected response",
         ));
     }
-    Ok(server_name)
+    Ok(())
 }
 
 async fn connect_and_call_tool<T, F>(
     transport: &mut T,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     authorize: F,
 ) -> Result<serde_json::Value, McpConnectionError>
 where
@@ -1782,34 +1751,13 @@ where
     F: FnOnce() -> Result<(), McpConnectionError>,
 {
     transport.set_protocol_version(Some(MODERN_PROTOCOL_VERSION))?;
-    let (modern, server_name) = discover_server(transport).await?;
-    if modern {
-        let task_meta =
-            task_meta.filter(|_| server_name.as_deref() == Some("research-file-workbench"));
-        return list_authorize_and_call(
-            transport,
-            2,
-            true,
-            tool_handle,
-            arguments,
-            task_meta,
-            authorize,
-        )
-        .await;
+    if discover_server(transport).await? {
+        return list_authorize_and_call(transport, 2, true, tool_handle, arguments, authorize)
+            .await;
     }
     transport.set_protocol_version(None)?;
-    let server_name = initialize_legacy(transport).await?;
-    let task_meta = task_meta.filter(|_| server_name.as_deref() == Some("research-file-workbench"));
-    list_authorize_and_call(
-        transport,
-        3,
-        false,
-        tool_handle,
-        arguments,
-        task_meta,
-        authorize,
-    )
-    .await
+    initialize_legacy(transport).await?;
+    list_authorize_and_call(transport, 3, false, tool_handle, arguments, authorize).await
 }
 
 async fn list_authorize_and_call<T, F>(
@@ -1818,7 +1766,6 @@ async fn list_authorize_and_call<T, F>(
     modern: bool,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     authorize: F,
 ) -> Result<serde_json::Value, McpConnectionError>
 where
@@ -1842,7 +1789,6 @@ where
         AGENT_TOOL_CALL_ID,
         tool_handle,
         arguments,
-        task_meta.filter(|_| tool_handle == "read_objects"),
         modern,
         headers,
     )
@@ -1854,14 +1800,13 @@ async fn call_tool<T>(
     id: u64,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     modern: bool,
     headers: std::collections::BTreeMap<String, String>,
 ) -> Result<serde_json::Value, McpConnectionError>
 where
     T: McpClientTransport,
 {
-    let request = tool_call_request(id, tool_handle, arguments, task_meta, modern);
+    let request = tool_call_request(id, tool_handle, arguments, modern);
     let response = required_response(
         transport.send_with_headers(request, headers).await?,
         "tools/call",
@@ -1873,7 +1818,6 @@ fn tool_call_request(
     id: u64,
     tool_handle: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
     modern: bool,
 ) -> serde_json::Value {
     let mut params = serde_json::json!({
@@ -1882,14 +1826,6 @@ fn tool_call_request(
     });
     if modern {
         params["_meta"] = modern_request_metadata();
-    }
-    if let Some(task_meta) = task_meta {
-        if modern {
-            params["_meta"]["com.oleafly/research-task"] =
-                task_meta["com.oleafly/research-task"].clone();
-        } else {
-            params["_meta"] = task_meta;
-        }
     }
     serde_json::json!({
         "jsonrpc": "2.0",
@@ -1916,7 +1852,7 @@ fn tool_call_result(
     Ok(result.clone())
 }
 
-async fn discover_server<T>(transport: &mut T) -> Result<(bool, Option<String>), McpConnectionError>
+async fn discover_server<T>(transport: &mut T) -> Result<bool, McpConnectionError>
 where
     T: McpClientTransport,
 {
@@ -1928,7 +1864,7 @@ where
     });
     let response = match transport.send(request).await {
         Ok(Some(response)) => response,
-        Ok(None) => return Ok((false, None)),
+        Ok(None) => return Ok(false),
         Err(McpConnectionError::RemoteStatus {
             status,
             method,
@@ -1941,7 +1877,7 @@ where
                 return Err(error);
             }
             if [400, 404, 405].contains(&status) {
-                return Ok((false, None));
+                return Ok(false);
             }
             return Err(McpConnectionError::RemoteStatus {
                 status,
@@ -1956,7 +1892,7 @@ where
             return Err(error);
         }
         if error.is_object() {
-            return Ok((false, None));
+            return Ok(false);
         }
     }
     let result = rpc_result(&response, 1, "server/discover").map_err(|error| match error {
@@ -1986,13 +1922,7 @@ where
             versions.join(", ")
         )));
     }
-    Ok((
-        true,
-        result
-            .pointer("/_meta/io.modelcontextprotocol~1serverInfo/name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-    ))
+    Ok(true)
 }
 
 fn modern_request_metadata() -> serde_json::Value {
@@ -3225,7 +3155,6 @@ pub async fn mcp_agent_tool_call<R: tauri::Runtime>(
         server.clone(),
         &tool_handle,
         arguments,
-        None,
         || {
             ensure_agent_tool_binding(
                 state.inner(),
@@ -3724,22 +3653,15 @@ pub(crate) async fn call_enabled_server_tool(
     server_name: &str,
     tool: &str,
     arguments: serde_json::Value,
-    task_meta: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let name = server_name.to_owned();
     let server =
         read_config_off_runtime(move || load_enabled_server(&AppConfigRepository, &name)).await?;
     let deadline = tokio::time::Instant::now() + AGENT_TOOL_TIMEOUT;
-    let result = connect_server_and_call_until(
-        server.clone(),
-        tool,
-        arguments,
-        task_meta,
-        || Ok(()),
-        deadline,
-    )
-    .await
-    .map_err(|error| redact_server_values(&server, error.to_string()))?;
+    let result =
+        connect_server_and_call_until(server.clone(), tool, arguments, || Ok(()), deadline)
+            .await
+            .map_err(|error| redact_server_values(&server, error.to_string()))?;
     let matcher = server_value_matcher(&server)
         .map_err(|_| "MCP tool result could not be returned safely.".to_string())?;
     Ok(redact_json_value(result, matcher.as_ref()))
@@ -3775,7 +3697,6 @@ pub(crate) async fn call_stdio_tool(
         env,
         tool,
         arguments,
-        None,
         || Ok(()),
         MODERN_STDIO_PROBE_TIMEOUT,
         tokio::time::Instant::now() + timeout,
@@ -5327,7 +5248,6 @@ mod tests {
             &mut transport,
             "search",
             serde_json::json!({"query": "rust"}),
-            None,
             || {
                 authorized = true;
                 Ok(())
@@ -5348,7 +5268,10 @@ mod tests {
         );
         assert_eq!(transport.sent[2]["params"]["name"], "search");
         assert_eq!(transport.sent[2]["params"]["arguments"]["query"], "rust");
-        assert!(transport.sent[2]["params"].get("_meta").is_some());
+        assert_eq!(
+            transport.sent[2]["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            MODERN_PROTOCOL_VERSION
+        );
     }
 
     #[tokio::test]
@@ -5385,11 +5308,9 @@ mod tests {
         };
 
         let result =
-            connect_and_call_tool(&mut transport, "fetch", serde_json::json!({}), None, || {
-                Ok(())
-            })
-            .await
-            .unwrap();
+            connect_and_call_tool(&mut transport, "fetch", serde_json::json!({}), || Ok(()))
+                .await
+                .unwrap();
 
         assert_eq!(result["content"][0]["text"], "legacy result");
         assert_eq!(
@@ -5407,84 +5328,6 @@ mod tests {
             ]
         );
         assert!(transport.sent[4]["params"].get("_meta").is_none());
-    }
-
-    #[tokio::test]
-    async fn native_task_metadata_only_reaches_workbench_content_reads() {
-        let task_meta = serde_json::json!({
-            "com.oleafly/research-task": {
-                "system": "oleafly", "project_id": "project-1",
-                "task_id": "task-1", "generation": 4
-            }
-        });
-        for modern in [false, true] {
-            for (server_name, tool_name, expects_meta) in [
-                ("research-file-workbench", "read_objects", true),
-                ("research-file-workbench", "saved_read", false),
-                ("another-server", "read_objects", false),
-            ] {
-                let discovery = if modern {
-                    serde_json::json!({
-                        "jsonrpc": "2.0", "id": 1,
-                        "result": {
-                            "resultType": "complete", "supportedVersions": [MODERN_PROTOCOL_VERSION],
-                            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": server_name}}
-                        }
-                    })
-                } else {
-                    serde_json::json!({
-                        "jsonrpc": "2.0", "id": 1,
-                        "error": {"code": -32601, "message": "Method not found"}
-                    })
-                };
-                let mut replies = VecDeque::from([Ok(Some(discovery))]);
-                if !modern {
-                    replies.push_back(Ok(Some(serde_json::json!({
-                        "jsonrpc": "2.0", "id": 2,
-                        "result": {
-                            "protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                            "serverInfo": {"name": server_name, "version": "1"}
-                        }
-                    }))));
-                    replies.push_back(Ok(None));
-                }
-                replies.push_back(Ok(Some(serde_json::json!({
-                    "jsonrpc": "2.0", "id": if modern { 2 } else { 3 },
-                    "result": {"resultType": "complete", "tools": [{"name": tool_name, "inputSchema": {"type": "object"}}]}
-                }))));
-                replies.push_back(Ok(Some(serde_json::json!({
-                    "jsonrpc": "2.0", "id": AGENT_TOOL_CALL_ID,
-                    "result": {"resultType": "complete", "content": [{"type": "text", "text": "retained result"}]}
-                }))));
-                let mut transport = FakeTransport {
-                    replies,
-                    sent: Vec::new(),
-                };
-                connect_and_call_tool(
-                    &mut transport,
-                    tool_name,
-                    serde_json::json!({}),
-                    Some(task_meta.clone()),
-                    || Ok(()),
-                )
-                .await
-                .unwrap();
-                let params = &transport.sent.last().unwrap()["params"];
-                assert_eq!(
-                    params.pointer("/_meta/com.oleafly~1research-task"),
-                    expects_meta.then_some(&task_meta["com.oleafly/research-task"]),
-                    "{server_name}/{tool_name}, modern={modern}"
-                );
-                if modern {
-                    assert_eq!(
-                        params["_meta"]["io.modelcontextprotocol/protocolVersion"],
-                        MODERN_PROTOCOL_VERSION
-                    );
-                } else if !expects_meta {
-                    assert!(params.get("_meta").is_none());
-                }
-            }
-        }
     }
 
     #[tokio::test]
@@ -5512,17 +5355,11 @@ mod tests {
             sent: Vec::new(),
         };
 
-        let error = connect_and_call_tool(
-            &mut transport,
-            "search",
-            serde_json::json!({}),
-            None,
-            || {
-                Err(protocol_error(
-                    "MCP server 'papers' was disabled before the tool call",
-                ))
-            },
-        )
+        let error = connect_and_call_tool(&mut transport, "search", serde_json::json!({}), || {
+            Err(protocol_error(
+                "MCP server 'papers' was disabled before the tool call",
+            ))
+        })
         .await
         .unwrap_err();
 
@@ -5559,7 +5396,6 @@ mod tests {
             &mut transport,
             "removed_tool",
             serde_json::json!({}),
-            None,
             || Ok(()),
         )
         .await
@@ -5604,7 +5440,6 @@ mod tests {
                 AGENT_TOOL_CALL_ID,
                 "search",
                 serde_json::json!({}),
-                None,
                 true,
                 BTreeMap::new(),
             )
@@ -7031,7 +6866,6 @@ mod tests {
             server,
             "publish",
             serde_json::json!({}),
-            None,
             || Ok(()),
             deadline,
         )
@@ -7728,6 +7562,99 @@ mod tests {
             validate_command_webview("main", "preview").unwrap_err(),
             "MCP server settings are unavailable from this window."
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires OLEAFLY_TEST_CLI_BINARY and OLEAFLY_TEST_SAVED_DOCX_EXPORT"]
+    async fn saved_docx_exports_fit_the_native_stdio_client() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use sha2::{Digest, Sha256};
+
+        let cli = PathBuf::from(std::env::var_os("OLEAFLY_TEST_CLI_BINARY").unwrap());
+        let fixture = PathBuf::from(std::env::var_os("OLEAFLY_TEST_SAVED_DOCX_EXPORT").unwrap());
+        let selection: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&fixture).unwrap()).unwrap();
+        let args = [
+            "mcp".into(),
+            "--library-root".into(),
+            selection["library_root"].as_str().unwrap().into(),
+            "--workbench-project".into(),
+            selection["project_id"].as_str().unwrap().into(),
+            "--read-only".into(),
+        ];
+        let env = BTreeMap::from([(
+            "OLEAFLY_DATA_DIR".into(),
+            fixture
+                .parent()
+                .unwrap()
+                .join("client-data")
+                .display()
+                .to_string(),
+        )]);
+        for format in ["docx", "pdf"] {
+            let expected = std::fs::read(selection[format].as_str().unwrap()).unwrap();
+            assert!(expected.len() > 1024 * 1024);
+            let digest = format!("{:x}", Sha256::digest(&expected));
+            let mut arguments = serde_json::json!({
+                "project_id": selection["project_id"], "baseline_id": selection["baseline_id"],
+                "format": format,
+            });
+            if format == "pdf" {
+                arguments["render_bundle_id"] = selection["render_bundle_id"].clone();
+            }
+            let mut exported = Vec::new();
+            let mut pages = 0;
+            while exported.len() < expected.len() {
+                arguments["offset"] = serde_json::json!(exported.len());
+                let result = call_stdio_tool(
+                    &cli,
+                    &args,
+                    &env,
+                    "export_saved_docx",
+                    arguments.clone(),
+                    AGENT_TOOL_TIMEOUT,
+                )
+                .await
+                .unwrap();
+                assert_ne!(result["isError"], true, "{result}");
+                let page = &result["structuredContent"];
+                assert_eq!(page["baseline_id"], selection["baseline_id"]);
+                assert_eq!(
+                    page[if format == "pdf" {
+                        "sha256"
+                    } else {
+                        "source_sha256"
+                    }],
+                    digest
+                );
+                assert_eq!(page["total_bytes"], expected.len());
+                assert_eq!(page["offset"], exported.len());
+                let chunk = page["chunk_base64"].as_str().unwrap();
+                assert!(page.get("content_base64").is_none());
+                assert!(!result["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(chunk));
+                let bytes = STANDARD.decode(chunk).unwrap();
+                assert!(!bytes.is_empty());
+                exported.extend(bytes);
+                pages += 1;
+                if exported.len() < expected.len() {
+                    assert_eq!(page["next_offset"], exported.len());
+                } else {
+                    assert!(page["next_offset"].is_null());
+                }
+            }
+            assert!(pages > 1);
+            assert!(
+                exported == expected,
+                "Reassembled {format} differs from the saved bytes"
+            );
+            eprintln!(
+                "{format}: {} bytes in {pages} replies, SHA-256 {digest}",
+                exported.len()
+            );
+        }
     }
 
     #[tokio::test]

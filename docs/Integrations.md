@@ -9,7 +9,7 @@ preflight do not require an account.
 | Integration | Purpose | Boundary |
 | --- | --- | --- |
 | Git hosting (GitHub, GitLab, Gitea, Forgejo, Codeberg) | Sign-in with a browser code (github.com) or an access token, repository lists, publish, import, push and pull | Network calls go only to servers you add. Tokens stay in encrypted storage, and Git gets one only for that server's addresses |
-| MCP | Expose project tools to external clients | Localhost HTTP with a bearer token you can regenerate, and the same approval model |
+| [MCP](mcp.md) | Expose project and saved Word tools to external clients | Start `oleafly mcp` over stdio. The desktop bridge uses loopback HTTP, a bearer token and the app's approval policy. |
 | alphaXiv | Lets the assistant search papers, read them and use your alphaXiv library, through alphaXiv's MCP server | API key from alphaXiv; the assistant asks before each call, and a key alphaXiv refuses is not saved |
 | Zotero | Search the whole Zotero library while citing, add only the cited entries to the project's `.bib` and keep them up to date, or import a whole library | Read-only. Talks to Zotero on this computer through its local API with no account, or to zotero.org with an API key kept in encrypted storage that never reaches the webview |
 | AI providers | Chat, edits, compilation assistance, and figure generation | User-selected hosted provider or local Ollama model; credentials stay local |
@@ -33,7 +33,9 @@ or compiler packages.
 ## Security expectations
 
 - No integration may silently send project files.
-- User approval is required for file-changing AI actions.
+- The desktop approval policy governs file-changing AI actions. Saved Word changes over the
+  desktop MCP bridge always ask for approval. A direct connection to an explicitly selected
+  Workbench library uses the client configuration to permit writes or restrict it to reads and export.
 - OAuth, AI, and MCP credentials use encrypted app-managed storage.
 - Network-dependent operations expose offline and unavailable states explicitly.
 - External clients cannot bypass the application's file sandbox or approval
