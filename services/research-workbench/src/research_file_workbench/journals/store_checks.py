@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from typing import cast
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from research_file_workbench.common.json_io import (
 from research_file_workbench.docx.report import READER_VERSION
 from research_file_workbench.journals.checker import validate_check_result
 from research_file_workbench.journals.models import CHECKER_VERSION, validate_world_for_execution
+from research_file_workbench.journals.store_bindings import bind_project
 from research_file_workbench.journals.store_records import (
     BindingConflictError,
     WorldStoreError,
@@ -30,34 +32,39 @@ from research_file_workbench.journals.store_records import (
 )
 
 
-def save_check(connection: sqlite3.Connection, check: JsonObject) -> JsonObject:
+def save_check(
+    connection: sqlite3.Connection, check: JsonObject, *, rule_rebind_root: Path | None
+) -> JsonObject:
     """Retain an immutable check while its exact project binding is current."""
     check_id = require_text(check.get("check_id"), "check_id")
     _validate_check_identity(check)
-    payload = encode_json_object(check)
     existing = connection.execute(
         "SELECT * FROM check_record WHERE check_id=?", (check_id,)
     ).fetchone()
     if existing is not None:
         saved = check_record(connection, existing)
-        if existing["payload"] != payload:
+        if existing["payload"] != encode_json_object(check):
             raise WorldStoreError("Check identity already identifies different content")
         return saved
-    _validate_new_check(connection, check)
+    check = _prepare_new_check(connection, check, rule_rebind_root)
+    payload = encode_json_object(check)
     _insert_check(connection, check, check_id, payload)
     return decode_json_object(payload)
 
 
-def _validate_new_check(connection: sqlite3.Connection, check: JsonObject) -> None:
+def _prepare_new_check(
+    connection: sqlite3.Connection, check: JsonObject, rule_rebind_root: Path | None
+) -> JsonObject:
     if "world" in check:
         raise WorldStoreError("New checks must reference the retained world, not duplicate it")
     if {"validity", "stale_reasons", "update_available", "dispositions"}.intersection(check):
         raise WorldStoreError(
             "New checks must not persist derived validity, updates or dispositions"
         )
-    binding = current_binding(connection, require_text(check["project_id"], "project_id"))
+    project_id = require_text(check["project_id"], "project_id")
+    binding = current_binding(connection, project_id)
     if binding is None or any(
-        binding[name] != check[name] for name in ("binding_id", "baseline_id", "world_version_id")
+        binding[name] != check[name] for name in ("binding_id", "world_version_id")
     ):
         raise BindingConflictError(
             "Check binding is no longer current; check the selected binding again"
@@ -73,17 +80,28 @@ def _validate_new_check(connection: sqlite3.Connection, check: JsonObject) -> No
     if not template_check and check.get("reader_version") != READER_VERSION:
         raise WorldStoreError("New checks must use the current reader method")
     validate_check_dependencies(check)
+    world_version_id = require_text(check["world_version_id"], "world_version_id")
     world = world_record(
         connection,
-        required_row(
-            connection,
-            "world",
-            "version_id",
-            require_text(check["world_version_id"], "world_version_id"),
-        ),
+        required_row(connection, "world", "version_id", world_version_id),
     )
     validate_world_for_execution(world)
     validate_check_result(check, world)
+    if binding["baseline_id"] == check["baseline_id"]:
+        return check
+    if rule_rebind_root is None or template_check:
+        raise BindingConflictError("Check baseline differs from its current binding")
+    replacement = bind_project(
+        connection,
+        project_id,
+        rule_rebind_root.as_posix(),
+        require_text(check["baseline_id"], "baseline_id"),
+        world_version_id,
+        expected_binding_id=require_text(check["binding_id"], "binding_id"),
+        actor_id=require_text(check.get("actor_id"), "actor_id"),
+        surface=require_text(check.get("surface"), "surface"),
+    )
+    return {**check, "binding_id": replacement["binding_id"]}
 
 
 def _validate_check_identity(check: JsonObject) -> None:

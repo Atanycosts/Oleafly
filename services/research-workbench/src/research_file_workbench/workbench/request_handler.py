@@ -37,12 +37,13 @@ from research_file_workbench.workbench.http_boundary import (
     encode_json_body,
     named_upload,
     optional_text,
+    query_text,
     require_local_origin,
     require_query_fields,
     require_session_token,
     text,
 )
-from research_file_workbench.workbench.service import ManuscriptUpdateRefused
+from research_file_workbench.workbench.service import CheckInputError, ManuscriptUpdateRefused
 from research_file_workbench.workbench.template_candidate_adoption import adopt_template_candidate
 from research_file_workbench.workbench.template_candidate_review import (
     CandidateReviewConflictError,
@@ -81,6 +82,8 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query, keep_blank_values=True)
             if parsed.path == "/api/session":
+                if self.server.independently_owned:
+                    self._require_token()
                 require_query_fields(query, set())
                 self._json(
                     {
@@ -89,9 +92,13 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
                         "asset_version": self.server.asset_version,
                     }
                 )
+            elif parsed.path == "/api/instance":
+                self._prove_instance(query)
             elif parsed.path == "/favicon.ico":
                 self._send(HTTPStatus.NO_CONTENT, b"", "image/x-icon")
             elif parsed.path.startswith("/api/"):
+                if self.server.independently_owned:
+                    self._require_token()
                 self._handle_api_get(parsed.path, query)
             else:
                 self._static(parsed.path)
@@ -123,6 +130,9 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             }
             require_query_fields(parse_qs(parsed.query, keep_blank_values=True), set())
             payload = self._request_json()
+            if parsed.path == "/api/instance/stop":
+                self._stop_instance(payload)
+                return
             template_routes = {
                 "/api/template-world": adopt_template,
                 "/api/docx-format": retain_format,
@@ -155,9 +165,15 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/bind":
                 self._bind(payload)
             elif parsed.path == "/api/check":
-                require_keys(payload, {"project_id"})
+                require_keys(payload, {"project_id"}, {"expected_baseline_id"})
                 self._json(
-                    self.server.service.run_check(text(payload, "project_id"), surface="browser")
+                    self.server.service.run_check(
+                        text(payload, "project_id"),
+                        expected_baseline_id=text(payload, "expected_baseline_id")
+                        if "expected_baseline_id" in payload
+                        else None,
+                        surface="browser",
+                    )
                 )
             elif parsed.path == "/api/disposition":
                 require_keys(payload, {"check_id", "rule_id", "action", "note"})
@@ -206,6 +222,8 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             )
         except ManuscriptUpdateRefused as exc:
             self._json_error(HTTPStatus.BAD_REQUEST, str(exc), result=exc.result)
+        except CheckInputError as exc:
+            self._json_error(HTTPStatus.BAD_REQUEST, str(exc), code=exc.code)
         except RendererUnavailableError as exc:
             self._json_error(HTTPStatus.SERVICE_UNAVAILABLE, str(exc), code=exc.code)
         except RenderConversionError as exc:
@@ -231,6 +249,26 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_api_get(self, path: str, query: dict[str, list[str]]) -> None:
         handle_api_get(self, path, query)
+
+    def _prove_instance(self, query: dict[str, list[str]]) -> None:
+        instance = self.server.instance
+        if instance is None:
+            self._json_error(HTTPStatus.NOT_FOUND, "接口不存在。")
+            return
+        require_query_fields(query, {"challenge"})
+        self._json(instance.prove(query_text(query, "challenge"), self.server.session_token))
+
+    def _stop_instance(self, payload: dict[str, object]) -> None:
+        require_keys(payload, {"instance_id"})
+        instance = self.server.instance
+        if instance is None or instance.owner != "independent":
+            self._json_error(HTTPStatus.NOT_FOUND, "接口不存在。")
+            return
+        if text(payload, "instance_id") != instance.instance_id:
+            self._json_error(HTTPStatus.CONFLICT, "工作台实例已变更，请重新连接。")
+            return
+        self._json({"stopping": True})
+        self.server.stop_requested.set()
 
     def _create_world(self, payload: dict[str, object]) -> None:
         require_keys(

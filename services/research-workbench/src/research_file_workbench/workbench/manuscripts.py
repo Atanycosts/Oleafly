@@ -14,7 +14,9 @@ from research_file_workbench.projects.models import ProjectStoreError
 from research_file_workbench.projects.service import catalog_project, open_project, read_project
 
 
-def manuscript_workspace(project_root: Path, baseline_id: str | None) -> JsonObject:
+def manuscript_workspace(
+    project_root: Path, baseline_id: str | None, *, versions_only: bool = False
+) -> JsonObject:
     """Return a coherent selected baseline without recording catalog discovery as a read."""
     store = open_project(project_root)
     baseline = store.get_baseline(baseline_id)
@@ -23,9 +25,11 @@ def manuscript_workspace(project_root: Path, baseline_id: str | None) -> JsonObj
         selected_id if baseline_id is None else cast(str, store.info()["current_baseline_id"])
     )
     with store.guard_baseline(expected_current):
+        history: JsonObject = {"baseline": baseline, "baselines": store.list_baselines()}
+        if versions_only:
+            return history
         return {
-            "baseline": baseline,
-            "baselines": store.list_baselines(),
+            **history,
             "catalog": catalog_project(project_root, baseline_id=selected_id),
             "evidence": store.list_evidence(selected_id, reader_version=READER_VERSION),
             "render_bundles": store.list_render_bundles(selected_id),

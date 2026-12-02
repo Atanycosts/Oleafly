@@ -518,19 +518,18 @@ pub async fn journal_word_open(
     }
 
     // The Workbench session lock serializes source resolution and the native link write.
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
+    let session = state.connected_session().await?;
     let workspace = crate::research_workspace::roots::get_workspace(&project_id)?;
-    let projects = discovered_projects(session).await?;
+    let projects = discovered_projects(&session).await?;
     if let Some(link) = workspace
         .word_documents
         .iter()
         .find(|item| item.path == path)
         .cloned()
     {
-        return open_mapped(session, workspace, &projects, link, path, choice).await;
+        return open_mapped(&session, workspace, &projects, link, path, choice).await;
     }
-    open_unmapped(session, workspace, &projects, path, choice).await
+    open_unmapped(&session, workspace, &projects, path, choice).await
 }
 
 #[tauri::command]

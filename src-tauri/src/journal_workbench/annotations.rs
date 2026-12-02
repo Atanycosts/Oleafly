@@ -122,7 +122,7 @@ async fn validate_reference(
     session: &Session,
     mut reference: JournalObjectReference,
 ) -> Result<JournalObjectReference, String> {
-    let connected = canonical_root(&session.library_root.to_string_lossy())?;
+    let connected = canonical_root(&session.library_root().to_string_lossy())?;
     if canonical_root(&reference.library_root)? != connected {
         return Err("This object belongs to another Workbench library.".into());
     }
@@ -337,9 +337,8 @@ async fn capture(
         return retained_parent(store, project_id, &reference, parent_id)
             .map(|(_, retained)| retained);
     }
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
-    capture_object(session, reference).await
+    let session = state.connected_session().await?;
+    capture_object(&session, reference).await
 }
 
 #[tauri::command]
@@ -404,17 +403,16 @@ async fn journal_input(
     state: &JournalWorkbenchState,
     reference: &JournalObjectReference,
 ) -> Result<crate::task_inputs::JournalInput, String> {
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
-    let reference = validate_reference(session, reference.clone()).await?;
+    let session = state.connected_session().await?;
+    let reference = validate_reference(&session, reference.clone()).await?;
     let world = request(
-        session,
+        &session,
         &query("/api/world", &[("version_id", &reference.world_version_id)])?,
         None,
     )
     .await?;
     let review = request(
-        session,
+        &session,
         &query(
             "/api/review",
             &[("version_id", &reference.world_version_id)],
@@ -424,7 +422,7 @@ async fn journal_input(
     .await?;
     let check = if let Some(check_id) = &reference.check_id {
         let check = request(
-            session,
+            &session,
             &query("/api/check", &[("check_id", check_id)])?,
             None,
         )
@@ -438,7 +436,7 @@ async fn journal_input(
     } else {
         None
     };
-    let state = request(session, "/api/state", None).await?;
+    let state = request(&session, "/api/state", None).await?;
     let project = state["projects"]
         .as_array()
         .and_then(|rows| {
@@ -453,7 +451,7 @@ async fn journal_input(
         .ok_or("The manuscript baseline is unavailable.")?
         .to_string();
     let baseline = request(
-        session,
+        &session,
         &query(
             "/api/manuscript",
             &[

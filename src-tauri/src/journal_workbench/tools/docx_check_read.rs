@@ -70,11 +70,8 @@ pub(crate) async fn journal_docx_check_for_agent(
     session_id: String,
     query: DocxCheckQuery,
 ) -> Result<Value, String> {
-    let current = state.0.lock().await;
-    let session = current
-        .as_ref()
-        .ok_or("Connect Workbench in Journal checks first.")?;
-    read(session, &project_id, &session_id, &query).await
+    let session = state.connected_session().await?;
+    read(&session, &project_id, &session_id, &query).await
 }
 
 async fn read(
@@ -354,7 +351,6 @@ mod tests {
         routing::{get, post},
         Json, Router,
     };
-    use std::process::Stdio;
 
     fn check(check_id: &str, project: &str, baseline: &str, validity: &str) -> Value {
         json!({
@@ -442,19 +438,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        assert!(child.wait().await.unwrap().success());
         let session = Session {
-            child,
-            address,
-            token: "test-token".into(),
-            client: reqwest::Client::new(),
-            library_root: Default::default(),
+            child: None,
+            connection: oleafly_research::workbench::WorkbenchConnection::test_connection(&address),
             runtime: "test".into(),
         };
         let read_page = |project_id, input| {

@@ -13,6 +13,7 @@ pub mod meta;
 pub mod registry;
 pub mod templates;
 pub mod typst_cmd;
+pub mod workbench_cmd;
 pub mod workspace;
 
 pub trait CommandModule: clap::Subcommand + std::fmt::Debug + Send + Sized + 'static {

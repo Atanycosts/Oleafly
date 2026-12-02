@@ -4,6 +4,7 @@ crate::command_modules! {
     Context => crate::commands::context::Commands,
     Doctor => crate::commands::doctor::Commands,
     Mcp => crate::commands::mcp_cmd::Commands,
+    Workbench => crate::commands::workbench_cmd::Commands,
     Docs => crate::commands::docs::Commands,
     Cite => crate::commands::cite::Commands,
     Templates => crate::commands::templates::Commands,

@@ -74,6 +74,7 @@ from research_file_workbench.workbench.finding_queries import (
     with_line_spacing_rules,
 )
 from research_file_workbench.workbench.http_boundary import captured_bytes, optional_text, text
+from research_file_workbench.workbench.service import CheckInputError
 
 if TYPE_CHECKING:
     from research_file_workbench.workbench.service import WorkbenchService
@@ -1381,9 +1382,14 @@ def check_template(service: WorkbenchService, payload: JsonObject) -> JsonObject
     validate_world_for_execution(world)
     template_snapshot = _retained_template_snapshot(service, world)
     project = open_project(service.project_root(project_id))
+    if reference is None:
+        reference = project.find_format_snapshot_reference(baseline_id)
+    if reference is None or reference["method_version"] != SNAPSHOT_METHOD:
+        raise CheckInputError(
+            "manuscript_snapshot_required",
+            "Open this saved version in Oleafly and run Check Format.",
+        )
     snapshot = project.get_format_snapshot(baseline_id, reference=reference)
-    if format_snapshot_method(snapshot) != SNAPSHOT_METHOD:
-        raise ValueError("DOCX format reader changed; recapture manuscript format facts")
     source_bytes = project.read_artifact("artifact-version-" + str(snapshot["source_sha256"]))
     checked = compare_world(world, template_snapshot, snapshot, source_bytes)
     comparison = require_object(checked["template_comparison"], "template comparison")
@@ -1427,11 +1433,7 @@ def check_template(service: WorkbenchService, payload: JsonObject) -> JsonObject
                 "reader_version": SNAPSHOT_METHOD,
                 "checker_version": TEMPLATE_CHECKER_VERSION,
                 "completeness": "core_object_format_comparison",
-                **(
-                    {"snapshot_artifact_version_id": reference["snapshot_artifact_version_id"]}
-                    if reference is not None
-                    else {}
-                ),
+                "snapshot_artifact_version_id": reference["snapshot_artifact_version_id"],
             },
         }
         if response_mode == "summary":

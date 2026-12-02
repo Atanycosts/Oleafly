@@ -60,6 +60,7 @@ _ITEM_OPTIONAL_FIELDS = {
     "para_id",
     "location",
     "before",
+    "actual",
     "expected",
     "template_location",
     "template_object_id",
@@ -426,6 +427,13 @@ def _validate_items(value: object, label: str) -> None:
                 require_text(item[name], f"{label} {name}")
         if "row" in item:
             _positive_integer(item["row"], f"{label} row")
+        if "actual" in item:
+            actual = item["actual"]
+            observed = actual if isinstance(actual, list) else [actual]
+            if not observed or any(
+                not isinstance(value, (str, bool, int, float)) for value in observed
+            ):
+                raise ValueError(f"{label} actual must contain observed format values")
         group = require_object(item["group"], f"{label} group")
         require_keys(group, _GROUP_FIELDS, _GROUP_OPTIONAL_FIELDS)
         require_text(group["category"], f"{label} category")

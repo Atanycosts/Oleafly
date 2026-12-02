@@ -75,9 +75,8 @@ pub(crate) async fn read(
     query: TemplateStyleQuery,
 ) -> Result<Value, String> {
     let mut payload = query_payload(project_id, session_id, &query)?;
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
-    let result = request(session, "/api/docx-query", Some(payload.clone())).await?;
+    let session = state.connected_session().await?;
+    let result = request(&session, "/api/docx-query", Some(payload.clone())).await?;
     let fields = payload
         .as_object_mut()
         .expect("Style query payload is an object");

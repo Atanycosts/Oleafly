@@ -122,7 +122,7 @@ export async function saveDocxRecovery(
 export type DocxRecoveryRefusal = "BASELINE_CONFLICT" | "REJECTED" | "IDEMPOTENCY_CONFLICT";
 export type DocxRecoveryCommitResult =
   | { baselineId: string; sourceSha256: string; revision: number }
-  | { refusal: DocxRecoveryRefusal };
+  | { refusal: DocxRecoveryRefusal; http_status: number; workbench: Record<string, unknown> };
 
 export function commitDocxRecovery(snapshot: Pick<DocxRecoveryMetadata, "recoveryKey" | "contentSha256">) {
   return invoke<DocxRecoveryCommitResult>("docx_recovery_commit", {

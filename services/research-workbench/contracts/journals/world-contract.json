@@ -158,6 +158,30 @@
       "asset_identity": "SHA-256 of the route-named static byte snapshots captured when the server starts; it does not claim the running server reflects later source edits.",
       "client_behavior": "Refuse an unsupported HTTP contract. A changed asset_version requires a page reload before more mutations. Restart the service to load changed static assets."
     },
+    "local_instance": {
+      "protocol_version": "oleafly-workbench-instance-1",
+      "descriptor": {
+        "library_relative_path": ".oleafly-workbench/instance.json",
+        "fields": ["instance", "token"],
+        "instance_fields": ["protocol_version", "contract_version", "owner", "address", "library_root", "library_device", "library_inode", "pid", "instance_id"],
+        "owner_values": ["desktop", "independent"],
+        "independent_storage": "Only a POSIX launcher using independent ownership publishes this descriptor in an account-private directory. Desktop-owned launchers pass the descriptor on their private readiness pipe when requested."
+      },
+      "proof": {
+        "route": "GET /api/instance",
+        "query_fields": ["challenge"],
+        "response_fields": ["instance", "proof"],
+        "challenge_encoding": "32 lowercase hexadecimal characters",
+        "algorithm": "Unpadded base64url HMAC-SHA256. The key is the ASCII token. The message is the UTF-8 instance field values in descriptor.instance_fields order followed by the challenge, joined by NUL, with decimal integers."
+      },
+      "stop": {
+        "route": "POST /api/instance/stop",
+        "request_fields": ["instance_id"],
+        "response_fields": ["stopping"],
+        "semantics": "Requires the session credential and exact independent instance ID. Desktop-owned launchers stop when their owner pipe closes."
+      },
+      "independent_credentials": "For independent ownership, all domain API routes and /api/session require X-RFW-Token. Clients verify the descriptor and challenge response before sending the credential."
+    },
     "requests": [
       {
         "method": "GET",
@@ -185,7 +209,9 @@
         "path": "/api/check",
         "query_fields": [
           "check_id"
-        ]
+        ],
+        "optional_query_fields": ["project_id"],
+        "semantics": "Returns the exact retained check and its current applicability. When project_id is present, the check must belong to that manuscript."
       },
       {
         "method": "GET",
@@ -287,7 +313,9 @@
         "path": "/api/check",
         "body_fields": [
           "project_id"
-        ]
+        ],
+        "optional_body_fields": ["expected_baseline_id"],
+        "semantics": "Check the current baseline against the bound rules world. A supplied expected_baseline_id must still be current. When it is supplied and the binding refers to an earlier baseline, commit a new binding for the same world and the check in one transaction. Requests that omit expected_baseline_id require a binding for the current baseline. A baseline or binding conflict returns HTTP 409 without a check. A bound template world uses POST /api/template-check. A rules request against it returns HTTP 400 with code template_check_required when its baseline preconditions hold."
       },
       {
         "method": "POST",
@@ -331,7 +359,9 @@
         "query_fields": [
           "project_id",
           "baseline_id"
-        ]
+        ],
+        "optional_query_fields": ["detail"],
+        "semantics": "Returns the selected saved manuscript workspace. Set detail=versions with baseline_id=current to return only the project, current baseline and immutable baseline history in commit order."
       },
       {
         "method": "GET",
@@ -676,8 +706,8 @@
         "status": ["ready", "conflict"],
         "reason": ["target_baseline_changed", "target_binding_changed", "candidate_baseline_changed", "candidate_binding_changed"],
         "record_fields": ["candidate_project_id", "input_baseline_id", "input_source_sha256", "candidate_baseline_id", "candidate_source_sha256", "candidate_binding_id", "candidate_check_id", "world_version_id", "snapshot_artifact_version_id", "snapshot_method_version", "target_baseline_id", "target_source_sha256", "target_binding_id", "original_source_sha256", "confirmed_items", "unconfirmed_items"],
-        "item_optional_fields": {"row": "positive integer", "group.object_number": "positive integer", "group.table_area": ["header", "body", "exception"], "template_object_id": "exact template object ID in the check's retained world"},
-        "historical_reviews": "Reviewed items recorded before row, object_number and table_area existed remain valid without those fields.",
+        "item_optional_fields": {"actual": "Observed final scalar value, or distinct observed scalar values when an exact run splits. Omitted if the value could not be read. Used only in review display.", "row": "positive integer", "group.object_number": "positive integer", "group.table_area": ["header", "body", "exception"], "template_object_id": "exact template object ID in the check's retained world"},
+        "historical_reviews": "Earlier reviews remain valid without optional fields. Without actual, the expected value stands for the verified value only in confirmed items.",
         "semantics": "Return at most one pending reviewed DOCX format candidate for the target project. input_source_sha256 is the initial baseline actually supplied to candidate generation; target_source_sha256 is the original saved working baseline. original_source_sha256 is opaque external-author-file metadata and Workbench never opens that path. The captured target binding must belong to the target project, but its baseline_id may legitimately remain older than target_baseline_id after an ordinary save or a named template override. Ready requires exact current target baseline and binding identity, candidate baseline/binding, candidate check, selected world and snapshot. A current-state mismatch returns the retained review with conflict so the candidate remains downloadable, but it is not adoptable. No manuscript or template is inferred by filename."
       },
       "POST /api/template-candidate-review": {
@@ -756,7 +786,7 @@
         "summary_response": "response=summary returns check_id, project_id, baseline_id, world_version_id, binding_id, source_sha256, validity and a compact template_comparison with source_sha256, groups, total, finding_summary and findings_artifact_version_id. It does not return the world, rule results or detailed findings. The retained check keeps the default first-page shape. request_digest excludes response, so replays of the same semantic request are compatible across projections.",
         "candidate_response": "response=candidate requires snapshot_reference for the expected baseline. Returns check_id, project_id, baseline_id, world_version_id, binding_id, source_sha256, reader_version, snapshot_artifact_version_id, validity, template_comparison with total and finding_summary only, and table_header_templates. Full findings are retained as usual; candidate and verification evidence are queried separately. The candidate flow requests finding_groups once for the final retained check, including when no edit was made.",
         "table_header_templates": "A top-level array derived only from the checked world's retained verified template snapshot. Each item has column_count and rows, with each row carrying the exact object_id and a readable location. Comparable tables are direct top-level main-body tables with a three-component path and a non-empty table.columnWidthsPt; floats, nested tables, text boxes and Choice content are excluded. Headers use row.isHeader, never table conditions. A column count is emitted only when every comparable table has the same complete contiguous leading header count, at least one header row and at least one body row; otherwise that column count is omitted. Rows come from the first agreeing table in document order and do not pair by table position with the manuscript. Replay reads the same exact world and retained snapshot recorded by the check.",
-        "snapshot_binding": "When supplied, the exact snapshot reference is validated against the checked baseline and its artifact ID is recorded in check.dependencies.snapshot_artifact_version_id. This does not replace baseline and binding conflict checks."
+        "snapshot_binding": "Use the supplied exact snapshot reference or select the latest retained one for the checked baseline. Workbench validates the registration, records its artifact ID in check.dependencies.snapshot_artifact_version_id and checks that the baseline and binding still match. A missing or outdated manuscript snapshot returns HTTP 400 with code manuscript_snapshot_required."
       },
       "POST /api/docx-query": {
         "required": [

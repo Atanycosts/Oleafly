@@ -125,10 +125,13 @@ def manuscript_details(
     baseline_id: str | None,
     project_lookup: ProjectLookup,
     project_root: RootLookup,
+    versions_only: bool = False,
 ) -> JsonObject:
     """Expose selected manuscript objects and page evidence."""
     project = project_lookup(project_id)
-    workspace = manuscript_workspace(project_root(project_id), baseline_id)
+    workspace = manuscript_workspace(
+        project_root(project_id), baseline_id, versions_only=versions_only
+    )
     return {"project": project, **workspace}
 
 

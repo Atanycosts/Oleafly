@@ -49,10 +49,9 @@ pub(crate) async fn journal_docx_content_for_agent(
     source_sha256: String,
     query: SavedDocxQuery,
 ) -> Result<Value, String> {
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
+    let session = state.connected_session().await?;
     read(
-        session,
+        &session,
         &project_id,
         &session_id,
         (&baseline_id, &source_sha256),
@@ -230,12 +229,9 @@ fn compact_page(mut result: Value, receipt: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        process::Stdio,
-        sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        },
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
     };
 
     use axum::{http::Uri, routing::post, Json, Router};
@@ -322,19 +318,9 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--list")
-            .stdout(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        assert!(child.wait().await.unwrap().success());
         let session = Session {
-            child,
-            address,
-            token: "test-token".into(),
-            client: reqwest::Client::new(),
-            library_root: Default::default(),
+            child: None,
+            connection: oleafly_research::workbench::WorkbenchConnection::test_connection(&address),
             runtime: "test".into(),
         };
         let read_page = |args, basis| {

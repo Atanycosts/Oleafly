@@ -8,6 +8,7 @@ import { loadObjectAnnotations, type AnnotationSourceDraft, type AnnotationTarge
 export interface JournalConnection {
   python: string;
   libraryRoot: string;
+  externallyManaged: boolean;
 }
 
 export interface JournalObjectReference {
@@ -217,6 +218,15 @@ export interface JournalProject {
   binding: JournalBinding | null;
   latest_check: JournalCheck | null;
   role?: "manuscript" | "format_candidate";
+}
+
+export const JOURNAL_WORKBENCH_SYNC = "journal-workbench:sync";
+
+export function journalProjectChanged(previous: JournalProject, current: JournalProject): boolean {
+  const before = previous.latest_check;
+  const after = current.latest_check;
+  return previous.baseline_id !== current.baseline_id || previous.binding?.binding_id !== current.binding?.binding_id ||
+    before?.check_id !== after?.check_id || before?.validity !== after?.validity || before?.update_available !== after?.update_available;
 }
 
 export interface JournalState {

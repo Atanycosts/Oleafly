@@ -321,11 +321,11 @@ class WorldStore:
         with self._connection() as connection:
             return list_binding_records(connection, project_id)
 
-    def save_check(self, check: JsonObject) -> JsonObject:
-        """Retain an immutable check while its exact project binding is current."""
+    def save_check(self, check: JsonObject, *, rule_rebind_root: Path | None = None) -> JsonObject:
+        """Retain a check, carrying its rules binding to the guarded baseline if requested."""
         with self._connection() as connection, journal_transaction(connection):
             connection.execute("BEGIN IMMEDIATE")
-            return save_check_record(connection, check)
+            return save_check_record(connection, check, rule_rebind_root=rule_rebind_root)
 
     def get_check(self, check_id: str) -> JsonObject:
         """Return a retained check without rewriting its original conclusion."""

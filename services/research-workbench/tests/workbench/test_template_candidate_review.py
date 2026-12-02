@@ -154,13 +154,14 @@ def test_review_survives_reopen_and_keeps_the_checked_template_override(
     assert restored["review"]["original_source_sha256"] == "1" * 64
 
 
-def test_review_preserves_optional_table_item_fields(tmp_path: Path):
+def test_review_preserves_actual_value_and_optional_table_item_fields(tmp_path: Path):
     service = WorkbenchService.create(tmp_path / "library")
     _, _, target, candidate, _, body = _setup(service)
     review = _review(service, target, candidate, body, original_source_sha256=None)
     review["confirmed_items"] = [
         {**_table_item("table-item"), "template_object_id": "/word/document.xml#0.0.3.2"}
     ]
+    review["unconfirmed_items"] = [{**_item("split-run"), "actual": [12, 13]}]
 
     _save(service, str(target["project_id"]), review, None)
     reopened = WorkbenchService(service.root)
@@ -171,6 +172,7 @@ def test_review_preserves_optional_table_item_fields(tmp_path: Path):
     assert restored["review"]["confirmed_items"][0]["row"] == 1
     assert restored["review"]["confirmed_items"][0]["group"]["object_number"] == 2
     assert restored["review"]["confirmed_items"][0]["group"]["table_area"] == "header"
+    assert restored["review"]["unconfirmed_items"][0]["actual"] == [12, 13]
 
 
 def test_review_rejects_invalid_optional_table_item_fields(tmp_path: Path):

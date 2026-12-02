@@ -34,12 +34,16 @@ def handle_api_get(
             )
         )
     elif path == "/api/manuscript":
-        require_query_fields(query, {"project_id", "baseline_id"})
+        require_query_fields(query, {"project_id", "baseline_id"} | (query.keys() & {"detail"}))
         baseline = query_text(query, "baseline_id")
+        detail = query_text(query, "detail") if "detail" in query else None
+        if detail is not None and (detail != "versions" or baseline != "current"):
+            raise ValueError("Version history requires the current manuscript selector.")
         handler._json(
             handler.server.service.manuscript(
                 query_text(query, "project_id"),
                 None if baseline == "current" else baseline,
+                versions_only=detail == "versions",
             )
         )
     elif path == "/api/manuscript-source":
@@ -131,8 +135,13 @@ def handle_api_get(
         require_query_fields(query, {"version_id"})
         handler._json(handler.server.service.world_metadata(query_text(query, "version_id")))
     elif path == "/api/check":
-        require_query_fields(query, {"check_id"})
-        handler._json(handler.server.service.check_record(query_text(query, "check_id")))
+        require_query_fields(query, {"check_id"} | (query.keys() & {"project_id"}))
+        handler._json(
+            handler.server.service.check_record(
+                query_text(query, "check_id"),
+                project_id=query_text(query, "project_id") if "project_id" in query else None,
+            )
+        )
     elif path == "/api/diff":
         require_query_fields(query, {"from_version", "to_version"})
         handler._json(

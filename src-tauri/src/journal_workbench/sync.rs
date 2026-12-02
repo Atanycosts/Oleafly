@@ -528,7 +528,7 @@ pub(crate) async fn reconcile_task(
     let task = store.require(task_id)?;
     let input = crate::task_inputs::journal_input(store.root(), task_id)?
         .ok_or("This task has no retained Workbench input.")?;
-    let scope = selected_scope(&input, &session.library_root)?;
+    let scope = selected_scope(&input, session.library_root())?;
     let journal_id = selected_journal(&input)?;
     let state = request(session, "/api/state", None).await?;
     if !rows(&state, "projects")?

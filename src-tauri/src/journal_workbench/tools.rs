@@ -464,7 +464,7 @@ impl JournalTools {
         bound_docx_read: bool,
     ) -> Result<Scope, String> {
         let root = session
-            .library_root
+            .library_root()
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let library_root = root
@@ -772,10 +772,8 @@ impl JournalTools {
             _ => return Err(format!("Unknown application tool: {name}")),
         };
         let state = self.app.state::<JournalWorkbenchState>();
-        let current = state.0.lock().await;
-        let session = current
-            .as_ref()
-            .ok_or("Connect Workbench in Journal checks first.")?;
+        let connected = state.connected_session().await?;
+        let session = &*connected;
         let store = self.store()?;
         let operation = match operation {
             Operation::Templates(query) if query.operation == TemplatesOperation::Import => {
@@ -1711,12 +1709,9 @@ pub(crate) async fn journal_candidate_review_for_agent(
     query: CandidateReviewQuery,
     live_basis: Option<CandidateLiveBasis>,
 ) -> Result<Value, String> {
-    let current = state.0.lock().await;
-    let session = current
-        .as_ref()
-        .ok_or("Connect Workbench in Journal checks first.")?;
+    let session = state.connected_session().await?;
     read_candidate_review(
-        session,
+        &session,
         &project_id,
         query,
         Some(&session_id),

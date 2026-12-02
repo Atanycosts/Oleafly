@@ -48,6 +48,14 @@ class ManuscriptUpdateRefused(ValueError):
         self.result = result
 
 
+class CheckInputError(ValueError):
+    """An expected refusal with a safe instruction for preparing the check inputs."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class WorkbenchService:
     """Coordinate owned library data while keeping original client files read-only."""
 
@@ -296,13 +304,16 @@ class WorkbenchService:
             raise ValueError("页面预览仅支持 PDF 来源。")
         return render_pdf_page(self.store.read_source(source_id), page, source_id)
 
-    def manuscript(self, project_id: str, baseline_id: str | None) -> JsonObject:
+    def manuscript(
+        self, project_id: str, baseline_id: str | None, *, versions_only: bool = False
+    ) -> JsonObject:
         """Expose one selected manuscript version with retained object and page evidence."""
         return manuscript_details(
             project_id=project_id,
             baseline_id=baseline_id,
             project_lookup=self.project,
             project_root=self.project_root,
+            versions_only=versions_only,
         )
 
     def manuscript_source(self, project_id: str, baseline_id: str) -> JsonObject:
@@ -501,23 +512,38 @@ class WorkbenchService:
             )
         return binding
 
-    def run_check(self, project_id: str, *, surface: str = "browser") -> JsonObject:
-        """Check retained source bytes against a pinned world; never change either input."""
+    def run_check(
+        self,
+        project_id: str,
+        *,
+        expected_baseline_id: str | None = None,
+        surface: str = "browser",
+    ) -> JsonObject:
+        """Check retained source bytes against the selected rules world."""
         _surface(surface)
+        path = self.project_root(project_id)
+        project = open_project(path)
+        baseline = project.get_baseline()
+        baseline_id = _text(baseline, "baseline_id")
+        if expected_baseline_id is not None and baseline_id != expected_baseline_id:
+            raise BaselineConflictError(
+                "Current baseline differs from the requested check baseline.",
+                result={"previous_baseline_id": baseline_id},
+            )
         binding = self.store.get_binding(project_id)
         if binding is None:
             raise ValueError("请先为这篇论文选择并绑定一个期刊世界版本。")
-        project = open_project(self.project_root(project_id))
-        baseline = project.get_baseline()
-        if baseline["baseline_id"] != binding["baseline_id"]:
+        if expected_baseline_id is None and baseline_id != binding["baseline_id"]:
             raise ValueError("论文基线已变化，请重新绑定当前论文版本。")
+        world = self.store.get_world(_text(binding, "world_version_id"))
+        if "template" in world:
+            raise CheckInputError(
+                "template_check_required", "Use template mode for the bound Word template."
+            )
         artifact = f"artifact-version-{_text(baseline, 'source_sha256')}"
         payload = project.read_artifact(artifact)
         result = read_docx_bytes(payload, source_label=artifact)
-        world = self.store.get_world(_text(binding, "world_version_id"))
         checked = check_world(world, result)
-        if project.get_baseline()["baseline_id"] != baseline["baseline_id"]:
-            raise ValueError("检查期间论文基线发生变化，请重新运行检查。")
         if sha256_bytes(project.read_artifact(artifact)) != result.source_sha256:
             raise ValueError("检查期间保留的论文内容发生变化。")
         record: JsonObject = {
@@ -525,7 +551,7 @@ class WorkbenchService:
             "check_id": f"check-{uuid4().hex}",
             "created_at": utc_now_iso(),
             "project_id": project_id,
-            "baseline_id": baseline["baseline_id"],
+            "baseline_id": baseline_id,
             "binding_id": binding["binding_id"],
             "reader_version": READER_VERSION,
             "actor_id": "local-operator",
@@ -540,13 +566,17 @@ class WorkbenchService:
                 "completeness": "complete_for_declared_section_geometry",
             },
         }
-        with project.guard_baseline(_text(baseline, "baseline_id")):
-            self.store.save_check(record)
+        with project.guard_baseline(baseline_id):
+            self.store.save_check(
+                record, rule_rebind_root=path if expected_baseline_id is not None else None
+            )
         return self.check_record(_text(record, "check_id"))
 
-    def check_record(self, check_id: str) -> JsonObject:
+    def check_record(self, check_id: str, *, project_id: str | None = None) -> JsonObject:
         """Derive current applicability without rewriting the historical check verdicts."""
         record = self.store.get_check(check_id)
+        if project_id is not None and record["project_id"] != project_id:
+            raise ValueError("The check does not belong to the selected manuscript.")
         return self._present_check(record, verify_sources=True)
 
     def retained_template_findings(

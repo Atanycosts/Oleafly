@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import secrets
+import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
@@ -19,6 +20,7 @@ from research_file_workbench.workbench.http_boundary import (
     STATIC_ROOT,
     static_files,
 )
+from research_file_workbench.workbench.instance import WorkbenchInstance
 from research_file_workbench.workbench.request_handler import WorkbenchRequestHandler
 from research_file_workbench.workbench.service import WorkbenchService
 
@@ -50,6 +52,12 @@ class WorkbenchHttpServer(ThreadingHTTPServer):
         super().__init__(address, WorkbenchRequestHandler)
         self.service = service
         self.session_token = secrets.token_urlsafe(32)
+        self.instance: WorkbenchInstance | None = None
+        self.stop_requested = threading.Event()
+
+    @property
+    def independently_owned(self) -> bool:
+        return self.instance is not None and self.instance.owner == "independent"
 
     def server_bind(self) -> None:
         """Bind the numeric loopback address without HTTPServer's reverse DNS lookup."""

@@ -7,37 +7,30 @@ pub(crate) mod tools;
 pub(crate) mod word;
 
 use crate::proc::NoConsole;
+use oleafly_research::workbench::{
+    connect_child, discover, local_workbench_build, BundledEngineIssue, WorkbenchConnection,
+    WORKBENCH_PYTHON_MODULE,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use tauri::{Manager, State};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tauri::{Emitter, Manager, State};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{Mutex, Notify};
-
-const HTTP_CONTRACT_VERSION: &str = "journal-http-1.21.0";
-const JOURNAL_COMMIT_HEADER: &str = "X-RFW-Journal-Commit";
-const BUNDLED_ENGINE_DIRECTORY: &str = "resources/research-workbench";
-const BUNDLED_ENGINE_NAME: &str = if cfg!(windows) {
-    "rfw-workbench.exe"
-} else {
-    "rfw-workbench"
-};
+use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard, Notify};
 
 #[derive(Default)]
 pub struct JournalWorkbenchState(
-    pub(crate) Mutex<Option<Session>>,
+    Mutex<Option<Session>>,
     std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     Notify,
+    std::sync::Mutex<Option<tokio::process::ChildStdin>>,
 );
 
 pub(crate) struct Session {
-    child: Child,
-    address: String,
-    token: String,
-    client: reqwest::Client,
-    library_root: PathBuf,
+    child: Option<Child>,
+    pub(crate) connection: WorkbenchConnection,
     runtime: String,
 }
 
@@ -46,6 +39,7 @@ pub(crate) struct Session {
 pub struct Connection {
     python: String,
     library_root: String,
+    externally_managed: bool,
 }
 
 enum Runtime {
@@ -53,11 +47,82 @@ enum Runtime {
     DevelopmentPython(PathBuf),
 }
 
-#[derive(Clone, Copy)]
-enum BundledEngineIssue {
-    UnsupportedPlatform,
-    OmittedFromPublicRelease,
-    Damaged,
+impl JournalWorkbenchState {
+    pub(crate) fn wake_reconciliation(&self) {
+        self.2.notify_one();
+    }
+
+    pub(crate) async fn connected_session(&self) -> Result<MappedMutexGuard<'_, Session>, String> {
+        let mut current = self.0.lock().await;
+        if let Some(status) = self.refresh_current(&mut current).await? {
+            return Err(format!(
+                "Workbench exited ({status}). Reconnect to continue."
+            ));
+        }
+        require_session(current)
+    }
+
+    async fn refresh_current(
+        &self,
+        current: &mut Option<Session>,
+    ) -> Result<Option<std::process::ExitStatus>, String> {
+        let Some(session) = current.as_mut() else {
+            return Ok(None);
+        };
+        if session.connection.externally_managed() {
+            session.refresh_independent().await?;
+            return Ok(None);
+        }
+        let status = session.owned_child_exit()?;
+        if status.is_some() {
+            *current = None;
+            self.3.lock().map_err(|error| error.to_string())?.take();
+        }
+        Ok(status)
+    }
+}
+
+fn require_session(
+    current: MutexGuard<'_, Option<Session>>,
+) -> Result<MappedMutexGuard<'_, Session>, String> {
+    MutexGuard::try_map(current, Option::as_mut).map_err(|_| "Connect Workbench first.".into())
+}
+
+impl Session {
+    fn library_root(&self) -> &Path {
+        self.connection.library_root()
+    }
+
+    fn desktop_status(&self) -> Connection {
+        Connection {
+            python: self.runtime.clone(),
+            library_root: self.library_root().to_string_lossy().into_owned(),
+            externally_managed: self.connection.externally_managed(),
+        }
+    }
+
+    fn owned_child_exit(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+        match self.child.as_mut() {
+            Some(child) => child.try_wait().map_err(|error| error.to_string()),
+            None => Ok(None),
+        }
+    }
+
+    async fn refresh_independent(&mut self) -> Result<(), String> {
+        let selected = journal_library_root()?;
+        if selected != self.library_root()
+            && canonical_library_root(&selected).await? != self.library_root()
+        {
+            return Err("The selected Workbench library has changed. Restart Oleafly to select another library.".into());
+        }
+        // Keep the original library and ownership pinned through a stop/start gap.
+        self.connection = self
+            .connection
+            .rediscover_independent()
+            .await?
+            .ok_or("The independent Workbench is stopped. Start it again for this library.")?;
+        Ok(())
+    }
 }
 
 impl Runtime {
@@ -99,62 +164,8 @@ fn bundled_engine_error(issue: BundledEngineIssue, library_root: &Path) -> Strin
 }
 
 fn resolve_bundled_executable(resources: &Path, library_root: &Path) -> Result<PathBuf, String> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err(bundled_engine_error(
-            BundledEngineIssue::UnsupportedPlatform,
-            library_root,
-        ));
-    }
-    let resources = resources
-        .canonicalize()
-        .map_err(|_| bundled_engine_error(BundledEngineIssue::Damaged, library_root))?;
-    let engine_root = resources.join(BUNDLED_ENGINE_DIRECTORY);
-    match engine_root.symlink_metadata() {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(bundled_engine_error(
-                BundledEngineIssue::OmittedFromPublicRelease,
-                library_root,
-            ));
-        }
-        Err(_) => {
-            return Err(bundled_engine_error(
-                BundledEngineIssue::Damaged,
-                library_root,
-            ));
-        }
-        Ok(_) => {}
-    }
-    let engine_root = engine_root
-        .canonicalize()
-        .map_err(|_| bundled_engine_error(BundledEngineIssue::Damaged, library_root))?;
-    if !engine_root.starts_with(&resources) || !engine_root.is_dir() {
-        return Err(bundled_engine_error(
-            BundledEngineIssue::Damaged,
-            library_root,
-        ));
-    }
-    let has_payload = std::fs::read_dir(&engine_root)
-        .map_err(|_| bundled_engine_error(BundledEngineIssue::Damaged, library_root))?
-        .any(|entry| {
-            entry.is_ok_and(|entry| entry.file_name() != std::ffi::OsStr::new(".gitkeep"))
-        });
-    if !has_payload {
-        return Err(bundled_engine_error(
-            BundledEngineIssue::OmittedFromPublicRelease,
-            library_root,
-        ));
-    }
-    let executable = engine_root
-        .join(BUNDLED_ENGINE_NAME)
-        .canonicalize()
-        .map_err(|_| bundled_engine_error(BundledEngineIssue::Damaged, library_root))?;
-    if !executable.starts_with(&engine_root) || !executable.is_file() {
-        return Err(bundled_engine_error(
-            BundledEngineIssue::Damaged,
-            library_root,
-        ));
-    }
-    Ok(executable)
+    oleafly_research::workbench::resolve_bundled_executable(resources)
+        .map_err(|issue| bundled_engine_error(issue, library_root))
 }
 
 fn bundled_runtime(app: &tauri::AppHandle, library_root: &Path) -> Result<Runtime, String> {
@@ -166,26 +177,40 @@ fn bundled_runtime(app: &tauri::AppHandle, library_root: &Path) -> Result<Runtim
 }
 
 fn configured_runtime(app: &tauri::AppHandle, library_root: &Path) -> Result<Runtime, String> {
-    if cfg!(debug_assertions) {
-        let python = std::env::var("OLEAFLY_WORKBENCH_PYTHON").map_err(|_| {
-            "Set OLEAFLY_WORKBENCH_PYTHON or start development with `pnpm tauri dev`.".to_string()
-        })?;
+    if cfg!(debug_assertions) && local_workbench_build() {
+        let python = std::env::var_os("OLEAFLY_WORKBENCH_PYTHON")
+            .filter(|value| !value.is_empty())
+            .ok_or("Set OLEAFLY_WORKBENCH_PYTHON or start development with `pnpm tauri dev`.")?;
         Ok(Runtime::DevelopmentPython(PathBuf::from(python)))
     } else {
         bundled_runtime(app, library_root)
     }
 }
 
-async fn start(runtime: &Runtime, library_root: &Path) -> Result<Session, String> {
+pub(crate) fn journal_library_root() -> Result<PathBuf, String> {
+    Ok(crate::paths::oleafly_root()?.join("journal-library"))
+}
+
+fn may_attach(app: &tauri::AppHandle, library_root: &Path) -> bool {
+    cfg!(unix)
+        && local_workbench_build()
+        && (cfg!(debug_assertions) || bundled_runtime(app, library_root).is_ok())
+}
+
+async fn start(
+    runtime: &Runtime,
+    library_root: &Path,
+) -> Result<(Session, tokio::process::ChildStdin), String> {
     let mut font_roots = crate::assets::font_cache_roots()?.to_vec();
     font_roots.push(crate::system_fonts::resolved_font_cache()?);
     let mut command = Command::new(runtime.executable());
     if matches!(runtime, Runtime::DevelopmentPython(_)) {
-        command.args(["-u", "-m", "research_file_workbench.workbench.launcher"]);
+        command.args(["-I", "-B", "-u", "-m", WORKBENCH_PYTHON_MODULE]);
     }
     command
         .arg("--library-root")
         .arg(library_root)
+        .arg("--owner-ready-json")
         .env_remove("PYTHONPATH")
         .env_remove("PYTHONHOME")
         .env_remove("OLEAFLY_WORKBENCH_PYTHON")
@@ -202,51 +227,31 @@ async fn start(runtime: &Runtime, library_root: &Path) -> Result<Session, String
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start Workbench with {runtime_label}: {error}"))?;
-    let mut address = String::new();
+    let pid = child.id().expect("running child ID");
+    let control = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
+    let mut readiness = Vec::new();
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        BufReader::new(output).read_line(&mut address),
+        BufReader::new(output)
+            .take(16 * 1024 + 1)
+            .read_until(b'\n', &mut readiness),
     )
     .await
     .map_err(|_| "Workbench startup timed out".to_string())?
     .map_err(|error| format!("could not read Workbench startup: {error}"))?;
-    let url = reqwest::Url::parse(address.trim())
-        .map_err(|_| "Workbench did not return its local service address".to_string())?;
-    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port().is_none() {
-        return Err("Workbench did not return a bound loopback address".into());
+    if readiness.is_empty() {
+        return Err("Workbench exited before returning its instance identity.".into());
     }
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(25))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let session: Value = client
-        .get(url.join("api/session").map_err(|error| error.to_string())?)
-        .send()
-        .await
-        .map_err(|error| format!("could not connect to Workbench: {error}"))?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .await
-        .map_err(|error| error.to_string())?;
-    if session["contract_version"] != HTTP_CONTRACT_VERSION {
-        return Err("This Workbench HTTP version is not supported.".into());
-    }
-    let token = session["token"]
-        .as_str()
-        .ok_or("Workbench did not return a session token")?
-        .to_string();
-    Ok(Session {
-        child,
-        address: url.to_string(),
-        token,
-        client,
-        library_root: library_root.to_path_buf(),
-        runtime: runtime_label,
-    })
+    let connection = connect_child(library_root, pid, &readiness).await?;
+    Ok((
+        Session {
+            child: Some(child),
+            connection,
+            runtime: runtime_label,
+        },
+        control,
+    ))
 }
 
 pub(crate) async fn request(
@@ -263,32 +268,8 @@ async fn request_response(
     path: &str,
     payload: Option<Value>,
 ) -> Result<(reqwest::StatusCode, Value, bool), String> {
-    if !path.starts_with("/api/") {
-        return Err("Choose a Workbench API operation.".into());
-    }
-    let url = format!("{}{path}", session.address.trim_end_matches('/'));
-    let request = match payload {
-        Some(payload) => session
-            .client
-            .post(url)
-            .header("X-RFW-Token", &session.token)
-            .json(&payload),
-        None => session
-            .client
-            .get(url)
-            .header("X-RFW-Token", &session.token),
-    };
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("Workbench request failed: {error}"))?;
-    let status = response.status();
-    let committed = response
-        .headers()
-        .get(JOURNAL_COMMIT_HEADER)
-        .is_some_and(|value| value == "1");
-    let body: Value = response.json().await.map_err(|error| error.to_string())?;
-    Ok((status, body, committed))
+    let response = session.connection.request(path, payload).await?;
+    Ok((response.status, response.body, response.journal_committed))
 }
 
 fn response_body(status: reqwest::StatusCode, body: Value) -> Result<Value, String> {
@@ -311,13 +292,18 @@ fn ipc_response_body(status: reqwest::StatusCode, body: Value) -> Result<Value, 
 pub(crate) async fn request_docx_baseline(
     session: &Session,
     payload: Value,
-) -> Result<Value, String> {
+) -> Result<(reqwest::StatusCode, Value, bool), String> {
     let request_id = payload["request_id"]
         .as_str()
         .ok_or("The fixed DOCX save needs a request ID.")?
         .to_string();
-    let (status, body, _) = request_response(session, "/api/baseline", Some(payload)).await?;
-    docx_baseline_response(status, body, &request_id)
+    let (status, body, committed) =
+        request_response(session, "/api/baseline", Some(payload)).await?;
+    Ok((
+        status,
+        docx_baseline_response(status, body, &request_id)?,
+        committed,
+    ))
 }
 
 fn docx_baseline_response(
@@ -343,6 +329,7 @@ fn docx_baseline_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oleafly_research::workbench::{HTTP_CONTRACT_VERSION, JOURNAL_COMMIT_HEADER};
     use serde_json::json;
 
     #[test]
@@ -438,7 +425,7 @@ mod tests {
         let omitted = resolve_bundled_executable(&resources, &library).unwrap_err();
         assert!(omitted.contains("produced without the Research Workbench engine"));
 
-        let engine_root = resources.join(BUNDLED_ENGINE_DIRECTORY);
+        let engine_root = resources.join("resources/research-workbench");
         std::fs::create_dir_all(&engine_root).unwrap();
         std::fs::write(engine_root.join(".gitkeep"), b"").unwrap();
         let unbundled = resolve_bundled_executable(&resources, &library).unwrap_err();
@@ -448,7 +435,7 @@ mod tests {
         let damaged = resolve_bundled_executable(&resources, &library).unwrap_err();
         assert!(damaged.contains("damaged or incomplete"));
 
-        let executable = engine_root.join(BUNDLED_ENGINE_NAME);
+        let executable = engine_root.join("rfw-workbench");
         std::fs::write(&executable, b"engine").unwrap();
         assert_eq!(
             resolve_bundled_executable(&resources, &library).unwrap(),
@@ -462,10 +449,7 @@ pub(crate) async fn retained_docx_source_hash(
     project_id: &str,
     baseline_id: &str,
 ) -> Result<String, String> {
-    let current = state.0.lock().await;
-    let session = current
-        .as_ref()
-        .ok_or("Connect Workbench before linking a saved DOCX version.")?;
+    let session = state.connected_session().await?;
     let query = reqwest::Url::parse_with_params(
         "http://127.0.0.1/",
         &[("project_id", project_id), ("baseline_id", baseline_id)],
@@ -475,38 +459,63 @@ pub(crate) async fn retained_docx_source_hash(
         "/api/manuscript-source?{}",
         query.query().expect("source query")
     );
-    request(session, &path, None).await?["source_sha256"]
+    request(&session, &path, None).await?["source_sha256"]
         .as_str()
         .map(str::to_owned)
         .ok_or("Workbench did not return the retained DOCX source identity.".into())
 }
 
-async fn ensure_started(
+async fn attach_independent(
+    library_root: &Path,
+    current: &mut Option<Session>,
+) -> Result<bool, String> {
+    let Some(connection) = discover(library_root).await? else {
+        return Ok(false);
+    };
+    *current = Some(Session {
+        child: None,
+        connection,
+        runtime: "Independent Workbench".into(),
+    });
+    Ok(true)
+}
+
+async fn ensure_started<'a>(
     app: &tauri::AppHandle,
-    state: &JournalWorkbenchState,
-) -> Result<(String, PathBuf), String> {
-    let library_root = crate::paths::oleafly_root()?.join("journal-library");
+    state: &'a JournalWorkbenchState,
+) -> Result<MappedMutexGuard<'a, Session>, String> {
     let mut current = state.0.lock().await;
-    if let Some(session) = current.as_mut() {
-        if session
-            .child
-            .try_wait()
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
-            return Ok((session.runtime.clone(), session.library_root.clone()));
-        }
-        *current = None;
+    state.refresh_current(&mut current).await?;
+    if current.is_some() {
+        return require_session(current);
+    }
+    let library_root = journal_library_root()?;
+    let attach = may_attach(app, &library_root);
+    if attach && attach_independent(&library_root, &mut current).await? {
+        return require_session(current);
     }
     let runtime = configured_runtime(app, &library_root)?;
-    let label = runtime.label();
-    std::fs::create_dir_all(&library_root).map_err(|error| error.to_string())?;
-    let library_root = library_root
-        .canonicalize()
+    tokio::fs::create_dir_all(&library_root)
+        .await
         .map_err(|error| error.to_string())?;
-    let session = start(&runtime, &library_root).await?;
+    let library_root = canonical_library_root(&library_root).await?;
+    let (session, control) = match start(&runtime, &library_root).await {
+        Ok(owned) => owned,
+        Err(_) if attach && attach_independent(&library_root, &mut current).await? => {
+            return require_session(current);
+        }
+        Err(error) => return Err(error),
+    };
+    *state.3.lock().map_err(|error| error.to_string())? = Some(control);
     *current = Some(session);
-    Ok((label, library_root))
+    require_session(current)
+}
+
+async fn canonical_library_root(root: &Path) -> Result<PathBuf, String> {
+    let canonical = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(oleafly_core::plain_path(&canonical))
 }
 
 #[tauri::command]
@@ -514,12 +523,9 @@ pub async fn journal_workbench_connect(
     app: tauri::AppHandle,
     state: State<'_, JournalWorkbenchState>,
 ) -> Result<Connection, String> {
-    let (python, library_root) = ensure_started(&app, &state).await?;
+    let connection = ensure_started(&app, &state).await?.desktop_status();
     start_reconciliation(&app, &state)?;
-    Ok(Connection {
-        python,
-        library_root: library_root.to_string_lossy().into_owned(),
-    })
+    Ok(connection)
 }
 
 #[tauri::command]
@@ -528,21 +534,12 @@ pub async fn journal_workbench_request(
     path: String,
     payload: Option<Value>,
 ) -> Result<Value, Value> {
-    let mut current = state.0.lock().await;
-    let session = current.as_mut().ok_or("Connect Workbench first.")?;
-    if let Some(status) = session
-        .child
-        .try_wait()
-        .map_err(|error| error.to_string())?
-    {
-        *current = None;
-        return Err(format!("Workbench exited ({status}). Reconnect to continue.").into());
-    }
-    let (status, body, committed) = request_response(session, &path, payload).await?;
+    let session = state.connected_session().await?;
+    let (status, body, committed) = request_response(&session, &path, payload).await?;
     let result = ipc_response_body(status, body)?;
-    drop(current);
+    drop(session);
     if committed {
-        state.2.notify_one();
+        state.wake_reconciliation();
     }
     Ok(result)
 }
@@ -562,13 +559,9 @@ pub async fn journal_template_normalize(
         .map_err(|error| format!("Could not read the selected Word template: {error}"))?;
     let renderer = executable.map(PathBuf::from).or_else(render::find_renderer);
     let temporary_root = crate::paths::oleafly_root()?.join("tmp/template-imports");
-    ensure_started(&app, &state).await?;
-    let current = state.0.lock().await;
-    let session = current
-        .as_ref()
-        .ok_or("Connect Workbench before importing a Word template.")?;
+    let session = ensure_started(&app, &state).await?;
     let normalized = normalization::normalize_template_bytes(
-        session,
+        &session,
         &name,
         bytes,
         renderer.as_deref(),
@@ -605,10 +598,9 @@ pub async fn journal_workbench_link(
     project_id: String,
     workbench_project_id: String,
 ) -> Result<crate::research_workspace::ResearchWorkspace, String> {
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
+    let session = state.connected_session().await?;
     // Resolve the association against the selected library before retaining it in Oleafly.
-    let discovery = request(session, "/api/state", None).await?;
+    let discovery = request(&session, "/api/state", None).await?;
     let projects = discovery["projects"]
         .as_array()
         .ok_or("Invalid Workbench project list")?;
@@ -629,20 +621,19 @@ pub async fn journal_research_create(
     world_version_id: String,
     check_id: Option<String>,
 ) -> Result<crate::research_tasks::ResearchTaskView, String> {
-    let current = state.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
+    let session = state.connected_session().await?;
     let query =
         reqwest::Url::parse_with_params("http://127.0.0.1/", &[("version_id", &world_version_id)])
             .map_err(|error| error.to_string())?;
     let query = query.query().expect("version query");
-    let world = request(session, &format!("/api/world?{query}"), None).await?;
-    let review = request(session, &format!("/api/review?{query}"), None).await?;
+    let world = request(&session, &format!("/api/world?{query}"), None).await?;
+    let review = request(&session, &format!("/api/review?{query}"), None).await?;
     let check = match check_id.clone() {
         Some(id) => {
             let query = reqwest::Url::parse_with_params("http://127.0.0.1/", &[("check_id", id)])
                 .map_err(|error| error.to_string())?;
             let query = query.query().expect("check query");
-            Some(request(session, &format!("/api/check?{query}"), None).await?)
+            Some(request(&session, &format!("/api/check?{query}"), None).await?)
         }
         None => None,
     };
@@ -650,7 +641,7 @@ pub async fn journal_research_create(
     let linked = workspace
         .journal_project_id
         .ok_or("Link a Workbench manuscript first.")?;
-    let discovery = request(session, "/api/state", None).await?;
+    let discovery = request(&session, "/api/state", None).await?;
     let project = discovery["projects"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["project_id"] == linked))
@@ -674,7 +665,7 @@ pub async fn journal_research_create(
     )
     .map_err(|error| error.to_string())?;
     let baseline = request(
-        session,
+        &session,
         &format!(
             "/api/manuscript?{}",
             baseline_url.query().expect("baseline query")
@@ -685,7 +676,7 @@ pub async fn journal_research_create(
     let snapshot =
         serde_json::json!({"world": world, "review": review, "check": check, "baseline": baseline});
     let input = crate::task_inputs::JournalInput {
-        library_root: session.library_root.to_string_lossy().into_owned(),
+        library_root: session.library_root().to_string_lossy().into_owned(),
         manuscript_id: Some(linked),
         world_version_id: world_version_id.clone(),
         check_id: check_id.clone(),
@@ -695,7 +686,7 @@ pub async fn journal_research_create(
         ),
         snapshot,
     };
-    drop(current);
+    drop(session);
     let task =
         crate::task_inputs::research_task_create_with_inputs(tasks, draft, None, Some(input))
             .await?;
@@ -718,15 +709,9 @@ pub(crate) async fn prepare_research_context(
     let store = tasks.store()?;
     if crate::task_inputs::journal_input(store.root(), &context.task_id)?.is_some() {
         let workbench = app.state::<JournalWorkbenchState>();
-        ensure_started(app, &workbench).await?;
-        let current = workbench.0.lock().await;
-        sync::reconcile_task(
-            current.as_ref().expect("connected Workbench"),
-            &store,
-            &context.task_id,
-        )
-        .await?;
-        drop(current);
+        let session = ensure_started(app, &workbench).await?;
+        sync::reconcile_task(&session, &store, &context.task_id).await?;
+        drop(session);
         start_reconciliation(app, &workbench)?;
     }
     Ok(())
@@ -802,8 +787,9 @@ pub fn shutdown(app: &tauri::AppHandle) {
             worker.abort();
         }
     }
-    if let Ok(mut current) = app.state::<JournalWorkbenchState>().0.try_lock() {
-        *current = None;
+    // Closing the child pipe works even if a request holds the session lock.
+    if let Ok(mut control) = app.state::<JournalWorkbenchState>().3.lock() {
+        control.take();
     }
 }
 
@@ -811,7 +797,15 @@ pub fn shutdown(app: &tauri::AppHandle) {
 /// members are idle and the Journal panel has not been opened.
 pub(crate) async fn resume(app: &tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<JournalWorkbenchState>();
-    start_reconciliation(app, &state)
+    start_reconciliation(app, &state)?;
+    let root = journal_library_root()?;
+    if may_attach(app, &root) {
+        let mut current = state.0.lock().await;
+        if current.is_none() && attach_independent(&root, &mut current).await? {
+            state.wake_reconciliation();
+        }
+    }
+    Ok(())
 }
 
 fn start_reconciliation(
@@ -832,6 +826,13 @@ fn start_reconciliation(
             tokio::select! {
                 _ = interval.tick() => {},
                 _ = workbench.2.notified() => {},
+            }
+            if workbench
+                .0
+                .try_lock()
+                .is_ok_and(|session| session.is_some())
+            {
+                let _ = app.emit("journal-workbench:sync", ());
             }
             let outcome = reconcile_and_schedule(&app).await;
             match outcome {
@@ -872,15 +873,13 @@ async fn reconcile_and_schedule(app: &tauri::AppHandle) -> Result<(), String> {
         };
     }
     let workbench = app.state::<JournalWorkbenchState>();
-    ensure_started(app, &workbench).await?;
-    let current = workbench.0.lock().await;
-    let session = current.as_ref().ok_or("Connect Workbench first.")?;
+    let session = ensure_started(app, &workbench).await?;
     for task_id in inputs {
-        if let Err(error) = sync::reconcile_task(session, &store, &task_id).await {
+        if let Err(error) = sync::reconcile_task(&session, &store, &task_id).await {
             failures.push(format!("{task_id}: {error}"));
         }
     }
-    drop(current);
+    drop(session);
     // Launch outside the Workbench lock: preparing a member bridge reads the
     // same application service. The existing scheduler serializes task writes.
     tasks.launch_ready().await?;

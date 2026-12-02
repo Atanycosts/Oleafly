@@ -127,7 +127,11 @@ pub struct DocxRecoveryCommitResult {
 #[serde(untagged)]
 pub enum DocxRecoveryCommitOutcome {
     Saved(DocxRecoveryCommitResult),
-    Refused { refusal: String },
+    Refused {
+        refusal: String,
+        http_status: u16,
+        workbench: serde_json::Value,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -809,13 +813,10 @@ pub async fn docx_recovery_commit(
     )?;
     verified_sources(&store, metadata)?;
     let workbench = app.state::<crate::journal_workbench::JournalWorkbenchState>();
-    let result = {
-        let current = workbench.0.lock().await;
-        let session = current
-            .as_ref()
-            .ok_or("Connect Workbench before resolving the fixed DOCX save.")?;
+    let (http_status, result, committed) = {
+        let session = workbench.connected_session().await?;
         crate::journal_workbench::request_docx_baseline(
-            session,
+            &session,
             serde_json::json!({
                 "project_id":save.project_id,"expected_baseline_id":save.expected_baseline_id,
                 "filename":save.filename,"reason":save.reason,"request_id":save.request_id,
@@ -824,13 +825,17 @@ pub async fn docx_recovery_commit(
         )
         .await?
     };
-    settle_commit_response(&workbench, &store, metadata, &result).await
+    if committed {
+        workbench.wake_reconciliation();
+    }
+    settle_commit_response(&workbench, &store, metadata, http_status, &result).await
 }
 
 async fn settle_commit_response(
     workbench: &crate::journal_workbench::JournalWorkbenchState,
     store: &TaskStore,
     metadata: &DocxRecoveryMetadata,
+    http_status: reqwest::StatusCode,
     result: &serde_json::Value,
 ) -> Result<DocxRecoveryCommitOutcome, String> {
     let save = metadata
@@ -847,6 +852,8 @@ async fn settle_commit_response(
         if result.get("result_baseline_id") == Some(&serde_json::Value::Null) {
             return Ok(DocxRecoveryCommitOutcome::Refused {
                 refusal: status.into(),
+                http_status: http_status.as_u16(),
+                workbench: result.clone(),
             });
         }
     }
@@ -2031,6 +2038,11 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let disconnected = crate::journal_workbench::JournalWorkbenchState::default();
         for status in ["BASELINE_CONFLICT", "REJECTED", "IDEMPOTENCY_CONFLICT"] {
+            let http = if status == "BASELINE_CONFLICT" {
+                reqwest::StatusCode::CONFLICT
+            } else {
+                reqwest::StatusCode::BAD_REQUEST
+            };
             let result = serde_json::json!({"request_id":"fixed-save", "status":status,
                 "result_baseline_id":null});
             // No connected Workbench: reaching hash verification or finish_commit would fail.
@@ -2039,12 +2051,13 @@ mod tests {
                     &disconnected,
                     &store,
                     &metadata,
+                    http,
                     &result,
                 ))
                 .unwrap();
             assert_eq!(
                 serde_json::to_value(outcome).unwrap(),
-                serde_json::json!({"refusal":status})
+                serde_json::json!({"refusal":status, "http_status":http.as_u16(), "workbench":result})
             );
             let mut mismatch = result.clone();
             mismatch["request_id"] = "other".into();
@@ -2053,6 +2066,7 @@ mod tests {
                     &disconnected,
                     &store,
                     &metadata,
+                    http,
                     &mismatch
                 ))
                 .is_err());
@@ -2063,6 +2077,7 @@ mod tests {
                     &disconnected,
                     &store,
                     &metadata,
+                    http,
                     &nonnull
                 ))
                 .is_err());

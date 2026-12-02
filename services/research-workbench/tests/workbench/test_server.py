@@ -3,6 +3,7 @@
 import base64
 import json
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -21,6 +22,7 @@ from research_file_workbench.journals.store import WorldStoreError
 from research_file_workbench.projects.models import BaselineConflictError
 from research_file_workbench.projects.render_service import register_render_bytes
 from research_file_workbench.projects.service import open_project
+from research_file_workbench.workbench import service as service_module
 from research_file_workbench.workbench.http_boundary import JOURNAL_COMMIT_HEADER
 from research_file_workbench.workbench.server import WorkbenchHttpServer
 from research_file_workbench.workbench.service import WorkbenchService
@@ -374,6 +376,167 @@ def test_journal_commit_receipt_does_not_mark_applied_baseline_replay_or_refusal
     )
     assert status == 200 and updated["status"] == "APPLIED"
     assert updated["result_baseline_id"] != saved["result_baseline_id"]
+
+
+def test_saved_manuscript_check_uses_selected_baseline_and_manuscript(running_server):
+    token, world, project, first_check = _create_check_flow(running_server)
+    project_id, baseline_id = project["project_id"], project["baseline_id"]
+    request = {"project_id": project_id, "expected_baseline_id": baseline_id}
+    assert _request(
+        running_server,
+        "GET",
+        f"/api/check?project_id={project_id}&check_id={first_check['check_id']}",
+    ) == (200, first_check)
+    status, refused = _request(
+        running_server,
+        "GET",
+        f"/api/check?project_id=project-other&check_id={first_check['check_id']}",
+    )
+    assert status == 400 and set(refused) == {"error"}
+
+    status, checked = _request(running_server, "POST", "/api/check", request, token, committed=True)
+    assert status == 200 and checked["baseline_id"] == baseline_id
+    assert checked["rule_results"] == first_check["rule_results"]
+
+    status, saved = _request(
+        running_server,
+        "POST",
+        "/api/baseline",
+        {
+            **request,
+            "filename": "revision.docx",
+            "reason": "Saved revision before rerunning a check.",
+            "request_id": "revision-before-check",
+            "content_base64": base64.b64encode(template_bytes()).decode(),
+        },
+        token,
+        committed=True,
+    )
+    assert status == 200
+    status, refused = _request(
+        running_server, "POST", "/api/check", request, token, committed=False
+    )
+    assert status == 409 and refused["previous_baseline_id"] == saved["result_baseline_id"]
+    assert [
+        check["check_id"] for check in running_server.service.store.list_checks(project_id)
+    ] == [first_check["check_id"], checked["check_id"]]
+    status, versions = _request(
+        running_server,
+        "GET",
+        f"/api/manuscript?project_id={project_id}&baseline_id=current&detail=versions",
+    )
+    assert status == 200
+    assert set(versions) == {"project", "baseline", "baselines"}
+    assert [record["baseline_id"] for record in versions["baselines"]] == [
+        baseline_id,
+        saved["result_baseline_id"],
+    ]
+    status, _ = _request(
+        running_server, "POST", "/api/check", {"project_id": project_id}, token, committed=False
+    )
+    assert status == 400
+    assert len(running_server.service.store.list_bindings(project_id)) == 1
+
+    status, rechecked = _request(
+        running_server,
+        "POST",
+        "/api/check",
+        {**request, "expected_baseline_id": saved["result_baseline_id"]},
+        token,
+        committed=True,
+    )
+    assert status == 200 and rechecked["validity"] == "CURRENT"
+    assert rechecked["world_version_id"] == world["version_id"]
+    assert rechecked["baseline_id"] == saved["result_baseline_id"]
+    assert rechecked["binding_id"] != first_check["binding_id"]
+
+
+@pytest.mark.parametrize("revision_first", [False, True])
+def test_rules_check_refuses_binding_changed_during_analysis(
+    running_server, monkeypatch, revision_first
+):
+    token, world, project, first_check = _create_check_flow(running_server)
+    service = running_server.service
+    project_id, baseline_id = project["project_id"], project["baseline_id"]
+    if revision_first:
+        saved = service.update_manuscript(
+            project_id, baseline_id, "revision.docx", template_bytes(), "Save revision.", "revision"
+        )
+        baseline_id = saved["result_baseline_id"]
+    width = next(rule for rule in world["rules"] if rule["property"] == "page_width_twips")
+    selected = service.revise(world["version_id"], width["rule_id"], 12240, "Updated guide.")
+    check_world = service_module.check_world
+
+    def switch_world(world, result):
+        checked = check_world(world, result)
+        status, _ = _request(
+            running_server,
+            "POST",
+            "/api/bind",
+            {
+                "project_id": project_id,
+                "world_version_id": selected["version_id"],
+                "expected_binding_id": first_check["binding_id"],
+            },
+            token,
+            committed=True,
+        )
+        assert status == 200
+        return checked
+
+    monkeypatch.setattr(service_module, "check_world", switch_world)
+    status, _ = _request(
+        running_server,
+        "POST",
+        "/api/check",
+        {"project_id": project_id, "expected_baseline_id": baseline_id},
+        token,
+        committed=False,
+    )
+    assert status == 409
+    original, rebound = service.store.list_bindings(project_id)
+    assert original["binding_id"] == first_check["binding_id"]
+    assert rebound["baseline_id"] == baseline_id
+    assert rebound["world_version_id"] == selected["version_id"]
+    assert service.store.get_binding(project_id) == rebound
+    assert [check["check_id"] for check in service.store.list_checks(project_id)] == [
+        first_check["check_id"]
+    ]
+
+
+def test_rules_check_and_binding_roll_back_together_on_failed_insert(running_server):
+    token, _, project, first_check = _create_check_flow(running_server)
+    service = running_server.service
+    project_id = project["project_id"]
+    binding = service.store.get_binding(project_id)
+    saved = service.update_manuscript(
+        project_id,
+        project["baseline_id"],
+        "revision.docx",
+        template_bytes(),
+        "Save revision.",
+        "revision",
+    )
+    with sqlite3.connect(service.store.database_path) as connection:
+        connection.execute(
+            "CREATE TRIGGER reject_check BEFORE INSERT ON check_record "
+            "BEGIN SELECT RAISE(ABORT,'check insert refused'); END"
+        )
+
+    status, _ = _request(
+        running_server,
+        "POST",
+        "/api/check",
+        {"project_id": project_id, "expected_baseline_id": saved["result_baseline_id"]},
+        token,
+        committed=False,
+    )
+    assert status == 500
+    assert service.store.get_binding(project_id) == binding
+    assert service.store.list_bindings(project_id) == [binding]
+    assert [check["check_id"] for check in service.store.list_checks(project_id)] == [
+        first_check["check_id"]
+    ]
 
 
 def test_complex_object_addresses_round_trip_only_on_the_retained_baseline(running_server):

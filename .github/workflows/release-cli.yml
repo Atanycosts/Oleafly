@@ -17,6 +17,7 @@ permissions:
 env:
   CARGO_BIN: oleaflyc
   SHIP_NAME: oleafly
+  OLEAFLY_WORKBENCH_BUNDLE_POLICY: public-unbundled
 
 jobs:
   build:

@@ -4,6 +4,14 @@
 //! These snapshots record what this task observed; they are not a second domain
 //! store or a claim that every external record has been enumerated.
 
+mod connection;
+
+pub use connection::{
+    connect_child, discover, launcher_in_use, local_workbench_build, resolve_bundled_executable,
+    BundledEngineIssue, WorkbenchConnection, WorkbenchInstance, WorkbenchResponse,
+    HTTP_CONTRACT_VERSION, JOURNAL_COMMIT_HEADER, WORKBENCH_PYTHON_MODULE,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
