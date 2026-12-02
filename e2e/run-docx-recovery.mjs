@@ -2,7 +2,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants, createReadStream, createWriteStream } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
-import { access, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,7 @@ const templateAcceptance = process.env.OLEAFLY_DOCX_TEMPLATE === "1";
 const templateLive = process.env.OLEAFLY_WORD_TEMPLATE_LIVE === "1";
 const manuscriptLive = process.env.OLEAFLY_WORD_MANUSCRIPT_LIVE === "1";
 const interactionPerformance = process.env.OLEAFLY_WORD_INTERACTION_PERFORMANCE === "1";
+const keepWorkspace = process.env.OLEAFLY_DOCX_KEEP_WORKSPACE === "1";
 const candidateTimeoutMinutes = Number(process.env.OLEAFLY_WORD_FORMAT_CANDIDATE_TIMEOUT_MINUTES ?? 25);
 if (!Number.isInteger(candidateTimeoutMinutes) || candidateTimeoutMinutes < 1) {
   throw new Error("OLEAFLY_WORD_FORMAT_CANDIDATE_TIMEOUT_MINUTES must be a positive integer.");
@@ -37,6 +38,12 @@ const chineseInputHash = process.env.OLEAFLY_NATIVE_DOCX_ZH_SHA256;
 const fontPackages = templateAcceptance || microsoftFontCache ? process.env.OLEAFLY_FONT_SOURCE_EVIDENCE : undefined;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const exists = async (path) => lstat(path).then(() => true, (error) => { if (error.code === "ENOENT") return false; throw error; });
+
+async function fileSha256(path) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
 
 function liveRelayRoute(upstream) {
   const basePath = upstream.pathname.replace(/\/$/, "");
@@ -177,8 +184,10 @@ for (const line of runningApps) {
   catch { continue; }
   if (appIdentifier === identifier) throw new Error("An E2E app is already running. Close that instance before isolated acceptance.");
 }
-const bundledIdentifier = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", resolve(dirname(binary), "../Info.plist")], { encoding: "utf8" }).trim();
+const infoPlist = resolve(dirname(binary), "../Info.plist");
+const bundledIdentifier = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", infoPlist], { encoding: "utf8" }).trim();
 if (bundledIdentifier !== identifier) throw new Error(`Refusing app identifier ${bundledIdentifier}. Build with src-tauri/tauri.e2e.conf.json.`);
+const binarySha256 = await fileSha256(binary);
 const acceptanceInputs = templateAcceptance
   ? [
       { role: "template", path: resolve(templateInput), expectedHash: templateInputHash },
@@ -190,14 +199,15 @@ const inputHashes = async () => Promise.all(acceptanceInputs.map(async (input) =
   ...input,
   sha256: sha256(await readFile(input.path)),
 })));
-async function assertInputsUnchanged() {
-  for (const input of await inputHashes()) {
+function assertInputsUnchanged(inputs) {
+  for (const input of inputs) {
     if (input.sha256 !== input.expectedHash) {
       throw new Error(`${input.role} input SHA-256 changed: expected ${input.expectedHash}, found ${input.sha256}.`);
     }
   }
 }
-await assertInputsUnchanged();
+const initialInputs = await inputHashes();
+assertInputsUnchanged(initialInputs);
 if (templateAcceptance) {
   const signature = (await readFile(resolve(templateInput))).subarray(0, 8);
   if (!signature.equals(Buffer.from("d0cf11e0a1b11ae1", "hex"))) {
@@ -207,8 +217,12 @@ if (templateAcceptance) {
 
 const parent = resolve(manuscriptLive ? ".private/whole-manuscript" : interactionPerformance ? ".private/material-workspace/performance" : templateAcceptance ? ".private/journal-template-native" : fontLayout ? ".private/docx-font-layout" : liveTask ? ".private/docx-task-live" : attributionRecovery ? ".private/docx-task-recovery" : ".private/docx-recovery-native");
 await mkdir(parent, { recursive: true });
-const run = await mkdtemp(join(parent, "run-"));
-const data = join(run, "data");
+const run = await mkdtemp(join(await realpath(parent), "run-"));
+const work = join(run, "work");
+const data = join(work, "data");
+const receipt = join(run, "runner.json");
+const keepReason = keepWorkspace ? "requested" : templateAcceptance && !manuscriptLive ? "template-evidence-in-library" : undefined;
+const workspace = { path: work, keepReason, disposition: "retained" };
 const socket = `/tmp/oleafly-docx-${process.pid}.sock`;
 const lock = process.env.OLEAFLY_E2E_LOCK_DIR ?? "/tmp/oleafly-e2e-bridge.lock";
 const webStores = [
@@ -222,16 +236,17 @@ const webStores = [
 ].map((path) => join(homedir(), path));
 const moves = [];
 const lifecycle = [];
-const seededArchives = [];
 const interruption = new AbortController();
 let app;
 let appClosed;
 let playwright;
 let locked = false;
-let outcome = "FAILED";
+let outcome = "RUNNING";
 let failure;
 let relay;
 let normalizedTemplate;
+let finalInputs;
+let reclaiming = false;
 const wire = [];
 const forwarded = new Set();
 
@@ -241,24 +256,19 @@ async function move(source, target) {
   catch (error) {
     if (error.code !== "EXDEV") throw error;
     const pending = `${target}.copying`;
-    await cp(source, pending, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true });
+    await cp(source, pending, { recursive: true, errorOnExist: true, force: false, preserveTimestamps: true, verbatimSymlinks: true });
     await rename(pending, target);
     await rm(source, { recursive: true, force: true });
   }
 }
 
 async function record() {
-  const inputs = await inputHashes();
-  await writeFile(join(run, "runner.json"), JSON.stringify({
+  const pending = `${receipt}.tmp`;
+  await writeFile(pending, JSON.stringify({
     outcome,
     failure,
     mode: manuscriptLive ? "word-manuscript-live" : interactionPerformance ? "interaction-performance" : templateAcceptance ? "journal-template-native" : fontLayout ? "font-layout" : liveTask ? "live-task" : attributionRecovery ? "attribution-recovery" : "recovery",
-    inputs: templateAcceptance
-      ? [
-          ...inputs,
-          ...(normalizedTemplate ? [normalizedTemplate] : []),
-        ]
-      : inputs,
+    inputs: [...(finalInputs ?? initialInputs), ...(normalizedTemplate ? [normalizedTemplate] : [])],
     ...(fontLayout ? {
       fontLayout: {
         realManuscript: Boolean(author),
@@ -267,7 +277,10 @@ async function record() {
     } : {}),
     ...(templateAcceptance || (fontLayout && !author) ? {} : { author, expectedHash }),
     binary,
+    binarySha256,
+    bundleIdentifier: bundledIdentifier,
     data,
+    workspace,
     socket,
     ...(manuscriptLive ? {
       wordFormatCandidate: {
@@ -276,7 +289,16 @@ async function record() {
     } : {}),
     lifecycle,
     webStorage: moves,
-  }, null, 2));
+  }, null, 2), { mode: 0o600, flush: true });
+  await rename(pending, receipt);
+}
+
+function noteFailure(error, context) {
+  const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+  const message = context ? `${context}: ${detail}` : detail;
+  failure = [failure, message].filter(Boolean).join("\n");
+  outcome = "FAILED";
+  console.error(message);
 }
 
 async function stopApp(signal, required = false) {
@@ -307,29 +329,28 @@ async function cleanup() {
     await new Promise(accept => relay.close(accept));
   }
   for (const entry of [...moves].reverse()) {
-    if (entry.restored) continue;
-    const backupExists = await exists(entry.backup);
-    if (entry.existed && !backupExists) { entry.restored = true; continue; }
-    if (await exists(entry.original)) await move(entry.original, entry.after);
-    if (backupExists) await move(entry.backup, entry.original);
-    entry.restored = true;
-    await record();
+    try {
+      const backupExists = await exists(entry.backup);
+      const originalExists = await exists(entry.original);
+      if (entry.existed && !backupExists) {
+        if (entry.backedUp || !originalExists) throw new Error(`Missing WebKit backup: ${entry.backup}`);
+      } else {
+        if (originalExists) await move(entry.original, entry.after);
+        if (backupExists) await move(entry.backup, entry.original);
+      }
+      if (await exists(entry.original) !== entry.existed || await exists(entry.backup)) {
+        throw new Error(`WebKit storage did not return to its original location: ${entry.original}`);
+      }
+      entry.restored = true;
+    } catch (error) { noteFailure(error, `Restoring ${entry.original}`); }
+    try { await record(); }
+    catch (error) { noteFailure(error, "Writing restore progress"); }
   }
-  await rm(socket, { force: true });
-  if (locked) {
+  if (locked && moves.every((entry) => entry.restored)) {
     const owner = await readFile(join(lock, "owner"), "utf8");
-    if (owner.trim() === String(process.pid)) await rm(lock, { recursive: true });
+    if (owner.trim() !== String(process.pid)) throw new Error(`E2E lock ownership changed: ${lock}`);
+    await rm(lock, { recursive: true });
     locked = false;
-  }
-  for (const archive of seededArchives) await rm(archive, { force: true });
-  if (seededArchives.length) lifecycle.push({ action: "reclaim-font-seed", count: seededArchives.length, at: new Date().toISOString() });
-  if (liveTask) await writeFile(join(run, "live-wire.json"), JSON.stringify({ upstream: liveUpstream.href, requests: wire }, null, 2));
-  await assertInputsUnchanged();
-  if (normalizedTemplate) {
-    const normalizedHash = sha256(await readFile(normalizedTemplate.path));
-    if (normalizedHash !== normalizedTemplate.expectedHash) {
-      throw new Error(`normalized template input SHA-256 changed: expected ${normalizedTemplate.expectedHash}, found ${normalizedHash}.`);
-    }
   }
 }
 
@@ -398,6 +419,7 @@ async function runStage(stage) {
   interruption.signal.throwIfAborted();
   console.log(`docx-recovery: ${stage}, owned app PID ${app.pid}`);
   const log = createWriteStream(join(run, `${stage}-playwright.log`));
+  const testResult = join(work, `${stage}-playwright.json`);
   const specifications = manuscriptLive
     ? ["e2e/tests/145-word-manuscript-live.spec.ts"]
     : interactionPerformance
@@ -420,11 +442,12 @@ async function runStage(stage) {
     ...specifications,
     ...filter,
     "--retries=0",
+    "--reporter=list,json",
     "--output",
     join(run, stage),
   ], {
     cwd: repository,
-    env: { ...environment, OLEAFLY_DOCX_RECOVERY_STAGE: stage },
+    env: { ...environment, OLEAFLY_DOCX_RECOVERY_STAGE: stage, PLAYWRIGHT_JSON_OUTPUT_FILE: testResult },
     stdio: ["ignore", "pipe", "pipe"],
   });
   playwright.stdout.pipe(process.stdout, { end: false });
@@ -439,6 +462,9 @@ async function runStage(stage) {
   playwright = undefined;
   interruption.signal.throwIfAborted();
   if (code !== 0) throw new Error(`${stage} failed with Playwright exit ${code}.`);
+  const { stats } = JSON.parse(await readFile(testResult, "utf8"));
+  if (!(stats.expected > 0)) throw new Error(`${stage} did not pass any tests.`);
+  lifecycle.push({ action: "stage-passed", stage, testsPassed: stats.expected, testsSkipped: stats.skipped });
   if (manuscriptLive) {
     const reportPath = join(run, "word-manuscript-live-report.json");
     const report = JSON.parse(await readFile(reportPath, "utf8"));
@@ -498,6 +524,7 @@ async function runStage(stage) {
 }
 
 const handleSignal = (signal) => {
+  if (reclaiming) return;
   interruption.abort(new Error(`Runner received ${signal}`));
   if (playwright && playwright.exitCode === null && playwright.signalCode === null) playwright.kill("SIGTERM");
 };
@@ -507,6 +534,7 @@ try {
   await mkdir(lock);
   locked = true;
   await writeFile(join(lock, "owner"), `${process.pid}\n`);
+  await mkdir(work);
   await mkdir(data);
   await writeFile(join(data, "config.json"), JSON.stringify({ ui_locale: "en", checkpoints_enabled: false }));
   if (fontPackages) {
@@ -522,7 +550,6 @@ try {
       if (!metadata.isFile() || metadata.size !== pack.size) throw new Error(`Retained font package size or type differs from the catalog: ${pack.name}`);
       const archive = join(cache, `${pack.sha256}-${pack.name}`);
       await copyFile(original, archive, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-      seededArchives.push(archive);
       const hash = createHash("sha256");
       let size = 0;
       for await (const chunk of createReadStream(archive, { signal: interruption.signal })) {
@@ -531,7 +558,7 @@ try {
       }
       if (size !== pack.size || hash.digest("hex") !== pack.sha256) throw new Error(`Retained font package differs from the catalog: ${pack.name}`);
     }
-    await writeFile(join(run, "font-package-seed.json"), JSON.stringify({ source, packages, scope: "Verified official packages in the temporary isolated archive cache; the runner reclaims the seeded archives after exit. This tests native package reuse and extraction, not a new network download." }, null, 2));
+    await writeFile(join(run, "font-package-seed.json"), JSON.stringify({ source, packages, scope: "Verified official packages in the isolated archive cache. The cache follows the workspace retention policy. This tests native package reuse and extraction, not a new network download." }, null, 2));
   }
   if (liveTask) {
     const started = await startLiveRelay(liveUpstream, wire, forwarded);
@@ -540,12 +567,12 @@ try {
   }
   for (const [index, original] of webStores.entries()) {
     interruption.signal.throwIfAborted();
-    const entry = { original, backup: join(run, "webkit-before", String(index)), after: join(run, "webkit-after", String(index)), existed: await exists(original), backedUp: false, restored: false };
+    const entry = { original, backup: join(run, "webkit-before", String(index)), after: join(work, "webkit-after", String(index)), existed: await exists(original), backedUp: false, restored: false };
     moves.push(entry);
     await record();
     if (entry.existed) { await move(original, entry.backup); entry.backedUp = true; await record(); }
   }
-  console.log(`docx-recovery: retained acceptance data ${run}`);
+  console.log(`docx-recovery: evidence ${run}, working state ${work}`);
   for (const stage of manuscriptLive
     ? ["whole-manuscript"]
     : interactionPerformance
@@ -569,21 +596,17 @@ try {
   if (manuscriptLive && !completedLiveRequests.some((request) => request.calledTools?.includes("create_docx_format_candidate"))) {
     throw new Error("The live model response did not call the Word candidate tool from ordinary chat.");
   }
-  await assertInputsUnchanged();
-  if (normalizedTemplate) {
-    const normalizedHash = sha256(await readFile(normalizedTemplate.path));
-    if (normalizedHash !== normalizedTemplate.expectedHash) {
-      throw new Error("Normalized template output changed during acceptance.");
-    }
-  }
-  outcome = "PASSED";
 } catch (error) {
-  failure = error instanceof Error ? error.stack : String(error);
-  console.error(failure);
-  process.exitCode = 1;
+  noteFailure(error);
 } finally {
+  try { await cleanup(); }
+  catch (error) { noteFailure(error, "Stopping the run or restoring E2E storage"); }
   try {
-    for (const input of await inputHashes()) {
+    if (liveTask) await writeFile(join(run, "live-wire.json"), JSON.stringify({ upstream: liveUpstream.href, requests: wire }, null, 2));
+  } catch (error) { noteFailure(error, "Writing live evidence"); }
+  try {
+    finalInputs = await inputHashes();
+    for (const input of finalInputs) {
       lifecycle.push({
         action: "input-hash-after",
         role: input.role,
@@ -592,18 +615,54 @@ try {
         at: new Date().toISOString(),
       });
     }
-    await assertInputsUnchanged();
-  } catch (error) { failure = `${failure ?? ""}\n${error.stack ?? error}`; outcome = "FAILED"; process.exitCode = 1; }
-  try { await cleanup(); }
-  catch (error) { failure = `${failure ?? ""}\nCleanup failed: ${error.stack ?? error}`; outcome = "FAILED"; process.exitCode = 1; console.error(failure); }
-  if (interruption.signal.aborted) {
-    outcome = "FAILED";
-    failure = [interruption.signal.reason.message, failure].filter(Boolean).join("\n");
-    process.exitCode = 130;
+    assertInputsUnchanged(finalInputs);
+    if (normalizedTemplate) {
+      normalizedTemplate.sha256 = await fileSha256(normalizedTemplate.path);
+      assertInputsUnchanged([normalizedTemplate]);
+    }
+    if (!failure && await fileSha256(binary) !== binarySha256) throw new Error("The packaged executable changed during acceptance.");
+  } catch (error) { noteFailure(error, "Verifying retained inputs"); }
+
+  if (!failure && !keepReason && !interruption.signal.aborted) {
+    try {
+      if (await realpath(work) !== work) throw new Error(`Working directory is no longer at its recorded path: ${work}`);
+      workspace.disposition = "ready-to-reclaim";
+    } catch (error) { noteFailure(error, "Verifying workspace for reclamation"); }
   }
-  for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, handleSignal);
-  await record();
-  console.log(`docx-recovery: ${outcome}, evidence ${run}`);
+  function retainAfterInterruption() {
+    workspace.disposition = "retained";
+    if (!failure?.includes(interruption.signal.reason.message)) noteFailure(interruption.signal.reason);
+  }
+  if (interruption.signal.aborted) retainAfterInterruption();
+  if (!failure) outcome = "PASSED";
+  let receiptUpdateFailed = false;
+  try {
+    await record();
+    if (interruption.signal.aborted) {
+      retainAfterInterruption();
+      await record();
+    } else if (workspace.disposition === "ready-to-reclaim") {
+      reclaiming = true;
+      try {
+        await rm(work, { recursive: true });
+        workspace.disposition = "reclaimed";
+      } catch (error) {
+        workspace.disposition = "reclaim-failed";
+        workspace.error = String(error);
+        console.error(`Could not reclaim ${work}: ${error}`);
+      }
+      try { await record(); }
+      catch (error) {
+        receiptUpdateFailed = true;
+        console.error(`Acceptance passed; workspace ${workspace.disposition}, but could not update ${receipt}: ${error}`);
+      }
+    }
+  } finally {
+    for (const signal of ["SIGINT", "SIGTERM"]) process.off(signal, handleSignal);
+  }
+  if (interruption.signal.aborted) process.exitCode = 130;
+  else if (outcome === "FAILED" || workspace.disposition === "reclaim-failed" || receiptUpdateFailed) process.exitCode = 1;
+  console.log(`docx-recovery: ${outcome}, work ${workspace.disposition}, evidence ${run}`);
 }
 }
 

@@ -259,10 +259,12 @@ the packaged E2E app and `scripts/e2e.sh <spec> --retries=0`.
 
 | Spec | What it checks |
 | --- | --- |
-| [147](tests/147-word-chat-continuous-approval.spec.ts) | A scripted HTTP provider drives native chat and Word writes. The first write needs approval, the next auto-applies, Save still needs approval, and revocation makes the next write ask again. The test checks tool receipts and both retained and project source bytes. |
-| [148](tests/148-word-save-and-check.spec.ts) | Native WebView input and Word/Journal navigation with local Workbench Python and a DOCX template fixture. Check format saves pending input first. The HTTP check record must use the new baseline, its source SHA-256, and the selected template version. A clean recheck opens the same record without adding to history. |
+| [147](tests/147-word-chat-continuous-approval.spec.ts) | A scripted HTTP provider drives native chat and Word writes. The first write shows one approval and a text diff beside the draft. The next auto-applies, Save still needs approval, and revocation makes the next write ask again. |
+| [148](tests/148-word-save-and-check.spec.ts) | Native WebView input with local Workbench Python and a DOCX template fixture. Check format saves pending input and shows results without leaving the draft. A clean recheck opens the same record without adding to history. |
 | [149](tests/149-word-manuscript-roundtrip.spec.ts) | Opt-in save, download and reopen with a local DOCX. The downloaded file must match the retained bytes. The package comparison checks the intended edit, paragraph anchors, and preserved document parts. The E2E hook supplies the save path. |
+| [150](tests/150-word-equation-insertion.spec.ts) | The Word toolbar inserts native math at an interior caret. The saved package retains the equation location and surrounding text through reopen. |
 | [151](tests/151-editor-compile-ownership.spec.ts) | Real LaTeX and Typst compiles produce separate project PDFs. The preview must match the current project's output bytes, and preflight must read its text after switching projects. The late-result race is covered separately by the compile and preflight store tests. |
+| [152](tests/152-docx-mcp-sync.spec.ts) | Native Word and both stdio routes share an independent Workbench. The test restarts it with an unsaved draft open, compares the draft bytes and verifies the next save. It also checks conflicts in both save orders, recovery, approval, history and the original SHA-256. |
 
 Use `OLEAFLY_WORKBENCH_PYTHON` pointing at the local Workbench environment
 for the Word specs. To run the package comparison with an authorized local
@@ -280,6 +282,24 @@ OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
 
 The original and the imported project copy are checked before and after the
 edit. The package comparison does not assess Word or WPS rendering.
+
+For `152`, set `OLEAFLY_DOCX_MCP_CLI` to the built `oleaflyc` and
+`OLEAFLY_E2E_REUSE_DATA_DIR` to a fresh isolated directory. Start Workbench
+with `"$OLEAFLY_DOCX_MCP_CLI" workbench start --library-root "$OLEAFLY_E2E_REUSE_DATA_DIR/journal-library"`
+before running the spec through `scripts/e2e.sh`. Keep `OLEAFLY_WORKBENCH_PYTHON`
+set for the restart during the test. Stop Workbench with the same CLI and
+library path when the run finishes.
+
+For the native MCP client export check, prepare a saved DOCX and its retained
+PDF, each larger than 1 MiB, in a running isolated Workbench library. Set
+`OLEAFLY_TEST_CLI_BINARY` to the built `oleaflyc` and
+`OLEAFLY_TEST_SAVED_DOCX_EXPORT` to a JSON file with `library_root`, `project_id`,
+`baseline_id`, `render_bundle_id`, and the absolute `docx` and `pdf` paths for
+the expected bytes. Run the transport test from the repository root.
+
+```bash
+cargo test -p oleafly --lib saved_docx_exports_fit_the_native_stdio_client -- --ignored --nocapture
+```
 
 ### Native Word equation insertion
 
@@ -329,8 +349,9 @@ The Microsoft cache sub-scenario is enabled separately with
 `office-preview.pkg` and `eadengfontpack.exe` catalog archives. The runner verifies
 the isolated archive bytes against the catalog before launch. Keep one seed set;
 the runner uses APFS clones where available and temporary copies otherwise. It
-removes those run-local archives after the app stops and retains the hash receipt
-and test outputs. The test installs all four
+reclaims the run-local archives with the working directory after a successful
+run unless workspace retention is enabled. The hash receipt and test outputs
+remain available. The test installs all four
 Microsoft families through Settings, Downloads, then checks that the Word surface
 does not download proprietary fonts, cache archives do not change, extraction
 receipts and native faces match, the same editor session refreshes, and the saved
@@ -643,10 +664,10 @@ OLEAFLY_STRICT_IEEE_ZIP="/absolute/path/Word-Letter-A4.zip" \
 
 The test opens the original A4 from the file tree as an unbound working copy,
 imports A4 as its first template, and uses **Return to document** to confirm
-the formatting action appears in the same editor session. It runs an A4 check
-to establish a binding, then imports Letter and confirms import alone does
-not change the binding or the open baseline. The A4-versus-Letter check reads
-the retained manuscript and template snapshots and resolves a finding's exact
+the formatting action appears in the same editor session. It runs **Check format**
+in Word to establish an A4 binding, then imports Letter and confirms that the
+binding and open version are preserved. The A4-versus-Letter results appear
+beside the draft. The test reads the retained snapshots and resolves a finding's exact
 paragraph node against the working bytes. The test compares the originals'
 hashes before and after. The report is under ignored
 `.private/strict-ieee-native/run-*/`; override the parent with
