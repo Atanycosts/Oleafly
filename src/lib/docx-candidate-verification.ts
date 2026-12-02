@@ -17,9 +17,11 @@ export interface DocxCandidateVerificationTarget {
 export interface DocxCandidateVerificationFinding {
   object_id: string;
   property_path: string;
-  observed: unknown;
+  observed?: DocxCandidateFormatValue | null;
   verdict: DocxFindingVerdict;
 }
+
+type DocxCandidateFormatValue = string | number | boolean;
 
 export function candidateVerificationTargets(
   targets: readonly DocxCandidateTarget[],
@@ -55,17 +57,19 @@ export function candidateVerificationTargets(
   });
 }
 
-export function confirmedCandidateTargets(
+export function readCandidateTargetValues(
   targets: readonly DocxCandidateTarget[],
   selection: readonly DocxCandidateVerificationTarget[],
   findings: readonly DocxCandidateVerificationFinding[],
-): boolean[] {
+): { confirmed: boolean; actual?: DocxCandidateFormatValue | DocxCandidateFormatValue[] }[] {
   const byField = new Map(findings.map((item) => [`${item.object_id}\0${item.property_path}`, item]));
   return targets.map((target, index) => {
-    const { object_ids } = selection[index];
-    return object_ids.length > 0 && object_ids.every((objectId) => {
-      const finding = byField.get(`${objectId}\0${target.propertyPath}`);
-      return finding?.verdict === "observed_match" && finding.observed === target.expected;
-    });
+    const records = selection[index].object_ids.map((objectId) => byField.get(`${objectId}\0${target.propertyPath}`));
+    const confirmed = records.length > 0 && records.every((record) =>
+      record?.verdict === "observed_match" && record.observed === target.expected);
+    const values = records.map((record) => record?.observed).filter((value) => value != null);
+    if (!values.length || values.length !== records.length) return { confirmed };
+    const distinct = [...new Set(values)];
+    return { confirmed, actual: distinct.length === 1 ? distinct[0] : distinct };
   });
 }

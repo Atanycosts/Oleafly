@@ -9,11 +9,12 @@ import {
 import type { JournalCheck, JournalProject, JournalWorld } from "@/lib/journal-workbench";
 import { DocxFindingBrowser } from "./DocxFindingBrowser";
 
-export function JournalTemplatePanel({ world, project, check, onJump }: {
+export function JournalTemplatePanel({ world, project, check, onJump, compact = false }: {
   world: JournalWorld;
   project: JournalProject | null;
   check: JournalCheck | null;
   onJump?: (location: DocxFindingLocation) => void;
+  compact?: boolean;
 }) {
   const { t } = useTranslation("researchTools");
   const text = t(($) => $.researchTools.journal.template, { returnObjects: true });
@@ -61,9 +62,11 @@ export function JournalTemplatePanel({ world, project, check, onJump }: {
 
   if (!world.template) return null;
 
-  return <section className="space-y-3 rounded-lg border border-sidebar-border p-3 text-xs" data-testid="journal-template-facts">
-    <p className="font-semibold">{text.title}</p>
-    <p className="text-muted-foreground">{text.adopted}</p>
+  return <section className={compact ? "px-2 text-xs" : "space-y-3 rounded-lg border border-sidebar-border p-3 text-xs"} data-testid="journal-template-facts">
+    {!compact && <>
+      <p className="font-semibold">{text.title}</p>
+      <p className="text-muted-foreground">{text.adopted}</p>
+    </>}
     {hasComparison && <div className="space-y-2">
       {findingBusy && <Spinner size="sm" role="status" aria-label={review.loadingGroups} className="text-muted-foreground" />}
       {findingFailed && <p role="alert" className="text-destructive">{workspace.journalTemplate.loadFailed}</p>}

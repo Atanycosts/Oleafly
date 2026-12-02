@@ -325,26 +325,21 @@ export function finalSavedMutation(
   return { mutation, operationId, checkpoint };
 }
 
-export async function runJournalCheck(
+export async function runWordCheck(
   page: Page,
   projectId: string,
   worldVersionId: string,
 ): Promise<JournalCheck> {
-  const panel = page.getByTestId("journal-checks-panel");
-  const worldSelect = panel.getByTestId("journal-world-select");
-  await expect(worldSelect).toBeVisible({ timeout: 90_000 });
-  await expect(worldSelect).toBeEnabled({ timeout: 90_000 });
-  await expect(worldSelect.locator(`option[value="${worldVersionId}"]`))
-    .toHaveCount(1, { timeout: 90_000 });
-  await worldSelect.selectOption(worldVersionId);
-  await expect.poll(() => worldSelect.inputValue()).toBe(worldVersionId);
   const previous = (await journalRequest<JournalState>(page, "/api/state"))
     .projects.find((item) => item.project_id === projectId)?.latest_check?.check_id;
-  const runCheck = panel.getByTestId("journal-sidebar-check");
-  await expect(runCheck).toBeEnabled({
-    timeout: 90_000,
-  });
+  const word = page.getByTestId("docx-workspace");
+  const runCheck = word.getByTestId("docx-check");
+  await expect(runCheck).toBeEnabled({ timeout: 90_000 });
   await runCheck.click();
+  const results = word.getByTestId("docx-check-results");
+  await expect(results).toHaveAttribute("data-state", "current", { timeout: 300_000 });
+  await expect(results.getByTestId("docx-finding-browser")).toBeVisible();
+  await expect(word.getByTestId("docx-editor-surface")).toBeVisible();
   let checkId: string | undefined;
   await expect.poll(async () => {
     const current = (await journalRequest<JournalState>(page, "/api/state"))
@@ -360,8 +355,6 @@ export async function runJournalCheck(
     }
     return false;
   }, { timeout: 300_000 }).toBe(true);
-  await expect.poll(() => panel.getAttribute("aria-busy")).toBe("false");
-  await expect(runCheck).toHaveCount(0);
   return journalRequest<JournalCheck>(
     page,
     `/api/check?check_id=${encodeURIComponent(checkId!)}`,

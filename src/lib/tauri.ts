@@ -346,8 +346,8 @@ export const writeProjectBytes = (
     }),
   );
 
-export const writeBytesFile = (dest: string, dataBase64: string) =>
-  invoke<void>("write_bytes_file", { dest, dataBase64 });
+export const writeBytesFile = (dest: string, dataBase64: string, createOnly?: boolean) =>
+  invoke<void>("write_bytes_file", { dest, dataBase64, ...(createOnly ? { createOnly } : {}) });
 
 export const exportProjectImage = (projectId: string, dest: string, dataBase64: string) =>
   invoke<void>("export_project_image", { projectId, dest, dataBase64 });

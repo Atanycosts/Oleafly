@@ -1010,6 +1010,27 @@ async function performEquationWrite(
 
 export const DOCX_AGENT_HOST: DocxToolsHost = {
   approvalScope,
+  inspectEquation: (input) => {
+    const registration = registrationFor(input.sessionId);
+    const { session } = registration;
+    if (session.revision() !== input.expectedRevision) throw new Error("The equation revision changed. Read the current paragraph again.");
+    const paragraph = session.listParagraphHandles().find((handle) => handle.ref === input.paragraphRef);
+    const math = paragraph && session.readParagraph(paragraph).atoms.find((atom) => atom.objectRef === input.objectRef && atom.kind === "math");
+    const payload = math?.payload as {
+      equationFingerprint: string;
+      source: { status: "bound" | "stale" | "unbound"; latex?: string; macros?: string; display?: boolean };
+      readableMath: string;
+    } | undefined;
+    if (!payload?.source || payload.equationFingerprint !== input.expectedFingerprint) {
+      throw new Error("The original equation changed. Read it again before replacing it.");
+    }
+    const { source } = payload;
+    const display = source.display ?? false;
+    const before = source.status === "bound" && source.latex
+      ? { kind: "source", source: { latex: source.latex, macros: source.macros, display } } as const
+      : { kind: "document", text: payload.readableMath, display } as const;
+    return { sessionId: registration.sessionId, before };
+  },
   workspaceContext: async () => getDocxWorkspaceContext(),
   revealWorkingCopy: async (input) => {
     const registration = registrationFor(input.sessionId);
@@ -1806,10 +1827,10 @@ export function createDocxAgentTools(
     reportDocxOperation(registrationFor(sessionId), operation, origin(), action, paragraphRef);
   const assertDirectFormattingAllowed = (registration: RegisteredDocxSession): void => {
     const templates = registration.getFormatCandidateTemplates?.();
-    if (origin().kind === "chat" && (templates?.selected || templates?.bound)) {
-      throw new Error(
-        "This Word document has a selected journal template. Use create_docx_format_candidate so the formatting stays in an isolated candidate; direct live formatting is disabled in ordinary chat.",
-      );
+    if (templates?.selected || templates?.bound) {
+      throw new Error(origin().kind === "chat"
+        ? "This Word document has a journal template. Use create_docx_format_candidate to prepare the changes for review."
+        : "This Word document has a journal template. Use a formatting candidate in the Word workspace to review and apply the changes.");
     }
   };
   const host: DocxToolsHost = {

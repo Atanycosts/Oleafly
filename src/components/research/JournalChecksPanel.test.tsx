@@ -26,11 +26,20 @@ const api = vi.hoisted(() => ({
   ensureProvider: vi.fn(),
   handoff: vi.fn(),
   probe: vi.fn(),
+  journalSync: null as (() => void) | null,
   references: [] as JournalObjectReference[],
   openTargets: [] as Array<(target: AnnotationTarget) => void>,
 }));
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...await original<typeof import("@tauri-apps/api/core")>(), invoke: api.invoke,
+}));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/event")>(),
+  listen: async (name: string, handler: (event: { payload: null }) => void) => {
+    const emit = () => handler({ payload: null });
+    if (name === "journal-workbench:sync") api.journalSync = emit;
+    return () => { if (api.journalSync === emit) api.journalSync = null; };
+  },
 }));
 vi.mock("@/lib/journal-workbench", async (original) => ({
   ...await original<typeof import("@/lib/journal-workbench")>(), journalRequest: api.request,
@@ -386,6 +395,39 @@ it("returns from an earlier visible result to the exact current check", async ()
   await waitFor(() => expect(within(workspace).getByTestId("journal-object-entry"))
     .toHaveTextContent("check:world-current:check-latest"));
   expect(sidebar().queryByRole("button", { name: text.runCheck })).not.toBeInTheDocument();
+});
+
+it("updates the history and its status without replacing a selected earlier check", async () => {
+  const earlier = checked("world-current", "check-earlier");
+  const latest = checked("world-current", "check-current");
+  const initial = { ...manuscriptProject(), latest_check: latest };
+  const newer = { ...checked("world-current", "check-newer"), baseline_id: "baseline-newer" };
+  let project: JournalProject = initial;
+  let checks = [earlier, latest];
+  const existing = api.request.getMockImplementation();
+  api.request.mockImplementation(async (path: string) => {
+    if (path === "/api/state") return { worlds: [world], projects: [project] };
+    if (path.startsWith("/api/project?")) return project;
+    if (path.startsWith("/api/history?")) return { checks };
+    return existing?.(path);
+  });
+  useWorkspaceSurfaceStore.setState({ active: "journal", journalOpen: true });
+
+  render(<JournalWorkspaceHarness />);
+  const workspace = screen.getByTestId("journal-workspace");
+  await openHistory(workspace);
+  fireEvent.click(within(workspace).getAllByRole("button", { name: /Example Journal · v2/ }).at(-1)!);
+  const selected = () => within(workspace).getByTestId("journal-object-entry");
+  await waitFor(() => expect(selected()).toHaveTextContent("check:world-current:check-earlier"));
+  await waitFor(() => expect(api.journalSync).toBeTypeOf("function"));
+
+  project = { ...initial, baseline_id: newer.baseline_id, latest_check: newer };
+  checks = [{ ...earlier, validity: "STALE" }, { ...latest, validity: "STALE" }, newer];
+  act(() => api.journalSync?.());
+
+  await waitFor(() => expect(within(workspace).getAllByRole("button", { name: /Example Journal · v2/ })).toHaveLength(3));
+  expect(selected()).toHaveTextContent("check:world-current:check-earlier");
+  expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.staleDocument);
 });
 
 it("distinguishes a saved check for another journal version from no check", async () => {
@@ -2421,9 +2463,46 @@ it("routes both check entry points through the open Word draft's registered acti
   fireEvent.click(sidebarRun);
   fireEvent.click(centerRun);
 
-  expect(run).toHaveBeenNthCalledWith(1, world);
-  expect(run).toHaveBeenNthCalledWith(2, world);
+  expect(run).toHaveBeenNthCalledWith(1, world, expect.any(Function));
+  expect(run).toHaveBeenNthCalledWith(2, world, expect.any(Function));
   expect(api.request.mock.calls.some(([path]) => path === "/api/check")).toBe(false);
+});
+
+it("keeps the refreshed check action beside the selected manuscript and invalidates it when choosing another manuscript", async () => {
+  const project = { ...manuscriptProject(), latest_check: null };
+  const another = { ...project, project_id: "another-manuscript", name: "Another manuscript" };
+  const link = deferred<{ journalProjectId: string }>();
+  api.invoke.mockImplementationOnce(() => link.promise);
+  const request = api.request.getMockImplementation();
+  api.request.mockImplementation(async (path: string, payload?: unknown) => {
+    if (path === "/api/state") return { worlds: [world], projects: [project, another] };
+    if (path.startsWith("/api/history?")) return { checks: [] };
+    return request?.(path, payload);
+  });
+  openWord(project);
+  const run = vi.fn(async () => {});
+  const confirm = vi.fn(async (_isSelectionCurrent?: () => boolean) => {});
+  act(() => useDocxWorkspaceStore.setState({
+    draftCheck: { dirty: false, disabled: false, run, refresh: { fromVersionId: world.version_id, run: confirm } },
+  }));
+  render(<JournalWorkspaceHarness />);
+
+  fireEvent.click(await sidebar().findByRole("button", { name: en.docx.checkWithUpdatedTemplate }));
+  expect(run).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+  const isSelectionCurrent = confirm.mock.calls[0][0];
+  expect(isSelectionCurrent?.()).toBe(true);
+
+  const manuscript = sidebar().getByRole("combobox", { name: text.manuscript });
+  fireEvent.change(manuscript, { target: { value: another.project_id } });
+  expect(isSelectionCurrent?.()).toBe(false);
+  act(() => useDocxWorkspaceStore.getState().saved());
+  expect(manuscript).toBeDisabled();
+  expect(manuscript).toHaveValue(project.project_id);
+  await act(async () => link.resolve({ journalProjectId: another.project_id }));
+
+  expect(manuscript).toHaveValue(another.project_id);
+  expect(sidebar().queryByRole("button", { name: en.docx.checkWithUpdatedTemplate })).not.toBeInTheDocument();
 });
 
 it("keeps the check label when the draft needs saving and blocks overlapping runs", async () => {
@@ -2444,7 +2523,7 @@ it("keeps the check label when the draft needs saving and blocks overlapping run
   expect(within(workspace).getByTestId("journal-check-state")).toHaveTextContent(text.staleDocument);
   fireEvent.click(sidebarRun);
   expect(run).toHaveBeenCalledOnce();
-  expect(run).toHaveBeenCalledWith(world);
+  expect(run).toHaveBeenCalledWith(world, expect.any(Function));
 
   registerDraftCheck(run, true, true);
   await waitFor(() => {
@@ -2628,7 +2707,7 @@ it("keeps an exact font edit after a failed revision and retries with the same n
   const checkButton = sidebar().getByRole("button", { name: text.runCheck });
   await waitFor(() => expect(checkButton).toBeEnabled());
   fireEvent.click(checkButton);
-  expect(run).toHaveBeenCalledWith(expect.objectContaining({ version_id: "world-font-revised" }));
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ version_id: "world-font-revised" }), expect.any(Function));
 });
 
 it("shows the project choice in both Journal surfaces before a project is open", () => {

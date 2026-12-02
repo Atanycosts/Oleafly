@@ -19,6 +19,9 @@ the persisted engine descriptor and writes only to a user-approved destination.
   exports PDF/A or PDF/UA.
 - Source and PDF export records retained in project metadata.
 
+Word working copies have their own **Export** menu. For DOCX, PDF, and version
+selection, see [Word documents](Editor.md#word-documents).
+
 ## Import and reconstruction
 
 - DOCX import uses Pandoc to create an editable project.

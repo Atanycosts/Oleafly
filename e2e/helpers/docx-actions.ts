@@ -26,8 +26,12 @@ export async function openDocxMenu(page: { press(selector: string, key: string):
 
 export async function chooseDocxAction(
   page: Parameters<typeof openDocxMenu>[0] & { getByTestId(id: string): { click(): Promise<void> } },
-  testId: "docx-download" | "docx-download-candidate" | "docx-open-pdf" | "docx-open-fonts" | "docx-open-activity",
+  testId: "docx-download" | "docx-download-candidate" | "docx-export-pdf" | "docx-open-pdf" | "docx-open-fonts" | "docx-open-activity",
 ) {
-  await openDocxMenu(page);
+  if (["docx-download", "docx-download-candidate", "docx-export-pdf"].includes(testId)) {
+    await page.press('[data-testid="docx-export"]', "Enter");
+  } else {
+    await openDocxMenu(page);
+  }
   await page.getByTestId(testId).click();
 }

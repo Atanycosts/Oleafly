@@ -683,10 +683,8 @@ test("template DOCX drives the live editor, saved baseline and explicit recheck"
     await expect(changes.getByTestId("docx-format-candidate-change")).toHaveCount(0);
     await changes.getByRole("button", { name: /Font size/ }).click();
     const change = changes.getByTestId("docx-format-candidate-change");
-    const templateQuote = change.getByText(/Template (?:alias )?body/);
-    await expect(templateQuote).toBeHidden();
-    await change.getByText(DOCX_TEXT.formatCandidate.templateLocation, { exact: true }).click();
-    await expect(templateQuote).toBeVisible();
+    await expect(change.getByTestId("docx-format-candidate-actual")).toHaveText("14 pt");
+    await expect(change.getByText(/Template (?:alias )?body/)).toBeVisible();
     await changes.getByTestId("docx-format-candidate-change-location").click();
     const preview = page.getByTestId("docx-format-candidate-preview");
     await expect(preview).toHaveAttribute("data-docx-history", "readonly");
@@ -807,6 +805,19 @@ test("template DOCX drives the live editor, saved baseline and explicit recheck"
       expect.objectContaining({ source: "style_id", value: "Body" }),
     ]));
     stages.push({ stage: "format-save-recheck", formatApplied, saved, result: afterCheckResult, finding: afterFontFinding });
+
+    stage = "reopening a candidate after the working baseline advances";
+    await page.reload();
+    await expect(candidate).toHaveAttribute("data-phase", "conflict", { timeout: 30_000 });
+    await expect(candidate.getByTestId("docx-adopt-format-candidate")).toHaveCount(0);
+    await expect(candidate.getByRole("button", { name: DOCX_TEXT.formatCandidate.reformat })).toBeVisible();
+    await changes.getByRole("button", { name: /Font size/ }).click();
+    await expect(changes.getByTestId("docx-format-candidate-actual")).toHaveText("14 pt");
+    await changes.getByTestId("docx-format-candidate-change-location").click();
+    await expect(preview.locator("[data-docx-anchor-highlight]").first()).toBeVisible();
+    await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
+    await candidate.getByRole("button", { name: "Close candidate review" }).click();
+    stages.push({ stage: "conflicting-candidate-stays-inspectable", savedBaselineId: saved.baselineId });
 
     stage = "inspecting saved package preservation";
     const savedSource = await request<{ content_base64: string; source_sha256: string }>(

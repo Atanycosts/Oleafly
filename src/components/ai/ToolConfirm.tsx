@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { InlineDiffPreview } from "@/components/editor/diff/InlineDiffPreview";
+import { DocxEquationReview } from "@/components/research/DocxEquationReview";
+import { DocxTextReview } from "@/components/research/DocxTextReview";
 import type { ToolApprovalRequest } from "@/lib/ai-tools";
 import { AiChrome, AiMark } from "@/components/ai/AiChrome";
 import { gotoLine } from "@/components/editor/cm/controller";
@@ -51,12 +53,23 @@ const WORD_ACTION_TOOLS = {
   save_docx_document: "save",
   check_docx_template: "check",
   export_docx_document: "export",
+  submit_saved_docx: "submitVersion",
+  run_docx_check: "checkVersion",
 } as const;
 
 type WordAction = (typeof WORD_ACTION_TOOLS)[keyof typeof WORD_ACTION_TOOLS];
 
 function wordActionForTool(tool: string): WordAction | undefined {
   return WORD_ACTION_TOOLS[tool as keyof typeof WORD_ACTION_TOOLS];
+}
+
+function isDocxTextEditApproval(req: ToolApprovalRequest) {
+  return !!req.docxTarget && !!req.diff &&
+    (req.tool === "replace_docx_text_range" || req.tool === "apply_docx_suggestion");
+}
+
+export function isDocxInlineEditApproval(req: ToolApprovalRequest) {
+  return isDocxTextEditApproval(req) || !!req.docxTarget && !!req.equationReview;
 }
 
 function ResearchTaskDetails({ task }: Readonly<{ task: ResearchTaskApprovalDetails }>) {
@@ -118,6 +131,7 @@ export function ToolConfirm({
   onApproveWordTurn,
   sessionAutoApprove,
   embedded,
+  wordPresentation,
 }: Readonly<{
   req: ToolApprovalRequest;
   onApprove: () => void;
@@ -127,6 +141,7 @@ export function ToolConfirm({
   onApproveWordTurn?: () => void;
   sessionAutoApprove?: boolean;
   embedded?: boolean;
+  wordPresentation?: "workspace" | "link";
 }>) {
   const { t } = useTranslation(["common", "ai"]);
   const displayText = useDisplayText();
@@ -136,7 +151,7 @@ export function ToolConfirm({
   const mcpApproval = mcpApprovalDetails(req);
   const researchTask = researchTaskDetails(req);
   const networkApproval = toolRisk(req.tool) === "network";
-  const wordEditApproval = !!req.docxTarget && !!req.diff;
+  const wordEditApproval = !!req.docxTarget && (!!req.diff || !!req.equationReview);
   const wordAction = req.docxTarget ? wordActionForTool(req.tool) : undefined;
   const wordActionCopy = wordAction ? t(($) => $.ai.approval.wordActions, { returnObjects: true })[wordAction] : undefined;
   const approveButtonLabel = onApproveWordTurn || wordEditApproval
@@ -224,6 +239,16 @@ export function ToolConfirm({
     approvalHeadline = t(($) => $.ai.approval.headline.wordEdit);
   } else {
     approvalHeadline = t(($) => $.ai.approval.headline.edit);
+  }
+
+  if (wordPresentation === "link") {
+    return <div className="mx-3 mb-2 flex items-center justify-between gap-1 flex-wrap">
+      <Button type="button" size="sm" variant="outline" disabled={locatingInWord} data-testid="tool-confirm-open-word-review"
+        onClick={() => void locateInWord()}>
+        <LocateFixed aria-hidden />{t(($) => $.ai.approval.reviewInWord)}
+      </Button>
+      {locateError && <p role="status" className="text-[0.6875rem] text-destructive">{t(($) => $.ai.approval.locateFailed)}</p>}
+    </div>;
   }
 
   const body = (
@@ -326,7 +351,7 @@ export function ToolConfirm({
               {wordActionCopy.detail}
             </p>
           )}
-          {docxTarget && !wordEditApproval && !wordActionCopy && (
+          {docxTarget && !wordEditApproval && (!wordActionCopy || wordAction === "submitVersion" || wordAction === "checkVersion") && (
             <p className="select-text break-words text-xs text-muted-foreground">
               {req.summary}
             </p>
@@ -393,7 +418,12 @@ export function ToolConfirm({
         </div>
       )}
 
-      {req.diff && diffPath && (
+      {req.docxTarget && req.equationReview && <DocxEquationReview review={req.equationReview} />}
+      {isDocxTextEditApproval(req) && req.diff ? (
+        <div className="max-h-64 overflow-auto rounded-md border p-2.5 text-xs">
+          <DocxTextReview before={req.diff.oldText} after={req.diff.newText} />
+        </div>
+      ) : req.diff && diffPath && (
         <div className="overflow-hidden rounded-lg border border-border/80 bg-background shadow-inner">
           {!docxTarget && (
             <div className="flex items-center gap-1.5 border-b border-border/70 bg-muted/40 px-2.5 py-1.5">
@@ -496,6 +526,13 @@ export function ToolConfirm({
       </div>
     </div>
   );
+
+  if (wordPresentation === "workspace") {
+    return <div role="alertdialog" aria-label={approvalLabel} className="rounded-md border bg-background p-3"
+      data-testid="docx-edit-approval" data-docx-history="field">
+      {body}
+    </div>;
+  }
 
   if (embedded) {
     return (

@@ -121,7 +121,7 @@ static ATOMIC_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 enum PublishMode {
     Replace,
     NewDocx,
-    Export,
+    Export { create_only: bool },
 }
 
 pub struct AtomicFile {
@@ -161,8 +161,8 @@ impl AtomicFile {
         let destination = parent.join(name);
         let create_only = match mode {
             PublishMode::Replace => false,
-            PublishMode::NewDocx => true,
-            PublishMode::Export => {
+            PublishMode::NewDocx | PublishMode::Export { create_only: true } => true,
+            PublishMode::Export { create_only: false } => {
                 oleafly_core::word_source::is_docx_target(&destination)
                     && crate::project::is_project_export_directory(&parent)?
             }
@@ -208,8 +208,13 @@ impl AtomicFile {
     }
 
     pub fn for_export(destination: &str) -> Result<Self, String> {
+        Self::export(destination, false)
+    }
+
+    pub(crate) fn export(destination: &str, create_only: bool) -> Result<Self, String> {
         guard_export_dest(destination)?;
-        Self::create(Path::new(destination), PublishMode::Export).map_err(String::from)
+        Self::create(Path::new(destination), PublishMode::Export { create_only })
+            .map_err(String::from)
     }
 
     pub fn staging_path(&self) -> &Path {

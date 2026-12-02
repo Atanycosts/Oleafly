@@ -33,12 +33,6 @@ const CANDIDATE_VERDICTS: readonly DocxFindingVerdict[] = [
   "cannot_determine",
 ];
 
-function displayValue(value: unknown): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
 interface ChangeLocationGroup {
   key: string;
   paraId?: string;
@@ -122,6 +116,7 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
   const text = t(($) => $.researchTools.docx.formatCandidate, { returnObjects: true });
   const findingText = t(($) => $.researchTools.docx.findingReview, { returnObjects: true });
   const template = t(($) => $.researchTools.journal.template, { returnObjects: true });
+  const { attributes, value: formatValues } = t(($) => $.researchTools.workspace.journalTemplate, { returnObjects: true });
   const review = "review" in state ? state.review : null;
   const roleLabel = (role: string) => template.roles[role as keyof typeof template.roles]
     ?? role.replaceAll("_", " ");
@@ -134,6 +129,34 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
     ?? text.properties[property as keyof typeof text.properties]
     ?? template.formats[property as keyof typeof template.formats]
   const propertyLabel = (property: string) => formatLabel(property) ?? humanizeIdentifier(property);
+  const alignment: Record<string, string> = {
+    left: formatValues.alignmentLeft,
+    center: formatValues.alignmentCenter,
+    right: formatValues.alignmentRight,
+    both: formatValues.alignmentJustified,
+    justify: formatValues.alignmentJustified,
+    distribute: formatValues.alignmentDistributed,
+  };
+  const displayValue = (value: unknown, property: string): string => {
+    if (value == null) return text.reviewUnavailable;
+    if (Array.isArray(value)) return value.map((item) => displayValue(item, property)).join(" / ");
+    if (typeof value === "boolean") return value ? template.yes : template.no;
+    if (typeof value === "number" && (property.endsWith("Pt") || property.startsWith("paragraph.spacing.") ||
+      property.startsWith("paragraph.indent."))) {
+      return t(($) => $.researchTools.workspace.journalTemplate.value.points, { value });
+    }
+    if (typeof value === "object") {
+      const entries = Object.entries(value).flatMap(([key, item]) => {
+        const label = attributes[key as keyof typeof attributes];
+        return label && typeof item !== "object" ? [`${label} ${displayValue(item, key)}`] : [];
+      });
+      return entries.length ? entries.join(" · ") : formatValues.complex;
+    }
+    if (typeof value === "string" && (property === "alignment" || property === "paragraph.alignment")) {
+      return alignment[value] ?? value;
+    }
+    return String(value);
+  };
   const tableAreaLabel = (area: TableArea) => {
     const labels: Record<TableArea, string> = {
       whole: findingText.wholeTable,
@@ -183,10 +206,11 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
           .map(([action, entries]) => {
             const key = actionKey(unconfirmed, category, location.key, action);
             const expanded = expandedActions.has(key);
-            const scalar = entries.length === 1
-              && (typeof entries[0].before !== "object" || entries[0].before === null)
-              && (typeof entries[0].expected !== "object" || entries[0].expected === null)
-              ? [displayValue(entries[0].before), displayValue(entries[0].expected)]
+            const [first] = entries;
+            const actual = first.actual ?? (unconfirmed ? undefined : first.expected);
+            const scalar = entries.length === 1 && typeof first.before !== "object" && typeof actual !== "object"
+              && actual !== undefined
+              ? [displayValue(first.before, first.property), displayValue(actual, first.property)]
               : null;
             const orderedEntries = category === "table"
               ? [...entries].sort((left, right) => (left.row ?? Number.MAX_SAFE_INTEGER)
@@ -232,15 +256,23 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
                         {category === "table" && entry.location && <span className="line-clamp-2 [overflow-wrap:anywhere]">{entry.location}</span>}
                       </p>}
                       {entry.group.action !== entry.property && <p className="text-muted-foreground">{propertyLabel(entry.property)}</p>}
-                      <p className="flex flex-wrap items-baseline gap-x-1.5 [overflow-wrap:anywhere]">
-                        <span className="text-muted-foreground">{displayValue(entry.before)}</span>
-                        <span aria-hidden="true">→</span>
-                        <strong className="font-medium">{displayValue(entry.expected)}</strong>
-                      </p>
-                      {entry.templateLocation && <details className="text-muted-foreground">
-                        <summary className="cursor-pointer">{text.templateLocation}</summary>
-                        <p className="mt-1 [overflow-wrap:anywhere]">{entry.templateLocation}</p>
-                      </details>}
+                      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-1 [overflow-wrap:anywhere]">
+                        <dt className="text-muted-foreground">{text.reviewBefore}</dt>
+                        <dd>{displayValue(entry.before, entry.property)}</dd>
+                        <dt className="text-muted-foreground">{text.reviewActual}</dt>
+                        <dd className="font-medium" data-testid="docx-format-candidate-actual">
+                          {displayValue(entry.actual ?? (unconfirmed ? undefined : entry.expected), entry.property)}
+                        </dd>
+                        {unconfirmed && entry.expected !== undefined && <>
+                          <dt className="text-muted-foreground">{entry.templateObjectId || entry.templateLocation ? text.reviewExpected : text.reviewIntended}</dt>
+                          <dd>{displayValue(entry.expected, entry.property)}</dd>
+                        </>}
+                      </dl>
+                      {entry.templateLocation && <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                        {text.templateLocation} · {entry.templateLocation}
+                      </p>}
+                      {!entry.templateObjectId && !entry.templateLocation && entry.property === "row.cantSplit" &&
+                        <p className="text-muted-foreground">{text.shortRowBasis}</p>}
                     </div>
                     {category === "table" && entry.paraId && renderJump(entry.paraId)}
                   </div>

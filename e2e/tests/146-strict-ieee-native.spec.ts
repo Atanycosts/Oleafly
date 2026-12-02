@@ -18,7 +18,7 @@ import {
   TRANSITIONAL_WORD_NAMESPACE,
   strictIeeePackageFacts,
 } from "../helpers/strict-ieee-package";
-import { journalRequest, runJournalCheck } from "../helpers/word-manuscript-live";
+import { journalRequest, runWordCheck } from "../helpers/word-manuscript-live";
 import { scriptValue } from "../script-value";
 import { webviewScreenshot } from "../webview-screenshot";
 
@@ -390,8 +390,7 @@ test("Strict IEEE OOXML opens through the file tree and refreshes Word without r
     });
 
     stage = "running the A4 template check to establish an explicit binding";
-    await openRailTab(page, "Journal checks");
-    const a4Check = await runJournalCheck(page, workbenchProjectId, a4World.version_id);
+    const a4Check = await runWordCheck(page, workbenchProjectId, a4World.version_id);
     const binding = (await workbenchProject(page, workbenchProjectId))?.binding;
     expect(binding).toMatchObject({
       baseline_id: baseline.baseline_id,
@@ -464,8 +463,7 @@ test("Strict IEEE OOXML opens through the file tree and refreshes Word without r
     });
 
     stage = "running the real A4 versus Letter comparison";
-    await openRailTab(page, "Journal checks");
-    const check = await runJournalCheck(page, workbenchProjectId, letterWorld.version_id);
+    const check = await runWordCheck(page, workbenchProjectId, letterWorld.version_id);
     const comparison = check.template_comparison;
     expect(check).toMatchObject({
       baseline_id: baseline.baseline_id,

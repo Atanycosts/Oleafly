@@ -607,6 +607,7 @@ mod tests {
             block_on(crate::commands::write_bytes_file(
                 dest.clone(),
                 String::new(),
+                None,
                 state(),
             )),
             Access::Save,

@@ -130,8 +130,14 @@ it("groups confirmed writes by paragraph and action and keeps unconfirmed writes
         change({
           id: "font",
           property: "run.fontSizePt",
+          before: 9,
+          actual: 10,
+          expected: 12,
+          templateLocation: "Template body",
           group: { category: "body", action: "run.fontSizePt" },
         }),
+        change({ id: "font-missing", property: "run.bold", before: false, expected: true,
+          group: { category: "body", action: "emphasis" } }),
       ],
     }),
   }, onJump);
@@ -156,7 +162,14 @@ it("groups confirmed writes by paragraph and action and keeps unconfirmed writes
   expect(screen.getByTestId("docx-format-candidate")).toHaveAttribute("data-confirmed-count", "2");
 
   fireEvent.click(within(unconfirmed).getByText("Font size (pt)").closest("button") as HTMLElement);
-  expect(within(unconfirmed).getAllByTestId("docx-format-candidate-unconfirmed")).toHaveLength(1);
+  const observation = within(unconfirmed).getByTestId("docx-format-candidate-unconfirmed");
+  expect(within(observation).getByTestId("docx-format-candidate-actual")).toHaveTextContent("10 pt");
+  expect(observation).toHaveTextContent(/Template target.*12 pt/);
+  expect(observation).toHaveTextContent("Template body");
+  fireEvent.click(within(unconfirmed).getByText(en.docx.findingReview.actions.emphasis).closest("button") as HTMLElement);
+  expect(within(unconfirmed).getByText(en.docx.formatCandidate.reviewUnavailable))
+    .toHaveAttribute("data-testid", "docx-format-candidate-actual");
+  expect(within(screen.getByTestId("docx-format-candidate-actions")).getAllByRole("button")).toHaveLength(1);
 });
 
 it("offers a paragraph jump only when the confirmed location has an editor id", () => {
@@ -255,8 +268,7 @@ it("groups table row audits by table and area and jumps from each expanded row",
   expect(within(body).getByText("Row 3")).toBeInTheDocument();
   expect(within(body).getByText("Row 4")).toBeInTheDocument();
   expect(within(body).getByText("Row 5")).toBeInTheDocument();
-  fireEvent.click(within(body).getByText(en.docx.formatCandidate.templateLocation));
-  expect(within(body).getByText("Template row 2")).toBeInTheDocument();
+  expect(within(body).getByText(/Template row 2/)).toBeInTheDocument();
 
   const jumps = within(body).getAllByRole("button", { name: en.docx.findingReview.openLocation });
   expect(jumps).toHaveLength(2);
@@ -380,17 +392,17 @@ it("keeps unnamed table areas, heading context, and compound values understandab
   expect(screen.getByText("Heading 2")).toBeInTheDocument();
 
   const pageFlow = screen.getByText(en.docx.findingReview.actions.page_flow).closest("button") as HTMLElement;
-  expect(pageFlow).toHaveTextContent("Applied changes: 1");
+  expect(pageFlow).toHaveTextContent(en.docx.formatCandidate.changeCount.replace("{{count}}", "1"));
   expect(screen.queryByText(/alignment|count/)).not.toBeInTheDocument();
   fireEvent.click(pageFlow);
-  expect(screen.getByText('{"alignment":"left","count":2}')).toBeInTheDocument();
-  expect(screen.getByText('{"alignment":"center","count":3}')).toBeInTheDocument();
+  expect(screen.getByText("Alignment Left aligned · Count 2")).toBeInTheDocument();
+  expect(screen.getByText("Alignment Centered · Count 3")).toBeInTheDocument();
   fireEvent.click(pageFlow);
-  expect(screen.queryByText('{"alignment":"left","count":2}')).not.toBeInTheDocument();
+  expect(screen.queryByText("Alignment Left aligned · Count 2")).not.toBeInTheDocument();
 
   const custom = screen.getByText("Custom action").closest("button") as HTMLElement;
   fireEvent.click(custom);
   expect(screen.getByText("Custom property")).toBeInTheDocument();
-  expect(screen.getAllByText("—")).toHaveLength(2);
-  expect(screen.getAllByText("ready")).toHaveLength(2);
+  expect(screen.getByText(en.docx.formatCandidate.reviewUnavailable)).toBeInTheDocument();
+  expect(screen.getByText("ready")).toBeInTheDocument();
 });

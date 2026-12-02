@@ -80,6 +80,8 @@
     "figureAlt": "图片预览",
     "firstChange": "第一处更改 · 第 {{line}} 行",
     "wordTarget": "Word 工作稿",
+    "savedWordTemplate": "将此保存版与请求中指定的模板比对。",
+    "savedWordRules": "按已绑定的期刊规则检查此保存版。",
     "wordActions": {
       "save": {
         "title": "保存这份稿件？",
@@ -95,10 +97,21 @@
         "title": "下载 DOCX 副本？",
         "confirm": "下载 DOCX",
         "detail": "副本包含未保存的修改，不会在项目中保存新版本。"
+      },
+      "submitVersion": {
+        "title": "将收到的 DOCX 保存为新版本？",
+        "confirm": "保存版本",
+        "detail": "保存整份文件，已打开的工作稿保留现有编辑。"
+      },
+      "checkVersion": {
+        "title": "检查这个保存版？",
+        "confirm": "运行检查",
+        "detail": "结果会留在检查历史中。"
       }
     },
     "locateInWord": "在工作稿中定位",
     "locateInWordTitled": "在工作稿中定位 {{name}}",
+    "reviewInWord": "在工作稿中审阅",
     "wordTurn": {
       "grant": "本轮自动应用",
       "once": "应用",

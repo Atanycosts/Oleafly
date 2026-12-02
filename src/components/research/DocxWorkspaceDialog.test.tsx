@@ -62,6 +62,7 @@ const mocks = vi.hoisted(() => ({
   journalRequest: vi.fn(),
   editorSave: vi.fn(),
   downloadCopy: vi.fn(),
+  downloadSavedPdf: vi.fn(),
   editorMounted: vi.fn(),
   editorUnmounted: vi.fn(),
   renderFonts: vi.fn(),
@@ -204,6 +205,9 @@ vi.mock("@/lib/journal-workbench", async (original) => ({
   ...await original<typeof import("@/lib/journal-workbench")>(),
   journalRequest: mocks.journalRequest,
 }));
+vi.mock("@tauri-apps/api/event", async (original) => ({
+  ...await original<typeof import("@tauri-apps/api/event")>(), listen: async () => () => {},
+}));
 vi.mock("@/lib/tauri", async (original) => ({
   ...await original<typeof import("@/lib/tauri")>(),
   getConfig: mocks.getConfig,
@@ -223,7 +227,7 @@ vi.mock("@/components/pdf/PdfViewer", async () => {
     </div>;
   }) };
 });
-vi.mock("@/lib/docx-download", () => ({ downloadDocxCopy: mocks.downloadCopy }));
+vi.mock("@/lib/docx-download", () => ({ downloadDocxCopy: mocks.downloadCopy, downloadSavedDocxPdf: mocks.downloadSavedPdf }));
 
 import DocxWorkspaceDialog, { DocxWorkspaceHost } from "./DocxWorkspaceDialog";
 
@@ -419,6 +423,8 @@ beforeEach(() => {
     ai_provider: "openai", ai_model: "gpt-4o", ai_keys: { openai: "test-key" },
   });
   mocks.listRecovery.mockResolvedValue({ snapshots: [], failures: [] });
+  mocks.prepareFormatCandidate.mockReset();
+  mocks.saveCandidateReview.mockReset();
   mocks.editor.editorSnapshot = {
     isLoading: false,
     isOpening: false,
@@ -433,6 +439,7 @@ beforeEach(() => {
   mocks.editorSave.mockResolvedValue(Uint8Array.from([80, 75, 5, 6]).buffer);
   mocks.renderFonts.mockReset();
   mocks.downloadCopy.mockResolvedValue({ status: "cancelled" });
+  mocks.downloadSavedPdf.mockResolvedValue({ status: "cancelled" });
   mocks.editor.scrollToAnchor.mockReturnValue(true);
   mocks.prepareSave.mockImplementation((source: DocxSource, revision: number, bytes: ArrayBuffer) => ({
     ...saveRequest(revision, source.baseline_id), content_base64: btoa(String.fromCharCode(...new Uint8Array(bytes))),
@@ -490,13 +497,15 @@ it("keeps an older candidate available for inspection but refuses to offer adopt
     status: "rejected", issues: [{ detail: "Protected document structure changed beyond formatting." }],
   });
   await renderReady(sessionHarness([paragraph("first", "Original")]));
-  expect(await screen.findByText("Protected document structure changed beyond formatting.")).toBeVisible();
+  expect(await screen.findByText(text.formatCandidate.structureChanged)).toBeVisible();
   expect(mocks.validateFormatCandidate).toHaveBeenCalledExactlyOnceWith(SOURCE.bytes, review.bytes);
   expect(screen.queryByTestId("docx-adopt-format-candidate")).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId("docx-format-candidate-change-location"));
-  expect(screen.getByTestId("docx-format-candidate-preview")).toBeVisible();
-  expect(screen.queryByTestId("word-formatting-toolbar")).not.toBeInTheDocument();
-  await selectDocxAction(text.formatCandidate.download);
+  const preview = screen.getByTestId("docx-format-candidate-preview");
+  expect(preview).toBeVisible();
+  expect(preview).toHaveAttribute("data-docx-history", "readonly");
+  expect(screen.getByTestId("docx-editor-surface")).toBeVisible();
+  await selectDocxExport(text.formatCandidate.download);
   expect(mocks.downloadCopy).toHaveBeenCalledWith(review.bytes, SOURCE.filename);
   expect(mocks.adoptFormatCandidate).not.toHaveBeenCalled();
 });
@@ -515,7 +524,7 @@ it("restores the retained candidate independently of the default template, locat
   fireEvent.click(adopt);
   await screen.findByTestId("docx-format-candidate-adopted");
   expect(mocks.adoptFormatCandidate).toHaveBeenCalledExactlyOnceWith(SOURCE, record);
-  await selectDocxAction(text.download);
+  await selectDocxExport(text.export.currentDocx);
   await waitFor(() => expect(mocks.downloadCopy).toHaveBeenCalledExactlyOnceWith(review.bytes, SOURCE.filename));
   expect(mocks.editorSave).not.toHaveBeenCalled();
   view.unmount();
@@ -535,8 +544,22 @@ it.each(["external file", "saved baseline", "discarded edits", "template binding
   await renderReady(sessionHarness([paragraph("first", "Original")]));
   expect(await screen.findByTestId("docx-format-candidate")).toHaveAttribute("data-phase", "conflict");
   expect(screen.queryByTestId("docx-adopt-format-candidate")).not.toBeInTheDocument();
-  await selectDocxAction(text.formatCandidate.download);
+  await selectDocxExport(text.formatCandidate.download);
   expect(mocks.downloadCopy).toHaveBeenCalledExactlyOnceWith(review.bytes, SOURCE.filename);
+  expect(mocks.adoptFormatCandidate).not.toHaveBeenCalled();
+});
+
+it("reformats a conflicted candidate with its own template, not the current selection", async () => {
+  const { review } = retainedCandidateFixture({}, "conflict");
+  mocks.journalRequest.mockResolvedValue({ projects: [PROJECT], worlds: [] });
+  mocks.prepareFormatCandidate.mockRejectedValueOnce(new Error("End at candidate launch"));
+  await renderReady(sessionHarness([paragraph("first", "Original")]), undefined, true, { world: TEMPLATE_WORLD });
+
+  fireEvent.click(await screen.findByRole("button", { name: text.formatCandidate.reformat }));
+
+  await waitFor(() => expect(mocks.prepareFormatCandidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    worldVersionId: review.world.version_id,
+  })));
   expect(mocks.adoptFormatCandidate).not.toHaveBeenCalled();
 });
 
@@ -567,7 +590,7 @@ it.each(["baseline_conflict", "binding_conflict", "candidate_review_conflict"])(
     expect(mocks.editor.setEditingMode.mock.calls).toEqual([["viewing"], ["editing"]]);
     expect(mocks.registerAgentSession).toHaveBeenLastCalledWith(registration);
     expect(screen.queryByTestId("docx-adopt-format-candidate")).not.toBeInTheDocument();
-    await selectDocxAction(text.formatCandidate.download);
+    await selectDocxExport(text.formatCandidate.download);
     expect(mocks.downloadCopy).toHaveBeenCalledExactlyOnceWith(review.bytes, SOURCE.filename);
     expect(harness.text("first")).toBe("Original");
   },
@@ -578,10 +601,193 @@ async function selectDocxAction(name: string) {
   fireEvent.click(await screen.findByRole("menuitem", { name }));
 }
 
+async function selectDocxExport(name: string) {
+  fireEvent.keyDown(screen.getByTestId("docx-export"), { key: "Enter" });
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+}
+
 async function chooseMaterialView(label: string) {
   fireEvent.keyDown(screen.getByTestId("docx-more"), { key: "Enter" });
   fireEvent.click(await screen.findByRole("menuitemradio", { name: label }));
 }
+
+function versionHistoryFixture(project: JournalProject = PROJECT) {
+  const saved = { ...SOURCE, bytes: exactFontDocx("Current font") };
+  const older = { ...SOURCE, baseline_id: "baseline-older", source_sha256: "e".repeat(64), bytes: exactFontDocx("Earlier font") };
+  const entry = (source: DocxSource, time: string, reason: string, initial = false) => ({
+    project_id: source.project_id,
+    baseline_id: source.baseline_id,
+    source_sha256: source.source_sha256,
+    created_at: time,
+    source_kind: initial ? "initial_import" : "trusted_rebaseline",
+    confirmation_reason: reason,
+  });
+  const original = entry(older, "2026-11-15T00:00:00Z", "Captured manuscript", true);
+  const current = entry(saved, "2026-11-16T00:00:00Z", "Captured from the desktop surface: User saved the Oleafly DOCX working copy at session revision 1.");
+  let retained = [original, current];
+  mocks.loadSource.mockImplementation((_: string, baselineId: string) => Promise.resolve(baselineId === older.baseline_id ? older : saved));
+  mocks.journalRequest.mockImplementation(async (path: string) => {
+    const baseline = retained.at(-1)!;
+    const latest = { ...project, baseline_id: baseline.baseline_id };
+    if (path === "/api/state") return { projects: [latest], worlds: [WORLD] };
+    if (path === `/api/manuscript?project_id=${project.project_id}&baseline_id=current`) {
+      return { project: latest, baseline, baselines: retained };
+    }
+    throw new Error(`Unexpected Workbench request ${path}`);
+  });
+  return {
+    older, saved,
+    applied(reason: string) {
+      const restored = { ...older, baseline_id: SAVED_BASELINE };
+      retained = [...retained, entry(restored, "2026-11-17T00:00:00Z", reason)];
+      return { baselineId: restored.baseline_id, sourceSha256: restored.source_sha256, revision: 0 };
+    },
+    saveNewerVersion() {
+      retained = [...retained, entry({ ...saved, baseline_id: "baseline-concurrent", source_sha256: "f".repeat(64) },
+        "2026-11-18T00:00:00Z", "Saved by another client")];
+    },
+  };
+}
+
+async function previewEarlierVersion() {
+  await selectDocxAction(text.versions);
+  const rows = await screen.findAllByTestId("docx-version-row");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toHaveTextContent(text.versionHistory.current);
+  expect(rows[0]).toHaveTextContent(text.versionHistory.saved);
+  expect(rows[1]).toHaveTextContent(text.versionHistory.imported);
+  expect(rows[1].querySelector("time")).toHaveAttribute("datetime", "2026-11-15T00:00:00Z");
+  fireEvent.click(rows[1]);
+  return screen.findByTestId("docx-version-preview");
+}
+
+it("previews an older retained version without replacing unsaved working edits or their undo session", async () => {
+  const { older } = versionHistoryFixture();
+  const harness = sessionHarness([paragraph("first", "Current text")]);
+  await renderReady(harness);
+  act(() => harness.edit("first", "Unsaved revision"));
+  const preview = await previewEarlierVersion();
+  expect(preview).toHaveAttribute("data-baseline-id", older.baseline_id);
+  expect(mocks.editorMounts.at(-1)).toMatchObject({ document: older.bytes, mode: "view" });
+  expect(screen.getByTestId("docx-version-changed-scope")).toHaveTextContent(text.versionHistory.parts.document);
+  expect(screen.getByTestId("docx-version-restore")).toBeDisabled();
+  expect(screen.getByTestId("docx-version-history")).toHaveTextContent(text.versionHistory.saveFirst);
+  expect(runDocxHistory(preview, false)).toBe(true);
+  expect(mocks.editor.exec).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("docx-version-back"));
+  expect(screen.queryByTestId("docx-version-preview")).not.toBeInTheDocument();
+  expect(screen.getByTestId("docx-save-state")).toHaveTextContent(text.unsaved);
+  expect(harness.text("first")).toBe("Unsaved revision");
+  expect(mocks.createSession).toHaveBeenCalledOnce();
+  expect(mocks.commitRecovery).not.toHaveBeenCalled();
+  expect(mocks.editorSave).not.toHaveBeenCalled();
+});
+
+it("restores exact retained bytes as a new baseline, preserving the selected template and invalidating the current check", async () => {
+  const binding = { binding_id: "binding-current", baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION } as JournalProject["binding"];
+  const latestCheck = { baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, validity: "CURRENT" } as JournalCheck;
+  const project = { ...PROJECT, binding, latest_check: latestCheck };
+  const fixture = versionHistoryFixture(project);
+  const originalSession = sessionHarness([paragraph("first", "Current text")]);
+  const newSession = sessionHarness([paragraph("first", "Earlier text")]);
+  const { onSaved } = await renderReady(originalSession, undefined, true, { project });
+  mocks.createSession.mockReturnValue(newSession.session);
+  mocks.commitRecovery.mockImplementationOnce(async () => fixture.applied(mocks.prepareSave.mock.results.at(-1)?.value.reason));
+  expect(screen.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");
+
+  await previewEarlierVersion();
+  fireEvent.click(screen.getByTestId("docx-version-restore"));
+  expect(mocks.commitRecovery).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("docx-version-confirm-restore"));
+
+  await waitFor(() => expect(mocks.registerAgentSession).toHaveBeenLastCalledWith(expect.objectContaining({
+    baselineId: SAVED_BASELINE, sourceSha256: fixture.older.source_sha256, session: newSession.session, savedRevision: 0,
+  })));
+  expect(mocks.registerAgentSession.mock.calls[0][0].sessionId).not.toBe(mocks.registerAgentSession.mock.calls.at(-1)![0].sessionId);
+  expect(mocks.editorMounts.at(-1)).toMatchObject({ document: fixture.older.bytes, mode: "edit" });
+  expect(mocks.prepareSave).toHaveBeenCalledExactlyOnceWith(fixture.saved, 0, fixture.older.bytes.buffer);
+  const checkpoint = mocks.saveRecovery.mock.calls[0];
+  expect(checkpoint[0]).toMatchObject({ baseBaselineId: INITIAL_BASELINE, sourceSha256: fixture.saved.source_sha256 });
+  expect(checkpoint[3].pendingSave.reason).toContain(fixture.older.baseline_id);
+  expect(mocks.editorSave).not.toHaveBeenCalled();
+  expect(mocks.journalRequest.mock.calls.some(([path]) => path === "/api/bind")).toBe(false);
+  expect(screen.getByTestId("docx-check")).toHaveAttribute("data-check-state", "earlier");
+  expect(onSaved).toHaveBeenCalledOnce();
+  await waitFor(() => expect(screen.getAllByTestId("docx-version-row")).toHaveLength(3));
+  expect(screen.getAllByTestId("docx-version-row")[0]).toHaveTextContent("Restored version 1");
+});
+
+it.each(["external source", "baseline conflict", "unknown save outcome"] as const)(
+  "keeps the working session until restore settles after a change or failure: %s", async (failure) => {
+    const fixture = versionHistoryFixture();
+    const harness = sessionHarness([paragraph("first", "Current text")]);
+    await renderReady(harness, undefined, true, { sourcePath: "draft.docx" });
+    const registration = mocks.registerAgentSession.mock.calls[0][0];
+    mocks.unregisterAgentSession.mockReturnValueOnce(registration);
+    mocks.wordOriginalSha256.mockResolvedValueOnce("a".repeat(64));
+    await previewEarlierVersion();
+    if (failure === "external source") mocks.wordOriginalSha256.mockResolvedValueOnce("b".repeat(64));
+    else {
+      mocks.wordOriginalSha256.mockResolvedValueOnce("a".repeat(64));
+      if (failure === "baseline conflict") mocks.commitRecovery.mockResolvedValueOnce({ refusal: "BASELINE_CONFLICT" });
+      else mocks.commitRecovery.mockRejectedValueOnce(new Error("Connection ended after submission"));
+    }
+    fireEvent.click(screen.getByTestId("docx-version-restore"));
+    fireEvent.click(screen.getByTestId("docx-version-confirm-restore"));
+    const message = failure === "external source" ? text.versionHistory.sourceChanged
+      : failure === "baseline conflict" ? text.versionHistory.newBaseline : text.versionHistory.retryRestoreHelp;
+    expect(await screen.findByText(message)).toHaveAttribute("role", "alert");
+    expect(mocks.createSession).toHaveBeenCalledOnce();
+    expect(harness.text("first")).toBe("Current text");
+    expect(mocks.commitRecovery).toHaveBeenCalledTimes(failure === "external source" ? 0 : 1);
+    if (failure === "unknown save outcome") {
+      expect(mocks.editor.setEditingMode.mock.calls).toEqual([["viewing"]]);
+      mocks.createSession.mockReturnValue(sessionHarness([paragraph("first", "Earlier text")]).session);
+      mocks.commitRecovery.mockImplementationOnce(async () => fixture.applied(mocks.prepareSave.mock.results.at(-1)?.value.reason));
+      fireEvent.click(screen.getByRole("button", { name: text.versionHistory.retryRestore }));
+      await waitFor(() => expect(screen.queryByTestId("docx-version-confirm-restore")).not.toBeInTheDocument());
+      expect(mocks.prepareSave).toHaveBeenCalledOnce();
+      expect(mocks.commitRecovery.mock.calls[0]).toEqual(mocks.commitRecovery.mock.calls[1]);
+    } else {
+      expect(mocks.editor.setEditingMode.mock.calls).toEqual([["viewing"], ["editing"]]);
+      expect(mocks.registerAgentSession).toHaveBeenLastCalledWith(registration);
+      expect(screen.queryByTestId("docx-version-confirm-restore")).not.toBeInTheDocument();
+    }
+  },
+);
+
+it("keeps a replayed restore in history when another save has superseded it", async () => {
+  const fixture = versionHistoryFixture();
+  const harness = sessionHarness([paragraph("first", "Current text")]);
+  const { onSaved } = await renderReady(harness);
+  const registration = mocks.registerAgentSession.mock.calls[0][0];
+  mocks.unregisterAgentSession.mockReturnValueOnce(registration);
+  await previewEarlierVersion();
+  mocks.commitRecovery.mockImplementationOnce(async () => {
+    const committed = fixture.applied(mocks.prepareSave.mock.results.at(-1)?.value.reason);
+    mocks.commitRecovery.mockResolvedValueOnce(committed);
+    throw new Error("Connection ended after submission");
+  });
+  fireEvent.click(screen.getByTestId("docx-version-restore"));
+  fireEvent.click(screen.getByTestId("docx-version-confirm-restore"));
+  const retry = await screen.findByRole("button", { name: text.versionHistory.retryRestore });
+  fixture.saveNewerVersion();
+  fireEvent.click(retry);
+
+  expect(await screen.findByText(text.newBaseline)).toHaveAttribute("role", "alert");
+  expect(screen.queryByTestId("docx-version-confirm-restore")).not.toBeInTheDocument();
+  expect(screen.getByTestId("docx-version-restore")).toBeDisabled();
+  expect(mocks.commitRecovery).toHaveBeenCalledTimes(2);
+  expect(mocks.commitRecovery.mock.calls[1]).toEqual(mocks.commitRecovery.mock.calls[0]);
+  expect(mocks.prepareSave).toHaveBeenCalledOnce();
+  expect(mocks.clearRecovery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseBaselineId: INITIAL_BASELINE }), fixture.older.bytes);
+  expect(mocks.discardRecovery).not.toHaveBeenCalled();
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(mocks.createSession).toHaveBeenCalledOnce();
+  expect(mocks.registerAgentSession).toHaveBeenLastCalledWith(registration);
+  expect(mocks.editor.setEditingMode.mock.calls).toEqual([["viewing"], ["editing"]]);
+  expect(harness.text("first")).toBe("Current text");
+});
 
 it("keeps editing tools above document controls and takes them out of Zen without reopening the editor", async () => {
   await renderReady(sessionHarness([paragraph("first", "Working copy")]));
@@ -669,6 +875,29 @@ it("starts a saved PDF preview only after a direct user request", async () => {
   expect(screen.queryByTestId("word-formatting-toolbar")).not.toBeInTheDocument();
   await waitFor(() => expect(mocks.renderFonts).toHaveBeenCalledExactlyOnceWith(PROJECT.project_id, INITIAL_BASELINE, "/opt/soffice", false));
   expect(mocks.editorSave).not.toHaveBeenCalled();
+});
+
+it("exports the retained PDF of the saved version while leaving the unsaved Word session in place", async () => {
+  const render = { bundle_id: "render-exported", baseline_id: INITIAL_BASELINE,
+    manifest: { source_sha256: SOURCE.source_sha256, page_count: 1 } };
+  const pdf = Uint8Array.of(37, 80, 68, 70);
+  mocks.findRenderer.mockResolvedValue("/opt/soffice");
+  mocks.renderFonts.mockResolvedValue(render);
+  mocks.loadPdf.mockResolvedValue(pdf);
+  const harness = sessionHarness([paragraph("first", "Original")]);
+  await renderReady(harness);
+  act(() => harness.edit("first", "Unsaved Word edit"));
+
+  await selectDocxExport(text.export.savedPdf);
+
+  await waitFor(() => expect(mocks.downloadSavedPdf).toHaveBeenCalledExactlyOnceWith(pdf, SOURCE.filename));
+  expect(mocks.renderFonts).toHaveBeenCalledExactlyOnceWith(PROJECT.project_id, INITIAL_BASELINE, "/opt/soffice");
+  expect(mocks.loadPdf).toHaveBeenCalledExactlyOnceWith(PROJECT.project_id, render);
+  expect(screen.getByTestId("docx-render-preview")).not.toBeVisible();
+  expect(screen.getByTestId("docx-save-state")).toHaveTextContent(text.unsaved);
+  expect(harness.text("first")).toBe("Unsaved Word edit");
+  expect(mocks.editorSave).not.toHaveBeenCalled();
+  expect(mocks.commitRecovery).not.toHaveBeenCalled();
 });
 
 it("publishes the saved PDF identity, page and selection while preserving the separate Word session", async () => {
@@ -1270,7 +1499,7 @@ it("retries a failed saved-version check only after the user asks again", async 
   });
   const view = await renderReady(harness);
   fireEvent.click(screen.getByRole("button", { name: text.check }));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Checker unavailable"));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(text.checkFailed));
   expect(screen.getByRole("button", { name: text.check })).toBeEnabled();
   expect(screen.getByTestId("docx-check")).toHaveTextContent(text.check);
   expect(view.onSaved).not.toHaveBeenCalled();
@@ -2413,6 +2642,9 @@ describe("DocxWorkspaceDialog editing lifecycle", () => {
     expect(screen.getByTestId("docx-proposed")).toHaveTextContent("Partial suggestion");
     expect(harness.text("first")).toBe("Original paragraph");
     act(() => registration.onSuggestion({ target, proposed: "Suggested replacement", phase: "reviewing", controller }));
+    const diff = screen.getByTestId("docx-text-review");
+    expect(diff.querySelector("del")).toBeVisible();
+    expect(diff.querySelector("ins")).toBeVisible();
     expect(screen.getByRole("button", { name: text.accept })).toBeVisible();
     expect(mocks.applySuggestion).not.toHaveBeenCalled();
   });
@@ -3102,10 +3334,10 @@ it("keeps the working copy dirty when a download export is unready and permits a
   await renderReady(harness);
   act(() => harness.edit("first", "Unsaved download"));
   mocks.editorSave.mockResolvedValueOnce(null);
-  await selectDocxAction(text.download);
+  await selectDocxExport(text.export.currentDocx);
   expect(await screen.findByRole("alert")).toHaveTextContent(text.notReady);
   expect(mocks.downloadCopy).not.toHaveBeenCalled();
-  await selectDocxAction(text.download);
+  await selectDocxExport(text.export.currentDocx);
   await waitFor(() => expect(mocks.downloadCopy).toHaveBeenCalledWith(new Uint8Array([80, 75, 5, 6]), SOURCE.filename));
   expect(mocks.saveBaseline).not.toHaveBeenCalled();
   expect(screen.getByTestId("docx-save-state")).toHaveTextContent(text.unsaved);
@@ -3117,15 +3349,15 @@ it("clears a failed download and retries without saving the working copy", async
   await renderReady(harness);
   act(() => harness.edit("first", "Unsaved download retry"));
   mocks.downloadCopy.mockRejectedValueOnce(new Error("disk unavailable"));
-  await selectDocxAction(text.download);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Error: disk unavailable");
+  await selectDocxExport(text.export.currentDocx);
+  expect(await screen.findByRole("alert")).toHaveTextContent(text.export.failed);
   expect(mocks.downloadCopy).toHaveBeenCalledExactlyOnceWith(
     new Uint8Array([80, 75, 5, 6]),
     SOURCE.filename,
   );
   expect(screen.getByTestId("docx-save-state")).toHaveTextContent(text.unsaved);
 
-  await selectDocxAction(text.download);
+  await selectDocxExport(text.export.currentDocx);
   await waitFor(() => expect(mocks.downloadCopy).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   expect(mocks.downloadCopy.mock.calls[1]).toEqual(mocks.downloadCopy.mock.calls[0]);
@@ -3192,39 +3424,139 @@ it("cancels a running candidate without saving a review or losing the edited Wor
 
 describe("Word template refresh", () => {
   const refreshedWorld = { ...TEMPLATE_WORLD, version_id: "world-refreshed", version_ordinal: 2 };
-  const refreshed = { world: refreshedWorld, binding: null, refreshed: true };
-  const readyCheck = { baseline_id: INITIAL_BASELINE, world_version_id: refreshedWorld.version_id, validity: "CURRENT" } satisfies Partial<JournalCheck>;
+  const snapshot = {
+    baseline_id: INITIAL_BASELINE, source_sha256: SOURCE.source_sha256,
+    snapshot_artifact_version_id: "snapshot-for-current-draft", method_version: "docx-core-format-snapshot-1.3.0",
+  };
+  const binding = { binding_id: "binding-before-refresh", baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION };
+  const readyCheck: JournalCheck = {
+    check_id: "refreshed-template-check", project_id: PROJECT.project_id, baseline_id: INITIAL_BASELINE,
+    world_version_id: refreshedWorld.version_id, world: refreshedWorld, created_at: WORLD.created_at, validity: "CURRENT",
+    stale_reasons: [], update_available: false,
+    summary: { compliant: 0, violation: 0, observed_match: 1, observed_difference: 0, not_checked: 0, cannot_determine: 0 },
+    rule_results: [], dispositions: [], coverage_gaps: [], limitations: [],
+  };
+  let retained: JournalProject;
+  const prepared = () => ({ world: refreshedWorld, binding: retained.binding, refreshed: true, snapshot_reference: snapshot });
+  let finishCheck: (() => Promise<JournalCheck>) | undefined;
+
+  function commitCheck() {
+    retained = { ...retained, latest_check: readyCheck, binding: {
+      ...binding, binding_id: "binding-after-refresh", world_version_id: refreshedWorld.version_id,
+    } };
+    return readyCheck;
+  }
 
   async function openWorkspace() {
     const harness = sessionHarness([paragraph("first", "Original")]);
     mocks.createSession.mockReturnValue(harness.session);
     const onSaved = vi.fn(async () => {});
-    useDocxWorkspaceStore.getState().open({ appProjectId: "app-project", project: PROJECT, world: TEMPLATE_WORLD, onSaved });
+    useDocxWorkspaceStore.getState().open({ appProjectId: "app-project", project: retained, world: TEMPLATE_WORLD, onSaved });
     render(<QueryClientProvider client={new QueryClient()}><DocxWorkspaceHost /></QueryClientProvider>);
     await waitFor(() => expect(screen.getByTestId("docx-template-status")).toHaveAttribute("data-status", "pending_refresh"));
     await waitFor(() => expect(screen.getByTestId("docx-start-format-candidate")).toBeEnabled());
-    return onSaved;
+    return { onSaved, harness };
   }
 
   beforeEach(() => {
+    retained = PROJECT;
+    finishCheck = undefined;
     mocks.journalRequest.mockImplementation(async (path) => {
-      if (path === "/api/template-prepare") return refreshed;
-      if (path === "/api/state") return { projects: [PROJECT], worlds: [
+      if (path === "/api/template-prepare") return prepared();
+      if (path === "/api/template-check") return finishCheck ? finishCheck() : commitCheck();
+      if (path === "/api/state") return { projects: [retained], worlds: [
         { ...TEMPLATE_WORLD, template_preparation: { state: "pending_refresh" } },
         { ...refreshedWorld, template_preparation: { state: "ready" } },
       ] };
       throw new Error(`Unexpected request ${path}`);
     });
-    mocks.templateCheck.mockResolvedValue(readyCheck);
   });
 
-  it("selects the prepared version of an unbound template and shows the resulting check as current", async () => {
-    const onSaved = await openWorkspace();
-    fireEvent.click(screen.getByRole("button", { name: text.check }));
-    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-    expect(mocks.templateCheck).toHaveBeenCalledWith(PROJECT, refreshedWorld.version_id);
+  it("checks an unbound draft with the refreshed template, selects it, and reuses the result", async () => {
+    const { onSaved } = await openWorkspace();
+    const check = screen.getByRole("button", { name: text.check });
+    fireEvent.click(check);
+
+    expect(await screen.findByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
     expect(useDocxWorkspaceStore.getState().context?.world).toEqual(refreshedWorld);
-    expect(screen.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");
+    expect(mocks.journalRequest).toHaveBeenCalledWith("/api/template-prepare", {
+      project_id: PROJECT.project_id, expected_baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION,
+      surface: "user", include_snapshot_reference: true,
+    });
+    expect(mocks.journalRequest).toHaveBeenCalledWith("/api/template-check", expect.objectContaining({
+      expected_baseline_id: INITIAL_BASELINE, world_version_id: refreshedWorld.version_id,
+      expected_binding_id: null, snapshot_reference: snapshot,
+    }));
+    expect(mocks.journalRequest).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+    expect(onSaved).toHaveBeenCalledOnce();
+
+    await act(async () => fireEvent.click(check));
+    expect(mocks.journalRequest.mock.calls.filter(([path]) => path === "/api/template-check")).toHaveLength(1);
+    expect(check).toHaveAttribute("data-check-state", "current");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("offers the exact refreshed template without pre-binding it (binding changed: %s)", async (bindingChanged) => {
+    retained = { ...PROJECT, binding };
+    const { onSaved } = await openWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: text.check }));
+    const confirm = await screen.findByRole("button", { name: text.checkWithUpdatedTemplate });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(useDocxWorkspaceStore.getState().context?.world).toEqual(TEMPLATE_WORLD);
+    expect(mocks.journalRequest).not.toHaveBeenCalledWith("/api/template-check", expect.anything());
+
+    if (bindingChanged) retained = { ...retained, binding: { ...binding, binding_id: "changed-by-another-check" } };
+    fireEvent.click(confirm);
+    if (bindingChanged) {
+      expect(await screen.findByRole("alert")).toHaveTextContent(text.checkTemplateChanged);
+      expect(mocks.journalRequest).not.toHaveBeenCalledWith("/api/template-check", expect.anything());
+      expect(useDocxWorkspaceStore.getState().context?.world).toEqual(TEMPLATE_WORLD);
+    } else {
+      expect(await screen.findByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
+      const request = mocks.journalRequest.mock.calls.find(([path]) => path === "/api/template-check");
+      expect(request?.[1]).toMatchObject({
+        expected_baseline_id: INITIAL_BASELINE, expected_binding_id: binding.binding_id,
+        world_version_id: refreshedWorld.version_id, snapshot_reference: snapshot,
+      });
+      expect(useDocxWorkspaceStore.getState().context?.world).toEqual(refreshedWorld);
+    }
+    expect(mocks.journalRequest).not.toHaveBeenCalledWith("/api/bind", expect.anything());
+  });
+
+  it.each(["draft", "template"] as const)("does not check when the %s changes during template preparation", async (change) => {
+    const { harness, onSaved } = await openWorkspace();
+    let resolvePreparation!: (result: ReturnType<typeof prepared>) => void;
+    const pending = new Promise<ReturnType<typeof prepared>>((resolve) => { resolvePreparation = resolve; });
+    const request = mocks.journalRequest.getMockImplementation();
+    mocks.journalRequest.mockImplementation((path, payload) => path === "/api/template-prepare" ? pending : request?.(path, payload));
+    fireEvent.click(screen.getByRole("button", { name: text.check }));
+    await waitFor(() => expect(mocks.journalRequest).toHaveBeenCalledWith("/api/template-prepare", expect.anything()));
+
+    act(() => {
+      if (change === "draft") harness.edit("first", "Changed while preparing the template");
+      else useDocxWorkspaceStore.getState().updateContext({ world: { ...WORLD, version_id: "user-selection" }, onSaved });
+    });
+    await act(async () => resolvePreparation(prepared()));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(change === "draft" ? text.checkDraftChanged : text.checkTemplateChanged);
+    expect(mocks.journalRequest).not.toHaveBeenCalledWith("/api/template-check", expect.anything());
+    expect(screen.queryByRole("button", { name: text.checkWithUpdatedTemplate })).not.toBeInTheDocument();
+  });
+
+  it("keeps a newer selection when a refreshed template check has already started", async () => {
+    const { onSaved } = await openWorkspace();
+    let resolveCheck!: (result: JournalCheck) => void;
+    finishCheck = () => new Promise<JournalCheck>((resolve) => { resolveCheck = resolve; });
+    fireEvent.click(screen.getByRole("button", { name: text.check }));
+    await waitFor(() => expect(resolveCheck).toBeTypeOf("function"));
+
+    act(() => useDocxWorkspaceStore.getState().updateContext({ world: { ...WORLD, version_id: "user-selection" }, onSaved }));
+    await act(async () => resolveCheck(commitCheck()));
+
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(useDocxWorkspaceStore.getState().context?.world?.version_id).toBe("user-selection");
+    expect(screen.getByTestId("docx-check")).not.toHaveAttribute("data-check-state", "current");
+    expect(screen.queryByTestId("docx-check-results")).not.toBeInTheDocument();
   });
 
   it("uses the newly selected version for a candidate after an explicit refresh", async () => {
@@ -3239,13 +3571,13 @@ describe("Word template refresh", () => {
   });
 
   it("does not replace a newer selection when an earlier refresh completes", async () => {
-    const onSaved = await openWorkspace();
-    let completeRefresh!: (value: typeof refreshed) => void;
-    const pending = new Promise<typeof refreshed>((resolve) => { completeRefresh = resolve; });
+    const { onSaved } = await openWorkspace();
+    let completeRefresh!: (value: ReturnType<typeof prepared>) => void;
+    const pending = new Promise<ReturnType<typeof prepared>>((resolve) => { completeRefresh = resolve; });
     mocks.journalRequest.mockImplementationOnce(() => pending);
     await selectDocxAction(text.formatCandidate.refreshTemplate);
     act(() => useDocxWorkspaceStore.getState().updateContext({ world: { ...WORLD, version_id: "user-selection" }, onSaved }));
-    await act(async () => { completeRefresh(refreshed); });
+    await act(async () => { completeRefresh(prepared()); });
     expect(useDocxWorkspaceStore.getState().context?.world?.version_id).toBe("user-selection");
   });
 });
@@ -3305,34 +3637,31 @@ it.each([false, true])("reports format derivation after a committed template sav
   expect(mocks.commitRecovery).toHaveBeenCalledOnce();
 });
 
-it("binds an unbound saved manuscript before a user check and opens the journal result", async () => {
+it("checks the selected guide and reopens its current result beside the working copy", async () => {
   const checked = { check_id: "check-1", baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, validity: "CURRENT" } satisfies Partial<JournalCheck>;
+  let latestCheck: typeof checked | null = null;
   mocks.journalRequest.mockImplementation(async (path: string) => {
-    if (path === "/api/state") return { projects: [PROJECT] };
+    if (path === "/api/state") return { projects: [{ ...PROJECT, latest_check: latestCheck }] };
     if (path === "/api/bind") return { baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION };
-    if (path === "/api/check") return checked;
+    if (path === "/api/check") return (latestCheck = checked);
     throw new Error(`Unexpected request ${path}`);
   });
   const view = await renderReady(sessionHarness([paragraph("first", "Original")]));
   fireEvent.click(screen.getByRole("button", { name: text.check }));
-  await waitFor(() => expect(useWorkspaceSurfaceStore.getState().active).toBe("journal"));
+  expect(await screen.findByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
+  expect(useWorkspaceSurfaceStore.getState().active).toBe("word");
   expect(mocks.journalRequest.mock.calls.map(([path]) => path)).toEqual(["/api/state", "/api/bind", "/api/check"]);
   expect(mocks.journalRequest).toHaveBeenCalledWith("/api/bind", { project_id: PROJECT.project_id, world_version_id: WORLD_VERSION, expected_binding_id: null });
   expect(screen.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");
   expect(view.onSaved).toHaveBeenCalledOnce();
   expect(mocks.editorSave).not.toHaveBeenCalled();
 
-  const target = { appProjectId: "app-project", manuscriptId: PROJECT.project_id, versionId: WORLD_VERSION, checkId: checked.check_id };
-  expect(useWorkspaceSurfaceStore.getState().journalDocument).toEqual(target);
-  act(() => {
-    const surface = useWorkspaceSurfaceStore.getState();
-    if (surface.journalDocument) surface.settleJournalDocument(surface.journalDocument);
-    surface.showWord();
-  });
+  fireEvent.click(screen.getByRole("button", { name: text.closePanel }));
   expect(screen.getByTestId("docx-check")).toHaveAccessibleName(text.check);
   fireEvent.click(screen.getByRole("button", { name: text.check }));
-  expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ active: "journal", journalDocument: target });
-  expect(mocks.journalRequest.mock.calls.map(([path]) => path)).toEqual(["/api/state", "/api/bind", "/api/check"]);
+  expect(await screen.findByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
+  expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ active: "word", journalDocument: null });
+  expect(mocks.journalRequest.mock.calls.map(([path]) => path)).toEqual(["/api/state", "/api/bind", "/api/check", "/api/state"]);
 });
 
 it("keeps the selected workspace after a Word check finishes in the background", async () => {
@@ -3354,6 +3683,22 @@ it("keeps the selected workspace after a Word check finishes in the background",
   expect(useWorkspaceSurfaceStore.getState()).toMatchObject({ active: "material", journalOpen: false, journalDocument: null });
 });
 
+it("marks opened results as earlier when another save advances the draft", async () => {
+  const checked = { check_id: "check-1", baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, validity: "CURRENT" } satisfies Partial<JournalCheck>;
+  mocks.journalRequest.mockResolvedValue({ projects: [{ ...PROJECT, latest_check: checked }] });
+  await renderReady(sessionHarness([paragraph("first", "Original")]));
+  const checkButton = screen.getByRole("button", { name: text.check });
+  fireEvent.click(checkButton);
+  expect(await screen.findByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
+
+  mocks.journalRequest.mockResolvedValueOnce({ projects: [{ ...PROJECT, baseline_id: SAVED_BASELINE, latest_check: { ...checked, validity: "STALE" } }] });
+  fireEvent.click(checkButton);
+  expect(await screen.findByRole("alert")).toHaveTextContent(text.newBaseline);
+  expect(screen.getByTestId("docx-check-results")).toHaveAttribute("data-state", "earlier");
+  expect(checkButton).toHaveAttribute("data-check-state", "earlier");
+  expect(mocks.journalRequest.mock.calls.map(([path]) => path)).toEqual(["/api/state", "/api/state"]);
+});
+
 it("uses the selected template for user checks and the requested template for Agent checks", async () => {
   const result = { baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, validity: "CURRENT" } satisfies Partial<JournalCheck>;
   mocks.journalRequest.mockImplementation(async (path) => path === "/api/template-prepare"
@@ -3364,7 +3709,7 @@ it("uses the selected template for user checks and the requested template for Ag
   fireEvent.click(screen.getByRole("button", { name: text.check }));
   await waitFor(() => expect(view.onSaved).toHaveBeenCalledOnce());
   expect(mocks.templateCheck).toHaveBeenCalledWith(PROJECT, WORLD_VERSION);
-  expect(useWorkspaceSurfaceStore.getState().active).toBe("journal");
+  expect(useWorkspaceSurfaceStore.getState().active).toBe("word");
   const registration = mocks.registerAgentSession.mock.calls[0][0];
   let agentResult: unknown;
   await act(async () => { agentResult = await registration.check({ template: "template-requested-by-agent" }); });
@@ -3372,7 +3717,7 @@ it("uses the selected template for user checks and the requested template for Ag
   expect(agentResult).toEqual({ template: "template-requested-by-agent", check: result });
   expect(view.onSaved).toHaveBeenCalledTimes(2);
   expect(mocks.journalRequest).toHaveBeenCalledWith("/api/template-prepare", {
-    project_id: PROJECT.project_id, expected_baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, surface: "user",
+    project_id: PROJECT.project_id, expected_baseline_id: INITIAL_BASELINE, world_version_id: WORLD_VERSION, surface: "user", include_snapshot_reference: true,
   });
   expect(mocks.editorSave).not.toHaveBeenCalled();
 });

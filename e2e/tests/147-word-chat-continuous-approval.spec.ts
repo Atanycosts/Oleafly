@@ -140,14 +140,18 @@ test("applies Word edits for one turn, pauses for Save, and asks again after rev
     const grant = page.getByTestId("tool-confirm-approve-word-turn");
     const revoke = page.getByTestId("tool-confirm-revoke-word-turn");
     const apply = page.getByTestId("tool-confirm-approve");
-    await expect(grant).toBeVisible({ timeout: 120_000 });
-    await expect(card).toContainText(ORIGINAL[0]);
-    await expect(page.getByTestId("tool-confirm-docx-paragraph")).toHaveText(refs[0]!);
-    await page.getByTestId("tool-confirm-locate-docx").click();
+    const wordReview = page.getByTestId("docx-workspace").getByTestId("docx-edit-approval");
+    await expect(wordReview.getByTestId("tool-confirm-approve-word-turn")).toBeVisible({ timeout: 120_000 });
+    await expect(apply).toHaveCount(1);
+    await expect(wordReview.locator("del").first()).toBeVisible();
+    await expect(wordReview.locator("ins").first()).toBeVisible();
+    await expect(wordReview.getByTestId("tool-confirm-docx-paragraph")).toHaveText(refs[0]!);
+    await page.getByTestId("tool-confirm-open-word-review").click();
     await expect(page.locator("[data-docx-anchor-highlight]").first()).toBeVisible();
     await grant.click();
 
     await expect(apply).toHaveAttribute("aria-label", "Save", { timeout: 120_000 });
+    await expect(wordReview).toHaveCount(0);
     await expect(revoke).toBeVisible();
     await expect(grant).toHaveCount(0);
     expect(await currentTexts()).toEqual([EDITED[0], EDITED[1], ORIGINAL[2]]);
@@ -161,7 +165,7 @@ test("applies Word edits for one turn, pauses for Save, and asks again after rev
 
     await expect(apply).toHaveAttribute("aria-label", "Apply", { timeout: 120_000 });
     await expect(grant).toHaveCount(0);
-    await expect(page.getByTestId("tool-confirm-docx-paragraph")).toHaveText(refs[2]!);
+    await expect(wordReview.getByTestId("tool-confirm-docx-paragraph")).toHaveText(refs[2]!);
     expect(await currentTexts()).toEqual([EDITED[0], EDITED[1], ORIGINAL[2]]);
     await apply.click();
     await expect(apply).toHaveAttribute("aria-label", "Save", { timeout: 120_000 });

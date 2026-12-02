@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createDocxTools,
+  type ToolApprovalRequest,
   type DocxFormatReadQuery,
   type DocxFormatReadResult,
   type DocxOperationContext,
@@ -134,11 +135,28 @@ describe("source-authored DOCX equations", () => {
     const controller = new AbortController();
     const confirm = vi.fn(async () => { controller.abort(); return true; });
     expect(await createDocxTools(host({ writeEquation }), { confirm, signal: controller.signal }).write_docx_equation.execute({ paragraph_ref: "p1", expected_revision: 2, latex: "x", offset: 0 })).toHaveProperty("error");
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ tool: "write_docx_equation", diff: expect.objectContaining({ newText: expect.stringContaining('"latex": "x"') }) }));
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ diff: expect.objectContaining({ newText: expect.stringContaining('"display": false') }) }));
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ tool: "write_docx_equation",
+      equationReview: { before: null, after: { latex: "x", display: false } }, continuousEdit: true }));
     expect(writeEquation).not.toHaveBeenCalled();
     expect(await createDocxTools(host({ writeEquation }), { confirm: async () => false }).write_docx_equation.execute({ paragraph_ref: "p1", expected_revision: 2, latex: "x", offset: 0 })).toMatchObject({ declined: true });
     expect(writeEquation).not.toHaveBeenCalled();
+  });
+
+  it("previews the original native math and proposed source before approving a replacement", async () => {
+    const before = { kind: "document", text: "(a)/(b)", display: true } as const;
+    const inspectEquation = vi.fn(() => ({ sessionId: "s1", before }));
+    const writeEquation = vi.fn(async () => result);
+    const confirm = vi.fn(async (_request: ToolApprovalRequest) => true);
+    const tools = createDocxTools(host({ inspectEquation, writeEquation }), { confirm });
+    await tools.write_docx_equation.execute({ paragraph_ref: "p1", expected_revision: 2, latex: "x+1",
+      object_ref: "math-1", expected_fingerprint: "fingerprint", adopt_source: true });
+
+    const [request] = confirm.mock.calls[0];
+    expect(request).toMatchObject({ docxTarget: { sessionId: "s1", paragraphRef: "p1", revision: 2 },
+      equationReview: { before, after: { latex: "x+1", display: true }, adoptSource: true } });
+    expect(request).not.toHaveProperty("continuousEdit");
+    expect(request).not.toHaveProperty("diff");
+    expect(writeEquation).toHaveBeenCalledOnce();
   });
 
   it("returns conversion diagnostics from the writing host", async () => {

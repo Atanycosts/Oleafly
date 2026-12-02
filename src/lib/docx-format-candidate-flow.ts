@@ -7,7 +7,7 @@ import { DOCX_CANDIDATE_WRITE_PROPERTIES, type DocxFormatTemplateFinding } from 
 import { fetchDocxFindingGroups, type DocxFindingCheckIdentity, type DocxFindingGroup } from "@/lib/docx-finding-review";
 import { createDocxFormatSemanticIndex } from "@/lib/docx-format-finding-identity";
 import {
-  candidateVerificationTargets, confirmedCandidateTargets, type DocxCandidateTarget, type DocxCandidateVerificationFinding,
+  candidateVerificationTargets, readCandidateTargetValues, type DocxCandidateTarget, type DocxCandidateVerificationFinding,
 } from "@/lib/docx-candidate-verification";
 import {
   checkCandidateJournalTemplate, prepareJournalTemplate, recordDocxFormat, referenceDocxFormat,
@@ -25,6 +25,7 @@ export interface CandidateReviewItem {
   role: string;
   row?: number;
   before?: unknown;
+  actual?: ReturnType<typeof readCandidateTargetValues>[number]["actual"];
   expected?: unknown;
   templateLocation?: string;
   templateObjectId?: string;
@@ -134,7 +135,7 @@ function appliedTargets(rounds: readonly AppliedRound[]): AppliedTarget[] {
           ? JSON.stringify([change.propertyPath, location.key, location.run?.end]) : change.findingCaseId;
         const previous = targets.get(identity);
         const templateLocation = change.templateObjectIds.slice(0, 2)
-          .map((id) => round.templateLocations.get(id) ?? id).join(" / ") || undefined;
+          .flatMap((id) => round.templateLocations.get(id) ?? []).join(" / ") || undefined;
         targets.set(identity, {
           caseId: change.findingCaseId,
           propertyPath: change.propertyPath,
@@ -174,11 +175,12 @@ async function reviewChanges(
     assertFindingSource(response, check);
     findings.push(...response.findings);
   }
-  const confirmed = confirmedCandidateTargets(targets, selection, findings);
+  const values = readCandidateTargetValues(targets, selection, findings);
   for (const [position, target] of targets.entries()) {
     const matched = index.byObjectId.get(selection[position].object_ids[0]);
-    (confirmed[position] ? changes : unconfirmedChanges).push({
-      ...target.item, paraId: matched?.paraId ?? target.item.paraId,
+    const { confirmed, actual } = values[position];
+    (confirmed ? changes : unconfirmedChanges).push({
+      ...target.item, paraId: matched?.paraId ?? target.item.paraId, ...(actual === undefined ? {} : { actual }),
     });
   }
   return { changes, unconfirmedChanges };
@@ -212,10 +214,10 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
     const { changes, unconfirmedChanges } = await reviewChanges(current.check, appliedTargets(rounds), current.facts.snapshot, signal);
     const pagination = rounds.flatMap(({ application }) => application.appliedTablePagination);
     if (pagination.length) {
-      for (const { change, id, confirmed, paraId, text } of verifyDocxTablePagination(current.facts, pagination)) {
+      for (const { change, id, confirmed, actual, paraId, text } of verifyDocxTablePagination(current.facts, pagination)) {
         (confirmed ? changes : unconfirmedChanges).push({
           id: `${id}:${change.property}`, paraId, location: text, row: change.row,
-          property: change.property, role: "table", before: false, expected: true,
+          property: change.property, role: "table", before: false, expected: true, ...(actual === undefined ? {} : { actual }),
           templateLocation: change.templateRow?.location, templateObjectId: change.templateRow?.object_id,
           group: { category: "table", action: "page_flow", object_number: change.tableNumber,
             table_area: change.flag === "tblHeader" ? "header" : "body" },

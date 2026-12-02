@@ -29,7 +29,6 @@ const CHECK_PATH = "word-save-check.docx";
 const FIRST_PARAGRAPH = "The saved check follows a real editor edit.";
 const SECOND_PARAGRAPH = "This paragraph stays unchanged.";
 const EDIT_MARKER = " WEBVIEW_CHECK_EDIT";
-const CURRENT = "Current";
 const UNSAVED = "Unsaved changes";
 
 type Page = TauriPage | BrowserPageAdapter;
@@ -200,11 +199,10 @@ test("Word saves a real WebView edit before checking and reuses the current chec
   await expect(check).toBeEnabled();
 
   await check.click();
-  await expect(page.getByTestId("journal-workspace")).toBeVisible({ timeout: 300_000 });
-  await expect(page.getByTestId("journal-check-state")).toHaveText(
-    CURRENT,
-    { timeout: 300_000 },
-  );
+  const results = page.getByTestId("docx-check-results");
+  await expect(results).toHaveAttribute("data-state", "current", { timeout: 300_000 });
+  await expect(results.getByTestId("docx-finding-browser")).toBeVisible();
+  await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
   const first = await latestCheck(page, opened.workbenchProjectId);
   expect(first).not.toBeNull();
   const firstRecord = await journalRequest<JournalCheck>(
@@ -223,8 +221,6 @@ test("Word saves a real WebView edit before checking and reuses the current chec
     (await checkHistory(page, opened.workbenchProjectId)).checks.length,
   ).toBe(1);
 
-  await page.locator('[data-testid="workspace-word-tab"] button').first().click();
-  await expect(page.getByTestId("docx-workspace")).toBeVisible();
   const paragraph = page
     .locator(
       '[data-testid="docx-editor-surface"] .docx-paragraph-fragment',
@@ -260,11 +256,8 @@ test("Word saves a real WebView edit before checking and reuses the current chec
     const result = await latestCheck(page, opened.workbenchProjectId);
     return result?.check_id !== first!.check_id && result?.validity === "CURRENT";
   }, { timeout: 300_000 }).toBe(true);
-  await expect(page.getByTestId("journal-workspace")).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByTestId("journal-check-state")).toHaveText(
-    CURRENT,
-    { timeout: 300_000 },
-  );
+  await expect(results).toHaveAttribute("data-state", "current", { timeout: 120_000 });
+  await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
   const second = await latestCheck(page, opened.workbenchProjectId);
   expect(second).not.toBeNull();
   expect(second!.check_id).not.toBe(first!.check_id);
@@ -284,8 +277,6 @@ test("Word saves a real WebView edit before checking and reuses the current chec
   await expect.poll(async () =>
     (await checkHistory(page, opened.workbenchProjectId)).checks.length,
   ).toBe(2);
-  await page.locator('[data-testid="workspace-word-tab"] button').first().click();
-  await expect(page.getByTestId("docx-workspace")).toBeVisible();
   const savedRead = await waitForWordDocument(
     page,
     (document) =>
@@ -305,11 +296,8 @@ test("Word saves a real WebView edit before checking and reuses the current chec
 
   await expect(check).toHaveAttribute("data-check-state", "current");
   await check.click();
-  await expect(page.getByTestId("journal-workspace")).toBeVisible();
-  await expect(page.getByTestId("journal-check-state")).toHaveText(
-    CURRENT,
-    { timeout: 120_000 },
-  );
+  await expect(results).toHaveAttribute("data-state", "current", { timeout: 120_000 });
+  await expect(page.getByTestId("docx-editor-surface")).toBeVisible();
   expect(await latestCheck(page, opened.workbenchProjectId)).toMatchObject({
     check_id: second!.check_id,
     baseline_id: second!.baseline_id,

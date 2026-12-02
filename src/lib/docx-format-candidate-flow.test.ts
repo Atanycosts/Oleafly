@@ -274,7 +274,7 @@ it("saves and rechecks pagination-only writes without inventing comparison findi
   api.check.mockResolvedValueOnce(initialCheck).mockResolvedValueOnce(finalCheck);
   api.apply.mockResolvedValue({ candidateBytes: savedBytes, appliedCandidateIds: [], appliedTablePagination: [change], plan: { readyCandidates: [] } });
   api.saveCandidate.mockResolvedValue(saved);
-  api.verifyPagination.mockReturnValue([{ change, confirmed: true, id: "checked-row", paraId: "saved-para", text: "Heading" }]);
+  api.verifyPagination.mockReturnValue([{ change, confirmed: true, actual: true, id: "checked-row", paraId: "saved-para", text: "Heading" }]);
   respondToEvidenceQueries(finalCheck);
 
   const result = await prepareDocxFormatCandidate({ captured, name: "Pagination", onPrepared: vi.fn(),
@@ -291,7 +291,7 @@ it("saves and rechecks pagination-only writes without inventing comparison findi
   expect(result.unconfirmedChanges).toEqual([]);
   expect(result.changes).toEqual([{
     id: "checked-row:row.isHeader", paraId: "saved-para", location: "Heading", row: 1,
-    role: "table", property: "row.isHeader", before: false, expected: true,
+    role: "table", property: "row.isHeader", before: false, actual: true, expected: true,
     templateObjectId: header.object_id, templateLocation: header.location,
     group: { category: "table", action: "page_flow", object_number: 1, table_area: "header" },
   }]);
@@ -456,7 +456,7 @@ it("reports applied writes by semantic role and property with confirmed and unco
     template_object_ids: [...entry.changes[0].templateObjectIds],
     verdict: "observed_difference",
   });
-  const verifiable = readyCandidates.filter(({ candidateId }) => !["missing", "unverified", "skipped"].includes(candidateId));
+  const verifiable = readyCandidates.filter(({ candidateId }) => !["missing", "skipped"].includes(candidateId));
   api.planPagination.mockReturnValue([pagination]);
   api.openFacts.mockResolvedValueOnce(initialFacts).mockResolvedValueOnce(savedFacts);
   api.record.mockResolvedValueOnce(snapshotReference).mockResolvedValueOnce(savedReference);
@@ -492,8 +492,8 @@ it("reports applied writes by semantic role and property with confirmed and unco
         findings: verifiable.map((entry) => ({
           object_id: entry.location.objectId,
           property_path: entry.changes[0].propertyPath,
-          observed: entry.changes[0].expected,
-          verdict: "observed_match",
+          observed: entry.candidateId === "unverified" ? "Arial" : entry.changes[0].expected,
+          verdict: entry.candidateId === "unverified" ? "observed_difference" : "observed_match",
         })),
       };
     }
@@ -512,11 +512,13 @@ it("reports applied writes by semantic role and property with confirmed and unco
   }), expect.any(AbortSignal));
   expect(result.changes).toHaveLength(appliedIds.length - 3);
   expect(result.unconfirmedChanges.map(({ id }) => id).sort()).toEqual(["case-missing", "case-unverified"]);
+  expect(result.unconfirmedChanges.find(({ id }) => id === "case-unverified")).toHaveProperty("actual", "Arial");
   const byId = new Map(result.changes.map((item) => [item.id, item]));
   expect(byId.get("case-title")).toMatchObject({
     before: "6 pt",
+    actual: "12 pt",
     group: { category: "title", action: "paragraph_spacing" },
-    templateLocation: "Body text / template-2",
+    templateLocation: "Body text",
     templateObjectId: "template-1",
   });
   expect(byId.get("case-heading")).toMatchObject({
@@ -534,8 +536,8 @@ it("reports applied writes by semantic role and property with confirmed and unco
   expect(byId.get("case-caption-no-text")?.group).toEqual({ category: "figure_caption", action: "font" });
   expect(byId.get("case-other")).toMatchObject({
     group: { category: "other", action: "font" },
-    templateLocation: "template-unmapped",
   });
+  expect(byId.get("case-other")?.templateLocation).toBeUndefined();
   expect(byId.get("case-run-format")?.group).toEqual({ category: "body", action: "font" });
   expect(byId.get("case-duplicate-second")).toMatchObject({
     before: "Arial",

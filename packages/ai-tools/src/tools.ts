@@ -397,6 +397,22 @@ export interface DocxEquationWriteRequest {
   display?: boolean;
 }
 
+export interface DocxEquationPreviewSource {
+  latex: string;
+  macros?: string;
+  display: boolean;
+}
+
+export type DocxEquationReviewOriginal =
+  | { kind: "source"; source: DocxEquationPreviewSource }
+  | { kind: "document"; text: string; display?: boolean };
+
+export interface DocxEquationReview {
+  before: DocxEquationReviewOriginal | null;
+  after: DocxEquationPreviewSource;
+  adoptSource?: boolean;
+}
+
 export interface DocxEquationWriteResult extends DocxSuggestionApplyResult {
   revision: number;
   warnings: string[];
@@ -478,6 +494,11 @@ export interface DocxSaveResult {
     session_id?: string; query: { kind: "review"; expected_revision: number };
   } };
 }
+export class DocxSaveRefused extends Error {
+  constructor(message: string, readonly receipt: { http_status: number; workbench: Record<string, unknown> }) {
+    super(message);
+  }
+}
 export interface DocxTemplateCheckResult { template: string; check: Record<string, unknown> }
 export interface DocxTemplateStyleImportResult extends DocxSuggestionApplyResult {
   template: string;
@@ -557,6 +578,7 @@ export interface DocxToolsHost {
     input: DocxEquationWriteRequest,
     context?: DocxOperationContext,
   ): Promise<DocxEquationWriteResult>;
+  inspectEquation?(input: DocxEquationWriteRequest): { sessionId: string; before: DocxEquationReviewOriginal };
   captureTarget(sessionId: string | undefined, paragraphRef: string): Promise<DocxTargetView>;
   inspectTarget(targetId: string): Promise<DocxTargetView>;
   suggestChange(
@@ -666,6 +688,7 @@ export interface DocxToolApprovalRequest extends ToolApprovalRequestBase {
   docxTarget: DocxApprovalTarget;
   path?: never;
   diff?: { path?: never; oldText: string; newText: string };
+  equationReview?: DocxEquationReview;
   continuousEdit?: true;
 }
 
@@ -2420,11 +2443,15 @@ export function createDocxTools(
             ...(objectRef ? { objectRef, expectedFingerprint, ...(input.adopt_source === undefined ? {} : { adoptSource: input.adopt_source as boolean }) } : { offset: Number(input.offset) }),
             ...(input.display === undefined ? {} : { display: input.display as boolean }),
           };
+          const original = needsApproval && objectRef ? host.inspectEquation?.(request) : undefined;
+          const before: DocxEquationReviewOriginal | null = original?.before ?? (objectRef ? { kind: "document", text: "" } : null);
+          const originalDisplay = before?.kind === "source" ? before.source.display : before?.display;
           const approval = await authorize({
             tool: "write_docx_equation",
             summary: `${objectRef ? "Replace" : "Insert"} an editable Word equation at ${paragraphRef}`,
-            docxTarget: { sessionId: request.sessionId, paragraphRef, revision: expectedRevision },
-            diff: { oldText: objectRef ? `Equation ${objectRef}, fingerprint ${expectedFingerprint}` : "", newText: JSON.stringify({ latex, macros: request.macros ?? "", display: request.display ?? (objectRef ? "retain existing placement" : false) }, null, 2) },
+            docxTarget: { sessionId: original?.sessionId ?? request.sessionId, paragraphRef, revision: expectedRevision },
+            equationReview: { before, after: { latex, macros: request.macros, display: originalDisplay ?? request.display ?? false },
+              adoptSource: request.adoptSource },
             ...(!request.adoptSource ? { continuousEdit: true } : {}),
           }, signal);
           if (!approval.approved) return declined("write_docx_equation");
@@ -2888,6 +2915,7 @@ export function createDocxTools(
             approval.context,
           );
         } catch (error) {
+          if (error instanceof DocxSaveRefused) return { error: error.message, ...error.receipt };
           return unavailableOrError(error);
         }
       },

@@ -21,8 +21,10 @@ import {
   capturedJournalFile,
   formatJournalValue as formatGeometry,
   connectJournalWorkbench,
+  JOURNAL_WORKBENCH_SYNC,
   journalAnalysisPrompt,
   journalBindingChange,
+  journalProjectChanged,
   journalCoverageMessage,
   journalMessage,
   journalQuery,
@@ -49,6 +51,7 @@ import { checkJournalTemplate, importJournalTemplate, prepareJournalTemplate, st
 import { loadDocxSource } from "@/lib/docx-workbench";
 import { readDocxFontDeclarations, type DocxFontDeclaration } from "@/lib/docx-font-declarations";
 import { useDocxFontReport } from "@/hooks/use-docx-font-report";
+import { useTauriEvent } from "@/hooks/use-tauri-event";
 import { JournalAnnotations } from "./JournalAnnotations";
 import { DocxFontsPanel } from "./DocxFontsPanel";
 import { JournalTemplatePanel } from "./JournalTemplatePanel";
@@ -176,7 +179,10 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
   const worldVersionRef = useRef<string | null>(world?.version_id ?? null);
   const fileTreeSync = useRef<string | null>(null);
   const pendingWorldSelection = useRef<string | null>(null);
+  const pendingManuscriptSelection = useRef<string | null>(null);
+  const checkSelection = useRef(0);
   const loadSequence = useRef(0);
+  const syncPending = useRef(false);
   const templateRuleLabel = (item: JournalRule) => {
     if (item.property !== "object_format" || !item.expected || typeof item.expected !== "object") {
       return text.properties[item.property as keyof typeof text.properties] ?? text.template.snapshot;
@@ -333,6 +339,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
 
   useEffect(() => () => {
     loadSequence.current += 1;
+    checkSelection.current += 1;
     setJournalBusy(false);
   }, [setJournalBusy]);
 
@@ -400,6 +407,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
       return;
     }
     handledContextWorld.current = openDocxContextWorldVersionId;
+    if (pendingManuscriptSelection.current || (linkedIdRef.current && linkedIdRef.current !== openDocxProjectId)) return;
     const target = useWorkspaceSurfaceStore.getState().journalDocument;
     if (target?.appProjectId === projectId && target.manuscriptId === openDocxProjectId) return;
     if (linkedIdRef.current === openDocxProjectId &&
@@ -433,7 +441,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     const target = journalDocument?.appProjectId === projectId ? journalDocument : undefined;
     const saved = savedVersion !== handledSavedVersion.current;
     handledSavedVersion.current = savedVersion;
-    if (!connection || (!target && !saved)) return;
+    if (!connection || (!target && (!saved || pendingManuscriptSelection.current))) return;
     const selectedId = target?.manuscriptId ?? linkedIdRef.current;
     if (!selectedId || (target && useWorkspaceSurfaceStore.getState().journalDocument !== target)) return;
     const { request, context } = useDocxWorkspaceStore.getState();
@@ -464,7 +472,26 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     savedVersion,
   ]);
 
+  useTauriEvent(JOURNAL_WORKBENCH_SYNC, () => {
+    if (!project || busy || syncPending.current || pendingManuscriptSelection.current || pendingWorldSelection.current) return;
+    const sequence = loadSequence.current;
+    const selected = project.project_id;
+    const isCurrent = () => sequence === loadSequence.current && linkedIdRef.current === selected;
+    syncPending.current = true;
+    void journalRequest<JournalProject>(journalQuery("/api/project", { project_id: selected })).then(async (current) => {
+      if (!isCurrent() || !journalProjectChanged(project, current)) return;
+      const records = await journalRequest<{ checks: JournalCheck[] }>(journalQuery("/api/history", { project_id: selected }));
+      if (!isCurrent()) return;
+      setSnapshot((previous) => previous && { ...previous, projects: previous.projects.map((item) => item.project_id === selected ? current : item) });
+      setHistory(records.checks);
+      setCheck((previous) => previous && previous.check_id !== project.latest_check?.check_id
+        ? records.checks.find((record) => record.check_id === previous.check_id) ?? previous
+        : current.latest_check);
+    }).catch(() => {}).finally(() => { syncPending.current = false; });
+  }, !!connection && (activeSurface === "journal" || !!journalSidebarTarget));
+
   async function chooseWorld(versionId: string, sequence: number) {
+    checkSelection.current += 1;
     pendingWorldSelection.current = versionId;
     try {
       const next = await journalRequest<JournalWorld>(journalQuery("/api/world", { version_id: versionId }));
@@ -595,18 +622,20 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     .filter((item) => item.journal_id === world?.journal_id && item.version_id !== world?.version_id)
     .sort((a, b) => b.version_ordinal - a.version_ordinal);
   const checkEnabled = !!project && !!world && (!checkingOpenDraft || (!!draftCheck && !draftCheck.disabled));
+  const refreshCheck = checkingOpenDraft && !!world && draftCheck?.refresh?.fromVersionId === world.version_id;
+  const runCheckLabel = refreshCheck ? t(($) => $.researchTools.docx.checkWithUpdatedTemplate) : text.runCheck;
   const currentCheck = project?.latest_check?.validity === "CURRENT"
     && !draftNeedsSave
     && project.latest_check.baseline_id === project.baseline_id
     && project.latest_check.world_version_id === world?.version_id
     ? project.latest_check
     : null;
-  const currentResultVisible = activeSurface === "journal"
+  const currentResultVisible = activeSurface === "journal" && !refreshCheck
     && !!currentCheck
     && visibleCheck?.check_id === currentCheck.check_id;
   const runCheck = () => {
     if (busy || !checkEnabled || !project || !world) return;
-    if (currentCheck) {
+    if (currentCheck && !refreshCheck) {
       const surface = useWorkspaceSurfaceStore.getState();
       if (surface.active === "journal" && visibleCheck?.check_id === currentCheck.check_id) return;
       surface.openJournal({
@@ -621,7 +650,11 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
     if (store.request?.appProjectId === projectId && store.request.project.project_id === project.project_id) {
       if (!store.draftCheck || store.draftCheck.disabled) return;
       if (store.context?.world?.version_id !== world.version_id) syncOpenWorkspaceWorld(world);
-      void store.draftCheck.run(world);
+      const selection = checkSelection.current;
+      const isSelectionCurrent = () => checkSelection.current === selection;
+      const refresh = store.draftCheck.refresh;
+      if (refresh?.fromVersionId === world.version_id) void refresh.run(isSelectionCurrent);
+      else void store.draftCheck.run(world, isSelectionCurrent);
       return;
     }
     const startingSurface = useWorkspaceSurfaceStore.getState().active;
@@ -687,9 +720,15 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                 onChange={(event) => {
                   const id = event.target.value;
                   if (id) {
+                    checkSelection.current += 1;
+                    pendingManuscriptSelection.current = id;
                     void perform(async (sequence) => {
-                      await linkJournalProject(projectId, id);
-                      await load(id, undefined, sequence);
+                      try {
+                        await linkJournalProject(projectId, id);
+                        await load(id, undefined, sequence);
+                      } finally {
+                        if (pendingManuscriptSelection.current === id) pendingManuscriptSelection.current = null;
+                      }
                     });
                   }
                 }}
@@ -844,7 +883,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                 onClick={runCheck}
               >
                 <Play className="mr-1 size-3.5" />
-                {text.runCheck}
+                {runCheckLabel}
               </Button>
             </section>
           )}
@@ -981,7 +1020,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                         >
                           {checkStatus}
                         </span>
-                        {historicalCheck && (
+                        {(historicalCheck || refreshCheck) && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -990,7 +1029,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                             onClick={runCheck}
                           >
                             <RefreshCw className="mr-1 size-3.5" />
-                            {text.runCheck}
+                            {runCheckLabel}
                           </Button>
                         )}
                       </div>
@@ -1032,7 +1071,7 @@ function JournalProjectPanel({ projectId }: { projectId: string }) {
                       onClick={runCheck}
                     >
                       <Play className="mr-1 size-3.5" />
-                      {text.runCheck}
+                      {runCheckLabel}
                     </Button>
                   </section>
                 )}

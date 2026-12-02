@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import DOMPurify from "dompurify";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { equationToSvgDocument } from "@/features/equation-export";
 import { DOCX_AGENT_HOST } from "@/lib/docx-agent-host";
 import type { DocxSession } from "@/lib/docx-session";
+import type { DocxEquationReviewOriginal } from "@oleafly/ai-tools";
+import { DocxEquationPreview, renderEquationSourcePreview } from "./DocxEquationPreview";
+import { DocxEquationBefore } from "./DocxEquationReview";
 
 interface SelectedEquation {
   objectRef: string;
@@ -16,6 +17,7 @@ interface SelectedEquation {
   macros: string;
   sourceHash?: string;
   display: boolean;
+  original: DocxEquationReviewOriginal;
 }
 
 interface ParagraphEquations {
@@ -123,13 +125,15 @@ export function DocxEquationPanel({ active, blocked = false, focusRequest, sessi
       if (atom.kind !== "math") return [];
       const payload = atom.payload as {
         equationFingerprint?: string;
+        readableMath?: string;
         source?: { status: SelectedEquation["status"]; latex?: string; macros?: string; sourceHash?: string; display?: boolean };
       } | undefined;
       if (!payload?.equationFingerprint || !payload.source) return [];
+      const { status, latex = "", macros = "", sourceHash, display = false } = payload.source;
       return [{ objectRef: atom.objectRef, expectedFingerprint: payload.equationFingerprint,
-        offset: atom.modelRange.start, status: payload.source.status,
-        latex: payload.source.latex ?? "", macros: payload.source.macros ?? "",
-        sourceHash: payload.source.sourceHash, display: payload.source.display ?? false }];
+        offset: atom.modelRange.start, status, latex, macros, sourceHash, display,
+        original: status === "bound" ? { kind: "source", source: { latex, macros, display } }
+          : { kind: "document", text: payload.readableMath ?? "", display } }];
     });
     for (const key of drafts.current.keys()) {
       if (key && !equations.some((item) => item.objectRef === key)) drafts.current.delete(key);
@@ -208,11 +212,7 @@ export function DocxEquationPanel({ active, blocked = false, focusRequest, sessi
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const source = `{\n${macros}\n${latex}\n}`;
-          const svg = DOMPurify.sanitize(await equationToSvgDocument(source, display), {
-            USE_PROFILES: { svg: true, svgFilters: true },
-            ADD_TAGS: ["use"],
-          });
+          const svg = await renderEquationSourcePreview(latex, macros, display);
           if (request === previewRequest.current) setPreview(svg);
         } catch {
           if (request === previewRequest.current) setPreview(null);
@@ -317,14 +317,13 @@ export function DocxEquationPanel({ active, blocked = false, focusRequest, sessi
           {result.warnings.map((warning) => <li key={warning}>{warning}</li>)}
         </ul>}
       </div>}
-      {preview && <div className="overflow-x-auto rounded border p-2" data-testid="docx-equation-preview">
-        <EquationPreview svg={preview} />
+      {preview && !stale && <div className="divide-y rounded border" data-testid="docx-equation-preview">
+        {selected && draft.current && <DocxEquationBefore original={selected.original} />}
+        <figure className="space-y-1 overflow-x-auto p-2.5" data-testid="docx-equation-after">
+          {selected && draft.current && <figcaption className="text-[0.6875rem] font-medium text-muted-foreground">{text.reviewProposed}</figcaption>}
+          <DocxEquationPreview svg={preview} />
+        </figure>
       </div>}
     </>}
   </section>;
-}
-
-function EquationPreview({ svg }: { svg: string }) {
-  // biome-ignore lint/security/noDangerouslySetInnerHtml: MathJax output is sanitized with the SVG-only profile above.
-  return <div dangerouslySetInnerHTML={{ __html: svg }} />;
 }

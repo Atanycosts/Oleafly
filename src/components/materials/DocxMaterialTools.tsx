@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Ellipsis, MessageSquarePlus } from "lucide-react";
+import { Ellipsis, History, MessageSquarePlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup,
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup,
   DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip } from "@/components/ui/tooltip";
 
@@ -11,6 +11,7 @@ export type DocxMaterialView = "working" | "original" | "compare";
 interface Props {
   view: DocxMaterialView;
   onViewChange(view: DocxMaterialView): void;
+  onOpenVersions(): void;
   selectionAvailable: boolean;
   disabled?: boolean;
   showAnnotation?: boolean;
@@ -22,6 +23,7 @@ interface Props {
 export function DocxMaterialTools({
   view,
   onViewChange,
+  onOpenVersions,
   selectionAvailable,
   disabled = false,
   showAnnotation = true,
@@ -68,8 +70,10 @@ export function DocxMaterialTools({
         {showAnnotation && selectionAvailable && <DropdownMenuItem disabled={disabled || capturing} onSelect={() => void capture(onAnnotateWhole)}>
           <MessageSquarePlus className="size-4" />{t(($) => $.editor.materials.annotateWhole)}
         </DropdownMenuItem>}
-        {children && <DropdownMenuSeparator />}
-        <DropdownMenuLabel>{t(($) => $.researchTools.docx.versions)}</DropdownMenuLabel>
+        <DropdownMenuItem disabled={disabled} onSelect={onOpenVersions} data-testid="docx-open-versions">
+          <History className="size-4" />{t(($) => $.researchTools.docx.versions)}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
         <DropdownMenuRadioGroup value={view} onValueChange={(value) => onViewChange(value as DocxMaterialView)}>
           <DropdownMenuRadioItem value="working" disabled={disabled}>{t(($) => $.editor.materials.docxWorking)}</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="original" disabled={disabled}>{t(($) => $.editor.materials.docxOriginal)}</DropdownMenuRadioItem>

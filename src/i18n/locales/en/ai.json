@@ -80,6 +80,8 @@
     "figureAlt": "Figure preview",
     "firstChange": "first change · L{{line}}",
     "wordTarget": "Word working copy",
+    "savedWordTemplate": "Compare this saved version with the requested template.",
+    "savedWordRules": "Run the bound journal rules for this saved version.",
     "wordActions": {
       "save": {
         "title": "Save this draft?",
@@ -95,10 +97,21 @@
         "title": "Download a DOCX copy?",
         "confirm": "Download DOCX",
         "detail": "Includes unsaved edits without saving a new version."
+      },
+      "submitVersion": {
+        "title": "Save the supplied DOCX as a new version?",
+        "confirm": "Save version",
+        "detail": "The whole file is saved. The open draft keeps its edits."
+      },
+      "checkVersion": {
+        "title": "Run a check on the saved version?",
+        "confirm": "Run check",
+        "detail": "The result is added to check history."
       }
     },
     "locateInWord": "Locate in working copy",
     "locateInWordTitled": "Locate {{name}} in the working copy",
+    "reviewInWord": "Review in Word",
     "locateFailed": "Could not locate this position in the working copy.",
     "wordTurn": {
       "grant": "Auto-apply this turn",

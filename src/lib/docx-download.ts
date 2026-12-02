@@ -9,14 +9,23 @@ export type DocxDownloadResult =
   | { status: "cancelled" }
   | { status: "download_requested" };
 
-export async function downloadDocxCopy(bytes: Uint8Array, filename: string): Promise<DocxDownloadResult> {
+export function downloadDocxCopy(bytes: Uint8Array, filename: string): Promise<DocxDownloadResult> {
+  return downloadWordFile(bytes, filename, "DOCX");
+}
+
+export function downloadSavedDocxPdf(bytes: Uint8Array, filename: string): Promise<DocxDownloadResult> {
+  return downloadWordFile(bytes, `${filename.replace(/\.(docx|doc)$/i, "")}.pdf`, "PDF");
+}
+
+async function downloadWordFile(bytes: Uint8Array, filename: string, format: "DOCX" | "PDF"): Promise<DocxDownloadResult> {
   if (isTauri()) {
-    const destination = await pickSavePath({ defaultPath: filename, filters: [{ name: "DOCX", extensions: ["docx"] }] });
+    const destination = await pickSavePath({ defaultPath: filename, filters: [{ name: format, extensions: [format.toLowerCase()] }] });
     if (!destination) return { status: "cancelled" };
-    await writeBytesFile(destination, bytesToBase64(bytes));
+    await writeBytesFile(destination, bytesToBase64(bytes), true);
     return { status: "saved", path: destination };
   }
-  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }));
+  const type = format === "PDF" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }));
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;

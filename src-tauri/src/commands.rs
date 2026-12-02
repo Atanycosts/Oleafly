@@ -648,13 +648,14 @@ impl MainCompile {
 pub async fn write_bytes_file(
     dest: String,
     data_base64: String,
+    create_only: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     crate::path_grants::require_save(&dest)?;
     let bytes = decode_b64(&data_base64)?;
     let destination = dest.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        write_export_bytes(&destination, &bytes)
+        write_export_bytes(&destination, &bytes, create_only.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -676,7 +677,7 @@ pub async fn export_project_image(
         let _worktree = crate::worktree_lock::ProjectWorktreeLock::shared(&project_id)?;
         let root = crate::paths::project_dir(&project_id)?;
         crate::project::require_export_destination_outside_project(&root, &destination)?;
-        write_export_bytes(&destination, &bytes)
+        write_export_bytes(&destination, &bytes, false)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -684,8 +685,8 @@ pub async fn export_project_image(
     Ok(())
 }
 
-fn write_export_bytes(dest: &str, bytes: &[u8]) -> Result<(), String> {
-    let transaction = crate::sandbox::AtomicFile::for_export(dest)?;
+fn write_export_bytes(dest: &str, bytes: &[u8], create_only: bool) -> Result<(), String> {
+    let transaction = crate::sandbox::AtomicFile::export(dest, create_only)?;
     std::fs::write(transaction.staging_path(), bytes)
         .map_err(|e| format!("failed to write staged artifact: {e}"))?;
     transaction.commit()
@@ -1066,17 +1067,19 @@ mod tests {
             let original = root.join("Author.DoCx");
             std::fs::write(&original, b"original package").unwrap();
             assert_eq!(
-                write_export_bytes(original.to_str().unwrap(), b"candidate").unwrap_err(),
+                write_export_bytes(original.to_str().unwrap(), b"candidate", false).unwrap_err(),
                 oleafly_core::word_source::WRITE_REFUSED
             );
             let copy = root.join("Candidate.docx");
-            write_export_bytes(copy.to_str().unwrap(), b"candidate").unwrap();
+            write_export_bytes(copy.to_str().unwrap(), b"candidate", false).unwrap();
             assert_eq!(std::fs::read(copy).unwrap(), b"candidate");
             assert_eq!(std::fs::read(original).unwrap(), b"original package");
         }
         let external = fixture.folders.path().join("outside.docx");
         std::fs::write(&external, b"earlier export").unwrap();
-        write_export_bytes(external.to_str().unwrap(), b"new export").unwrap();
+        assert!(write_export_bytes(external.to_str().unwrap(), b"Word copy", true).is_err());
+        assert_eq!(std::fs::read(&external).unwrap(), b"earlier export");
+        write_export_bytes(external.to_str().unwrap(), b"new export", false).unwrap();
         assert_eq!(std::fs::read(external).unwrap(), b"new export");
     }
 

@@ -16,7 +16,8 @@ export interface DocxWorkspaceRequest {
 export interface DocxDraftCheck {
   dirty: boolean;
   disabled: boolean;
-  run(world: JournalWorld): Promise<void>;
+  run(world: JournalWorld, isSelectionCurrent?: () => boolean): Promise<void>;
+  refresh?: { fromVersionId: string; run(isSelectionCurrent?: () => boolean): Promise<void> };
 }
 
 export const useDocxWorkspaceStore = create<{

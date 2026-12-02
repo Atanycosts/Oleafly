@@ -138,13 +138,14 @@ it("builds bounded candidate-summary and review requests", async () => {
   });
 });
 
-it("retains optional review locations without writing empty identity fields", () => {
+it("retains actual values and review locations without writing empty identity fields", () => {
   expect(retainedReviewItems([
     {
       id: "located",
       property: "paragraph.alignment",
       role: "body",
       before: "left",
+      actual: "right",
       expected: "center",
       group: { category: "body", action: "alignment" },
       paraId: "para-1",
@@ -167,6 +168,7 @@ it("retains optional review locations without writing empty identity fields", ()
       property: "paragraph.alignment",
       role: "body",
       before: "left",
+      actual: "right",
       expected: "center",
       group: { category: "body", action: "alignment" },
       para_id: "para-1",

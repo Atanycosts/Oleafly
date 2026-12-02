@@ -273,12 +273,14 @@ describe("DocxEquationPanel", () => {
 
   it("requires adoptSource before replacing stale imported math", async () => {
     const harness = session({ text: "E", equations: [
-      equation({ status: "stale", latex: "old", macros: "", sourceHash: "old-hash", display: false }),
+      { ...equation({ status: "stale", latex: "old", macros: "", sourceHash: "old-hash", display: false }), readableMath: "x + 1" },
     ] });
     render(<DocxEquationPanel active sessionId="session-1" session={harness.session}
       selection={{ paraId: "para-first", revision: "0" }} />);
     await waitFor(() => expect(document.getElementById("docx-equation-adopt")).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText(text.source), { target: { value: "new" } });
+    expect(await screen.findByTestId("docx-equation-before")).toHaveTextContent("x + 1");
+    expect(screen.getByTestId("docx-equation-after").querySelector("svg")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: text.replace })).toBeDisabled();
     fireEvent.click(screen.getByRole("checkbox", { name: text.adopt }));
     expect(screen.getByRole("button", { name: text.replace })).toBeEnabled();

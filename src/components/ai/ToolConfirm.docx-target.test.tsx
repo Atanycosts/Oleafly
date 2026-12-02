@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   openFile: vi.fn(async () => {}),
 }));
 
+vi.mock("@/features/equation-export", () => ({
+  equationToSvgDocument: async () => '<svg viewBox="0 0 1 1"><path d="M0 0 L1 1" /></svg>',
+}));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false, invoke: vi.fn() }));
 vi.mock("@/lib/docx-agent-host", () => ({
   revealDocxWorkspaceTarget: mocks.revealDocxWorkspaceTarget,
@@ -46,7 +49,7 @@ function docxRequest(
   diff?: { oldText: string; newText: string },
 ): ToolApprovalRequest {
   return {
-    tool: "replace_docx_text",
+    tool: "replace_docx_text_range",
     summary: "Edit the Word document",
     docxTarget,
     ...(diff ? { diff } : {}),
@@ -94,9 +97,11 @@ describe("ToolConfirm Word target", () => {
 
     expect(screen.getByTestId("tool-confirm-docx-target")).toHaveTextContent("Manuscript A");
     expect(screen.getByRole("button", { name: locateLabel("Manuscript A") })).toBeInTheDocument();
-    expect(screen.getByTestId("inline-diff")).toHaveTextContent("Old paragraph -> New paragraph");
-    expect(screen.getByTestId("inline-diff")).toHaveAttribute("data-path", "manuscript.docx");
-    expect(screen.getByTestId("inline-diff")).not.toHaveAttribute("data-scroll-line");
+    const changes = screen.getByTestId("docx-text-review");
+    expect(changes.querySelector("del")).toHaveTextContent("Old");
+    expect(changes.querySelector("ins")).toHaveTextContent("New");
+    expect(changes).toHaveTextContent("paragraph");
+    expect(screen.queryByTestId("inline-diff")).not.toBeInTheDocument();
     expect(screen.getByTestId("tool-confirm-docx-paragraph")).toHaveTextContent("p1");
     expect(screen.getByTestId("tool-confirm-docx-paragraph")).not.toBeVisible();
     expect(screen.queryByText(req.summary)).toBeNull();
@@ -118,6 +123,25 @@ describe("ToolConfirm Word target", () => {
         sessionRevision: 2,
       });
     });
+  });
+
+  it("shows original document math and the proposed preview with a single Apply button", async () => {
+    const onApprove = vi.fn();
+    const req: ToolApprovalRequest = {
+      tool: "write_docx_equation", summary: "Edit native math",
+      docxTarget: { projectId: "app", sessionId: "s1", filename: "paper.docx", paragraphRef: "p1", revision: 2 },
+      equationReview: { before: { kind: "document", text: "(a)/(b)", display: true },
+        after: { latex: "\\frac{a}{c}", display: true }, adoptSource: true },
+    };
+    render(<ToolConfirm req={req} wordPresentation="workspace" onApprove={onApprove} onReject={vi.fn()} />);
+
+    expect(screen.getByTestId("docx-equation-before")).toHaveTextContent("(a)/(b)");
+    const after = screen.getByTestId("docx-equation-after");
+    expect(after).toHaveTextContent("\\frac{a}{c}");
+    await waitFor(() => expect(after.querySelector("svg")).toBeInTheDocument());
+    expect(screen.queryByTestId("inline-diff")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: approval.wordTurn.once }));
+    expect(onApprove).toHaveBeenCalledOnce();
   });
 
   it.each([

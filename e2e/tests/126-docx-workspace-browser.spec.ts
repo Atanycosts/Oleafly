@@ -230,7 +230,7 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     expect((await readLive(page)).document.sessionId).toBe(originalSession);
     await beginSuggestion(page, liveDocument.paragraphs[0].paragraphRef);
     await expect(page.getByTestId("docx-proposed")).toHaveText("Suggested paragraph");
-    await expect(page.getByTestId("docx-inline-suggestion")).toBeVisible();
+    await expect(page.getByTestId("docx-suggestion")).toBeVisible();
     const documentParagraphs = page.getByTestId("docx-editor-surface").locator(".docx-paragraph-fragment");
     await documentParagraphs.nth(1).click({ position: { x: 4, y: 8 } });
     await page.keyboard.press("Home");
@@ -249,10 +249,14 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     await expect(suggestion).not.toContainText("Generating suggestion");
     await testInfo.attach("editor-dom", { body: await page.getByTestId("docx-editor-surface").innerHTML(), contentType: "text/html" });
     await page.evaluate(() => (window as any).__docxTest.finish());
-    await expect(page.getByTestId("docx-inline-suggestion").getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+    const accept = suggestion.getByRole("button", { name: "Accept", exact: true });
+    await expect(accept).toBeVisible();
+    await expect(page.getByRole("button", { name: "Accept", exact: true })).toHaveCount(1);
+    await expect(suggestion.locator("del").first()).toBeVisible();
+    await expect(suggestion.locator("ins").first()).toBeVisible();
     const generated = await page.evaluate(() => (window as any).__docxPending);
     expect(generated).toMatchObject({ proposed: "Suggested paragraph is complete." });
-    await page.getByTestId("docx-inline-suggestion").getByRole("button", { name: "Accept", exact: true }).click();
+    await accept.click();
     await expect.poll(async () => (await readLive(page)).paragraphs[0].text).toBe("Suggested paragraph is complete.");
     await page.getByRole("button", { name: /^Undo/ }).click();
     await expect.poll(async () => (await readLive(page)).paragraphs[0].text).toBe(original);
@@ -284,8 +288,7 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "earlier");
     await expect(page.getByTestId("docx-check")).toContainText(DOCX_TEXT.check);
     await page.getByTestId("docx-check").click();
-    await expect(page.getByText("Journal workspace", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Word", exact: true }).click();
+    await expect(page.getByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
     await expect(page.getByTestId("docx-workspace")).toBeVisible();
     await expect(page.getByTestId("docx-save-state")).toHaveText(DOCX_TEXT.saved);
     await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "current");

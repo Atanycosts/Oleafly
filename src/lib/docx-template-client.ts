@@ -164,10 +164,12 @@ export function checkRetainedJournalTemplate<Mode extends "summary" | undefined 
   worldVersionId: string,
   surface: "user" | "agent",
   response?: Mode,
+  reference?: DocxFormatSnapshotReference,
 ): Promise<DocxTemplateCheck<Mode>> {
   return journalRequest("/api/template-check", {
     ...templateCheckPayload(project, worldVersionId, surface),
     ...(response ? { response } : {}),
+    ...(reference ? { snapshot_reference: snapshotReferencePayload(reference) } : {}),
   });
 }
 

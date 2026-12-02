@@ -85,7 +85,6 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await expect(page.locator('[role="dialog"]')).toHaveCount(0);
     await panel.getByTestId("journal-edit-manuscript").click();
     await expect.poll(() => live(page).then((read) => read.paragraphs[0]?.text, () => null), { timeout: 90_000 }).toBe(ORIGINAL);
-    await chooseDocxAction(page, "docx-open-activity");
     const initial = await live(page);
     const manuscript = initial.document.workbenchProjectId;
     const records: { task: ResearchTask; proposed: DocxActivity; saved: DocxActivity; group: GroupSnapshot | null }[] = [];
@@ -115,6 +114,8 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
       });
       const task = await page.evaluate<ResearchTask>(`window.__oleaflyE2EImport('/src/lib/research-tasks.ts').then(m => m.createResearchTask(${scriptValue({ projectId, title: group ? "DOCX group proposal" : "DOCX single proposal", prompt: "Read the bound DOCX, capture its first paragraph and propose a correction. Do not apply or save. Read the retained activity before finishing.", runtimeId: "builtin", agentId: PROVIDER, modelId: MODEL, skillIds: [], dependencyIds: [] })}))`);
       const snapshot = group ? await page.evaluate<GroupSnapshot>(`window.__oleaflyE2EImport('/src/lib/task-collaboration.ts').then(m => m.createTaskGroup(${scriptValue(projectId)}, ${scriptValue(task.id)}, [{ name: 'DOCX reviewer', responsibility: 'Read the bound manuscript and propose the correction for user review.', runtimeId: 'builtin', agentId: ${scriptValue(PROVIDER)}, modelId: ${scriptValue(MODEL)}, skillIds: [], coordinator: true }]))`) : null;
+      await chooseDocxAction(page, "docx-open-activity");
+      await expect(page.locator('section[aria-label="Task activity"]')).toBeVisible();
       await clickButton(page, '[aria-label="Task activity"]', "Refresh activity");
       await waitLong(page, `Array.from(document.querySelectorAll('[aria-label="Task activity"] select option')).some(option => option.value === ${scriptValue(task.id)})`, 15_000);
       await page.selectOption('[aria-label="Task activity"] select', task.id);
@@ -183,7 +184,7 @@ test("native tasks propose DOCX changes and retain user decisions with exact sav
     await webviewScreenshot(page, testInfo.outputPath("task-proposal-saved.png"));
     await writeFile(testInfo.outputPath("task-activity.json"), JSON.stringify({ records, activities: await history(page, projectId, manuscript), renders }, null, 2));
     await clickButton(page, '[data-testid="docx-workspace"]', "Back to document");
-    await clickButton(page, '[aria-label="Task activity"]', "Open bound task");
+    await clickButton(page, '[data-testid="docx-suggestion"]', "Task");
     await expect(page.getByTestId("research-task-detail")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator("#research-task-detail-title")).toHaveText(task.title);
     await expect(page.getByTestId("docx-workspace")).toBeHidden();

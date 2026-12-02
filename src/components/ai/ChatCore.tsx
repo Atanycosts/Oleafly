@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
+import { lazy, Suspense, useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import workflowRules from "../../../crates/oleafly-agent/src/workflow.md?raw";
 import { useTranslation } from "react-i18next";
@@ -181,6 +181,7 @@ import {
   canApproveWordTurn,
   endChatRun,
   isCurrentWordChat,
+  isWordApprovalPresented,
   revokeWordTurnApproval,
   subscribeChatRun,
   switchToSingleStepWordApproval,
@@ -1136,6 +1137,7 @@ export function ChatCore() {
   const [quotaWarning, setQuotaWarning] = useState(false);
   const [saveFailedWarning, setSaveFailedWarning] = useState(false);
   const [pendingApproval, setPendingApproval] = useState<RegisteredApproval | null>(null);
+  const wordApprovalPresented = useSyncExternalStore(subscribeChatRun, () => isWordApprovalPresented(pendingApproval));
   const [wordApproval, setWordApproval] = useState<string | null>(null);
   const [newChatSettings, setNewChatSettings] = useState<{
     effort?: EffortLevel;
@@ -4302,6 +4304,7 @@ ${sandboxedCustom}`;
                     onApprove={() => pendingApproval.resolve(true)}
                     onReject={() => pendingApproval.resolve(false)}
                     onApproveWordTurn={pendingApproval.approveWordTurn}
+                    wordPresentation={wordApprovalPresented ? "link" : undefined}
                     onApproveProject={
                       pendingApproval.mode === "custom" && projectId
                         ? () => {

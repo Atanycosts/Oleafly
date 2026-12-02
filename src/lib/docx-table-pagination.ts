@@ -240,9 +240,11 @@ export function verifyDocxTablePagination(facts: DocxFormatFacts, changes: reado
     const row = object && elementAt(root, object.path);
     const direct = child(child(row, "trPr"), change.flag);
     const property = change.flag === "tblHeader" ? "isHeader" : "cantSplit";
-    const confirmed = isWord(row, "tr") && !!direct && fields(object?.properties.row)?.[property] === true;
+    const value = isWord(row, "tr") ? fields(object?.properties.row)?.[property] : undefined;
+    const actual = typeof value === "boolean" ? value : undefined;
+    const confirmed = actual === true && !!direct;
     const anchor = anchors.get(rowKey);
-    return { change, id: object?.object_id ?? `table-${change.tableNumber}-row-${change.row}`, confirmed, text: anchor?.text?.trim().slice(0, 80),
+    return { change, id: object?.object_id ?? `table-${change.tableNumber}-row-${change.row}`, confirmed, actual, text: anchor?.text?.trim().slice(0, 80),
       paraId: anchor && facts.addressableParagraphIds.get(anchor.object_id) };
   });
 }

@@ -28,9 +28,23 @@ export interface ActiveChatRun {
 
 let active: ActiveChatRun | null = null;
 const listeners = new Set<() => void>();
+const presentedWordApprovals = new WeakSet<RegisteredApproval>();
 
 function emit() {
   for (const fn of [...listeners]) fn();
+}
+
+export function presentWordApproval(approval: RegisteredApproval): () => void {
+  presentedWordApprovals.add(approval);
+  emit();
+  return () => {
+    presentedWordApprovals.delete(approval);
+    emit();
+  };
+}
+
+export function isWordApprovalPresented(approval: RegisteredApproval | null): boolean {
+  return approval !== null && presentedWordApprovals.has(approval);
 }
 
 export function beginChatRun(controller: AbortController, projectId: string | null): ActiveChatRun {

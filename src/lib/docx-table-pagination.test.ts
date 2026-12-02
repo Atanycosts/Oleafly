@@ -194,10 +194,10 @@ describe("DOCX table pagination", () => {
     expect(savedXml).toMatch(/<w:tr><w:trPr><w:cantSplit\/><\/w:trPr><w:tc>/);
     expect(savedXml).toMatch(/<w:tblHeader\/><w:jc w:val="center"\/>/);
     expect(verifyDocxTablePagination(saved, changes)).toMatchObject([
-      { confirmed: true, text: "Properties" },
-      { confirmed: true, text: "Header" },
-      { confirmed: true, text: "Plain" },
-      { confirmed: true, text: "Retained" },
+      { confirmed: true, actual: true, text: "Properties" },
+      { confirmed: true, actual: true, text: "Header" },
+      { confirmed: true, actual: true, text: "Plain" },
+      { confirmed: true, actual: true, text: "Retained" },
     ]);
     expect(verifyDocxTablePagination(saved, [{ ...firstChange, tableNumber: 99 }])).toMatchObject([
       { confirmed: false, id: "table-99-row-1" },

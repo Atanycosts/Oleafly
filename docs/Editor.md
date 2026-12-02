@@ -123,29 +123,29 @@ in memory. The project file is a read-only source.
 
 The shared editing toolbar exposes Word's native undo/redo, emphasis, font,
 size, paragraph alignment and **Equations** (`Σ`) for the editable working copy.
-Original, candidate and PDF views do not show editing controls; switching views
-keeps the working session and its history. The document action row below it keeps
-**Save** and **Check format** first, with **Format with Agent** when a template
-is available. Secondary actions live under **More** (`…`): **Download DOCX**,
-**Preview PDF**, **Fonts**, **Task activity**, and **Versions**;
-**Journal checks** also appears when a journal version is selected. The
-annotation control sits beside the menu. **Fix fonts** appears when Oleafly can install or replace
-a missing font.
+The document action row keeps **Save**, **Check format**, and **Export** visible.
+**Format with Agent** is available when you choose a template. **More** (`…`)
+contains PDF preview, fonts, task activity, and versions. **Fix fonts** appears
+when Oleafly can install or replace a missing font.
 
-**Save** creates a new Workbench working-copy baseline. **Download DOCX** exports
-the bytes currently open in the editor to a separate file and does not create a
-version. The save shortcut (`Command-S` on macOS, `Ctrl-S` elsewhere) works
-while the Word surface is active. Closing prompts you to save only if there are
-unsaved changes. If a newer working-copy baseline exists,
-Oleafly refuses the save instead of overwriting it; download the edits, reopen
-the current version, and continue there. The original author path is never
-written.
+**Save** adds a saved version to the working copy. You can also use `Command-S`
+on macOS or `Ctrl-S` elsewhere. Closing prompts you when you have unsaved edits.
+If someone saved a newer version, export your current draft, then reopen the
+working copy. Your original Word file stays read only.
 
-**Versions** switches between the working copy, the version opened at the start
-of the session, and a stacked comparison. The earlier version is read only and
-uses its retained bytes; only the front paper accepts interaction, and changing
-the view preserves the editable session and its undo history. Saving advances
-the working baseline while the original stays fixed until the document is reopened.
+**Export → DOCX · Current draft** includes unsaved edits. **Export → PDF · Saved
+version** uses the last saved Word file and requires LibreOffice. Save first to
+export both formats from the same version. Choose a new filename for each export.
+**More → Preview PDF** opens the saved PDF in Oleafly. Layout can vary across
+LibreOffice, Word, and WPS.
+
+**More → Versions** lists saved versions with their time and action. Select a
+version to preview it beside your draft. The list identifies which parts of the
+Word file differ from the current saved version, such as the main document or
+headers and footers. Save any pending edits before choosing **Restore this
+version**. Restoring adds a new saved version, keeps the earlier versions and
+the selected template, and leaves previous checks in history. Choose **Check
+format** to check the restored version.
 
 Oleafly reuses an existing working copy for the same path and source. It follows
 a rename by content hash; when an external replacement finds the old draft or
@@ -170,41 +170,36 @@ working copy. To bring in a separate file, import it or export to a new filename
 This protects product write paths; it does not lock files against external apps
 or shell commands.
 
-In ordinary chat, choose **Apply** for one edit or **Auto-apply this turn** to
-allow text replacements and native equation edits for the rest of the turn in
-the visible draft.
+Review proposed text and equation edits beside the working copy. Text marks
+insertions and deletions. The equation review compares the current formula with
+a preview of the proposed LaTeX. Use **Review in Word** from the chat or the
+manuscript name on the approval to locate the passage.
+Choose **Apply** for one edit or **Auto-apply this turn** to allow text
+replacements and native equation edits for the rest of the turn in the visible
+draft. Applied edits are available through the document's Undo control.
 **Stop auto-apply** returns that turn to individual approvals. Closing or leaving
 the working copy, switching chats or editing modes, starting a save, or stopping
 the turn ends the authorization. It does not cover clearing text, adopting an
 imported equation's source, formatting, saving, exporting or checking a template.
-Click the manuscript name on an edit approval to locate its paragraph in Word.
 
 Before editing, the Agent can read the working paragraph's effective formatting
 and consult the bound template's styles. After saving, it can list the locations
 of fields, cross-references and captions to check in Word or WPS. This review
 reports stored results where available; it does not recalculate fields or numbering.
 
-The first manuscript import parses its retained bytes once. Reopening an
-unchanged mapped file uses verified project metadata and the current saved
-baseline without first reading the full manuscript catalog and history.
-
 A journal check starts with a manuscript and a Word template. Choose them in the
-Journal checks sidebar. In Word, **Check format** saves any changes and checks
-the draft in one step. If the saved draft and selected template already have a
-current result, **Check format** opens it. The Journal checks sidebar hides
-its duplicate button while that result is already open. If you edit the draft, the result is
-marked **Previous check (document updated)**. Choose **Check format** again to
-check the new draft. Results belong to the template version they checked.
-**Analyze with agent** prepares an editable review request from the saved check.
+Journal checks sidebar. In Word, **Check format** saves pending edits and opens
+the results beside the manuscript. It reopens an existing result when the saved
+version and template still match. Run it again after changing the draft or
+selecting another template. If the same template needs a fresh analysis,
+Oleafly continues automatically for a draft that has no assigned template.
+Otherwise, choose **Check with updated template** to use the refreshed version.
 
-The central Journal checks tab groups results by manuscript object and format
-action: headings by level, body text by paragraph within an action, tables by
-table and area, and equations and figures by complete object. Kerning,
-pagination controls and layout have their own review groups. Open a group to see
-its locations, then select a location to compare what the manuscript has with
-what the template shows. Earlier checks open locations in the saved manuscript
-version they checked. This comparison does not independently check English word
-choice, spelling or punctuation.
+Open a format group, then select a location to compare the manuscript with the
+template and jump to the passage. The Journal checks tab keeps earlier results
+with the saved versions they checked. **Analyze with agent** prepares an editable
+request from the selected check. Review wording, spelling, and punctuation
+separately.
 
 Template facts are available before a manuscript is imported. Importing a Word
 template while the manuscript is open makes it available for formatting without
@@ -213,13 +208,15 @@ and use **Format with Agent** in Word, or ask the Research Assistant to match
 the selected template without changing content. For a supported older analysis,
 Oleafly refreshes it from the retained DOCX and reuses the refreshed version on
 later requests for that exact template. If the saved sources cannot support a
-refresh, recapture the template. Both formatting entry points start from a separate
-copy of the current draft. The review beside the manuscript groups confirmed
-changes by paragraph and format action, with the template example attached.
-It lists unconfirmed writes separately and uses the same expandable groups for
-remaining differences and coverage gaps. Where a location can be opened, it
-highlights the read-only candidate preview. The candidate preserves table structure,
-cell formatting and existing row settings. It can add missing keep-row-together
+refresh, import the template again. Both formatting entry points start from a separate
+copy of the current draft. Expand a change to compare the original value and the
+observed candidate value and see its basis, such as a template example.
+When a change is unconfirmed, the review shows the intended value and marks an
+unavailable result. The same groups show remaining differences and items that
+need a closer look. Open a location to compare it in the working copy and
+candidate preview.
+The candidate preserves table structure, cell formatting and existing row
+settings. It can add missing keep-row-together
 settings to short, simple body rows, and repeat a clearly marked header when
 comparable template tables agree. It groups these changes by table and area.
 Paper size and orientation, other section layout, table grid and cell properties,
@@ -228,18 +225,18 @@ formatting edits the main document; headers, footers, notes and comments remain
 read only in the candidate. Review page breaks in the target editor: even a
 local format change can move a table.
 
-**Adopt and save** verifies that text, equations, media bytes and other protected
-structure are unchanged, then saves a new working-copy version and binds the
-template version used by the candidate. Closing the document or quitting Oleafly
+**Adopt and save** applies the whole candidate with one confirmation. Oleafly
+verifies that text, equations, media bytes and other protected structure are
+unchanged, then saves a new version using the template shown in the review.
+Closing the document or quitting Oleafly
 keeps the pending review. Reopen the same working copy to continue without
-running the Agent again. Candidates are available in that review, not in the
-manuscript picker; they cannot become the working copy linked to a project.
-If the original file, working draft, saved version or
-template binding has changed, you can still inspect and download the candidate,
-but cannot adopt it over the changed draft. Download the adopted DOCX from
-Oleafly; no external Word or WPS round trip is required. The author file is
-never overwritten. Without a selected template, **Continue with Agent** instead
-prepares an editable request for the right-hand chat.
+running the Agent again.
+If the original file, working draft, saved version or template binding has
+changed, choose **Format current draft** to prepare a new candidate with the
+template shown in the review. The earlier candidate remains available to
+inspect and download while its review is open.
+Export the adopted DOCX as a separate file. Without a selected template,
+**Continue with Agent** opens an editable request in chat.
 
 Word and Journal checks look for unavailable fonts when you open a manuscript,
 select a template or run a check. In Word, **Fix fonts** installs available
@@ -265,8 +262,9 @@ math macros inside the DOCX, and reports a stale association if the generated eq
 changes outside that source workflow. Insertion uses the collapsed caret, or the paragraph
 end when no caret offset is available; display equations require an empty paragraph.
 Replacing imported or stale math requires adopting the supplied source. A changed document
-keeps the user's source draft and requires a refresh before writing. The LaTeX
-preview updates as you type; **Macros** is collapsed by default. A formula such
+keeps your formula draft and asks you to reload the selection before writing.
+While replacing a formula, the preview shows the current formula and updates
+the proposed formula as you type. Open **Macros** when needed. A formula such
 as `\hat{x}` saves as native Word math, not as an image or plain text.
 The change is undoable and saving is a separate action. Conversion
 losses are reported; algorithm figures, arbitrary TeX projects and tracked equation

@@ -8,7 +8,7 @@ import { DocxMaterialTools } from "./DocxMaterialTools";
 const editorFocusLabel = "Editor";
 
 function callbacks() {
-  return { onViewChange: vi.fn(), onAnnotateWhole: vi.fn(async () => {}), onAnnotateSelection: vi.fn(async () => {}) };
+  return { onViewChange: vi.fn(), onOpenVersions: vi.fn(), onAnnotateWhole: vi.fn(async () => {}), onAnnotateSelection: vi.fn(async () => {}) };
 }
 
 async function openMore() {

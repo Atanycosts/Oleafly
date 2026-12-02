@@ -240,6 +240,8 @@ vi.mock("@/store/acp-sessions", () => {
 });
 
 let ChatCore: typeof import("./ChatCore").ChatCore;
+let DocxEditApprovalPanel: typeof import("@/components/research/DocxEditApprovalPanel").DocxEditApprovalPanel;
+let usePendingDocxEditApproval: typeof import("@/components/research/DocxEditApprovalPanel").usePendingDocxEditApproval;
 let resetProviderConfigCache: typeof import("./provider-config").resetProviderConfigCache;
 let LATEX_ENGINE: typeof import("@/lib/document-engine").LATEX_ENGINE;
 let createAppQueryClient: typeof import("@/lib/query").createAppQueryClient;
@@ -272,6 +274,7 @@ beforeAll(async () => {
   vi.resetModules();
   await (await import("./acp/tests/ui-fixtures")).initTestI18n();
   ({ ChatCore } = await import("./ChatCore"));
+  ({ DocxEditApprovalPanel, usePendingDocxEditApproval } = await import("@/components/research/DocxEditApprovalPanel"));
   ({ resetProviderConfigCache } = await import("./provider-config"));
   ({ LATEX_ENGINE } = await import("@/lib/document-engine"));
   ({ createAppQueryClient } = await import("@/lib/query"));
@@ -537,7 +540,8 @@ async function renderWordChat() {
         execute: async (_input: unknown, signal?: AbortSignal) => {
           if (!confirmDocx) throw new Error("The Word confirmation callback is missing.");
           const approval = await confirmDocx({ tool, summary: "Edit the working copy",
-            docxTarget: { ...scope.target, paragraphRef: "p1", revision: 0 }, continuousEdit: true }, scope, signal);
+            docxTarget: { ...scope.target, paragraphRef: "p1", revision: 0 },
+            diff: { oldText: "The old result.", newText: "The new result." }, continuousEdit: true }, scope, signal);
           if (typeof approval === "function") approval();
           return { approved: !!approval };
         },
@@ -642,6 +646,36 @@ describe("ChatCore run recovery and approvals", () => {
     fireEvent.click(rendered.getByTestId("tool-confirm-reject"));
     await expect(later).resolves.toEqual({ approved: false });
     await completeRun(1, "No further changes.");
+  });
+
+  it("puts the pending edit in its Word panel and restores the Chat approval when it closes", async () => {
+    function WordPanel({ projectId, sessionId }: { projectId: string; sessionId: string }) {
+      const approval = usePendingDocxEditApproval(projectId, sessionId);
+      return approval && <DocxEditApprovalPanel approval={approval} />;
+    }
+
+    const { rendered, begin } = await renderWordChat();
+    const edit = await begin(0);
+    const pending = edit();
+    await rendered.findByTestId("tool-confirm-approve");
+
+    const other = render(<WordPanel projectId="project" sessionId="other-paper" />);
+    expect(within(other.container).queryByTestId("docx-edit-approval")).toBeNull();
+    other.rerender(<WordPanel projectId="other-project" sessionId="paper" />);
+    expect(within(other.container).queryByTestId("docx-edit-approval")).toBeNull();
+
+    const word = render(<WordPanel projectId="project" sessionId="paper" />);
+    const wordReview = within(word.container).getByTestId("docx-edit-approval");
+    expect(wordReview.querySelector("del")).toHaveTextContent("old");
+    expect(wordReview.querySelector("ins")).toHaveTextContent("new");
+    await within(rendered.container).findByTestId("tool-confirm-open-word-review");
+    expect(within(rendered.container).queryByTestId("tool-confirm-approve")).toBeNull();
+
+    word.unmount();
+    const fallback = await within(rendered.container).findByTestId("tool-confirm-approve");
+    fireEvent.click(fallback);
+    await expect(pending).resolves.toEqual({ approved: true });
+    await completeRun(0, "Revised.");
   });
 
   it("cannot approve a later Word edit by clicking an expired card's callback", async () => {

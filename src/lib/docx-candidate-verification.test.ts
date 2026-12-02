@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { candidateVerificationTargets, confirmedCandidateTargets } from "./docx-candidate-verification";
+import { candidateVerificationTargets, readCandidateTargetValues } from "./docx-candidate-verification";
+import type { DocxFindingVerdict } from "./docx-finding-review";
 import type { DocxFormatSemanticLocation } from "./docx-format-finding-identity";
 
 const part = "/word/document.xml";
@@ -8,7 +9,7 @@ const span = (objectId: string, start: number, end: number, ownerKey = "p0"): Do
 });
 const index = (...entries: DocxFormatSemanticLocation[]) => ({ byObjectId: new Map(entries.map((item) => [item.objectId, item])) });
 const target = { caseId: "original-case", propertyPath: "run.fontSizePt", expected: 12, location: span("original", 0, 10) };
-const finding = (objectId: string, verdict: "observed_match" | "cannot_determine" = "observed_match", observed = 12) => ({
+const finding = (objectId: string, verdict: DocxFindingVerdict = "observed_match", observed: number | null = 12) => ({
   object_id: objectId, property_path: target.propertyPath, verdict, observed,
 });
 
@@ -17,17 +18,23 @@ it("checks every part of a split run without relying on its old XML id", () => {
     span("first", 0, 4), span("second", 4, 10), span("next", 10, 13), span("unrelated", 0, 10, "p1"),
   ));
   expect(selected).toEqual([{ case_id: "original-case", property_path: "run.fontSizePt", object_ids: ["first", "second"] }]);
-  expect(confirmedCandidateTargets([target], selected, [finding("first"), finding("second")])).toEqual([true]);
-  expect(confirmedCandidateTargets([target], selected, [finding("first"), finding("second", "cannot_determine")])).toEqual([false]);
-  expect(confirmedCandidateTargets([target], selected, [finding("first"), finding("original")])).toEqual([false]);
-  expect(confirmedCandidateTargets([target], selected, [finding("first"), finding("second", "observed_match", 13)])).toEqual([false]);
+  expect(readCandidateTargetValues([target], selected, [finding("first"), finding("second")]))
+    .toEqual([{ confirmed: true, actual: 12 }]);
+  expect(readCandidateTargetValues([target], selected, [finding("first"), finding("second", "cannot_determine")]))
+    .toEqual([{ confirmed: false, actual: 12 }]);
+  expect(readCandidateTargetValues([target], selected, [finding("first"), finding("original")]))
+    .toEqual([{ confirmed: false }]);
+  expect(readCandidateTargetValues([target], selected, [finding("first"), finding("second", "cannot_determine", null)]))
+    .toEqual([{ confirmed: false }]);
+  expect(readCandidateTargetValues([target], selected, [finding("first"), finding("second", "observed_difference", 13)]))
+    .toEqual([{ confirmed: false, actual: [12, 13] }]);
 });
 
 it("does not confirm a detached, shortened or merged run", () => {
   for (const after of [index(), index(span("original", 0, 4)), index(span("original", 0, 11))]) {
     const selected = candidateVerificationTargets([target], after);
     expect(selected[0].object_ids).toEqual([]);
-    expect(confirmedCandidateTargets([target], selected, [finding("original")])).toEqual([false]);
+    expect(readCandidateTargetValues([target], selected, [finding("original")])).toEqual([{ confirmed: false }]);
   }
 });
 
@@ -38,6 +45,7 @@ it("uses the final paragraph identity when its XML path changes", () => {
   const selected = candidateVerificationTargets([edit], index(after));
   const record = { object_id: "new", property_path: edit.propertyPath, observed: "left", verdict: "observed_match" as const };
   expect(selected[0].object_ids).toEqual(["new"]);
-  expect(confirmedCandidateTargets([edit], selected, [record])).toEqual([true]);
-  expect(confirmedCandidateTargets([edit], selected, [{ ...record, property_path: "paragraph.keepLines" }])).toEqual([false]);
+  expect(readCandidateTargetValues([edit], selected, [record])).toEqual([{ confirmed: true, actual: "left" }]);
+  expect(readCandidateTargetValues([edit], selected, [{ ...record, property_path: "paragraph.keepLines" }]))
+    .toEqual([{ confirmed: false }]);
 });
