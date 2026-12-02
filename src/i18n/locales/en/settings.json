@@ -1904,13 +1904,13 @@
       "clients": {
         "title": "Connect your apps"
       },
-      "description": "Claude Desktop, Claude Code, Cursor, and other MCP clients can read, edit, and compile the open project, with your approval for every change.",
+      "description": "An MCP client can read, edit, and compile the open project under the approval policy below.",
       "enable": {
         "ariaLabel": "Enable MCP server",
         "description": "Listens only on this computer while Oleafly is open.",
         "label": "Enable MCP server"
       },
-      "footer": "The server only listens on this computer (127.0.0.1) and requires the token above. Under the first two policies, deleting files always asks for your confirmation in Oleafly. claude.ai in the browser cannot reach a local server. Use Claude Desktop instead.",
+      "footer": "Install the terminal command in Settings → General. Use its full path if your client cannot find oleafly.",
       "policy": {
         "ask": {
           "description": "Writes, renames, and deletes show an approval card in Oleafly with a diff before anything is applied.",
@@ -1934,7 +1934,7 @@
       },
       "readOnly": {
         "ariaLabel": "Read-only mode",
-        "description": "External apps can read and compile but never modify files.",
+        "description": "Allows reading and compilation. Disables Word editing, submission, and running new Word checks.",
         "label": "Read-only"
       },
       "status": {
@@ -1945,7 +1945,7 @@
       "token": {
         "copyUrl": "Copy URL",
         "enableToView": "Enable the server to view the token.",
-        "help": "Reveal or copy the bearer token, copy the server URL, or regenerate the token for connected MCP clients.",
+        "help": "Advanced HTTP connection. Send this token in the Authorization header when connecting directly to the copied URL.",
         "hide": "Hide",
         "label": "Bearer token",
         "regenerate": "Regenerate",

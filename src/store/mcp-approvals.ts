@@ -20,7 +20,7 @@ export interface PendingApproval {
 interface McpApprovalState {
   queue: PendingApproval[];
   sessionAutoApprove: boolean;
-  request(req: ToolApprovalRequest): Promise<boolean>;
+  request(req: ToolApprovalRequest, signal?: AbortSignal): Promise<boolean>;
   decide(id: number, approved: boolean): void;
   approveSession(id: number): void;
   setSessionAutoApprove(v: boolean): void;
@@ -33,13 +33,19 @@ const resolvers = new Map<number, (ok: boolean) => void>();
 export const useMcpApprovalStore = create<McpApprovalState>((set, get) => ({
   queue: [],
   sessionAutoApprove: false,
-  request(req) {
+  request(req, signal) {
+    if (signal?.aborted) return Promise.resolve(false);
     if (get().sessionAutoApprove && isAutoApprovable(req.tool)) {
       return Promise.resolve(true);
     }
     const id = nextId++;
     return new Promise<boolean>((resolve) => {
-      resolvers.set(id, resolve);
+      const cancel = () => get().decide(id, false);
+      signal?.addEventListener("abort", cancel, { once: true });
+      resolvers.set(id, (approved) => {
+        signal?.removeEventListener("abort", cancel);
+        resolve(approved);
+      });
       set((s) => ({ queue: [...s.queue, { id, req }] }));
     });
   },

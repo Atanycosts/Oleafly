@@ -5,6 +5,7 @@ import {
   createFigureTools,
   type ConfirmFn,
 } from "@/lib/ai-tools";
+import type { DocxToolsOptions } from "@oleafly/ai-tools";
 import {
   isSkillAvailable,
   loadSkills,
@@ -41,6 +42,7 @@ export type McpContent =
 export interface McpResult {
   content: McpContent[];
   isError?: boolean;
+  structuredContent?: { http_status: number; workbench: Record<string, unknown> };
 }
 
 type McpScalarArgument = string | number | boolean;
@@ -48,10 +50,10 @@ type McpScalarArgument = string | number | boolean;
 export interface McpToolEntry {
   description: string;
   inputSchema: unknown;
-  execute: (input: Record<string, unknown>) => Promise<unknown>;
+  execute: (input: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
 }
 
-const MUTATING_TOOLS = new Set([
+const MUTATING_WORD_TOOLS = [
   "reveal_docx_working_copy",
   "prepare_docx_fonts",
   "export_docx_document",
@@ -64,6 +66,10 @@ const MUTATING_TOOLS = new Set([
   "import_docx_template_styles",
   "save_docx_document",
   "check_docx_template",
+] as const;
+
+const MUTATING_TOOLS = new Set<string>([
+  ...MUTATING_WORD_TOOLS,
   "write_file",
   "replace_in_file",
   "create_file",
@@ -451,6 +457,7 @@ function gateFigureTools(tools: Record<string, McpToolEntry>): Record<string, Mc
 
 export function buildMcpToolRegistry(opts: {
   confirm: ConfirmFn;
+  confirmDocx?: DocxToolsOptions["confirmDocx"];
   readOnly: boolean;
   onImage: (dataUrl: string) => void;
   mutationAllowed?: () => boolean;
@@ -458,6 +465,7 @@ export function buildMcpToolRegistry(opts: {
   const all: Record<string, McpToolEntry> = {
     ...(createOleaflyTools({
       confirm: opts.confirm,
+      confirmDocx: opts.confirmDocx,
       onImage: opts.onImage,
       mutationAllowed: opts.mutationAllowed,
     }) as Record<string, McpToolEntry>),
@@ -472,6 +480,16 @@ export function buildMcpToolRegistry(opts: {
     ...createMcpOnlyTools(opts.confirm, opts.mutationAllowed ?? (() => true)),
     ...(createResearchTaskAiTools({ confirm: opts.confirm }) as Record<string, McpToolEntry>),
   };
+  for (const name of MUTATING_WORD_TOOLS) {
+    const tool = all[name];
+    if (!tool) continue;
+    const schema = rawSchemaOf(tool.inputSchema) as JsonSchema;
+    if (schema.properties?.session_id) {
+      all[name] = { ...tool, inputSchema: {
+        ...schema, required: [...new Set([...(schema.required ?? []), "session_id"])],
+      } };
+    }
+  }
   if (opts.readOnly) {
     for (const name of MUTATING_TOOLS) delete all[name];
   }
@@ -489,6 +507,7 @@ const bridgeCalls = {
   generation: 0,
   activeGeneration: null as number | null,
   activeKey: null as string | null,
+  activeWordCall: null as AbortController | null,
   admittedKeys: new Set<string>(),
   cancelledKeys: new Set<string>(),
   nativeActivityLogs: new Map<string, number>(),
@@ -531,7 +550,7 @@ function cancelNativeActivityLogs(epoch?: number): void {
 const confirm: ConfirmFn = async (req) => {
   const generation = bridgeCalls.activeGeneration;
   const callKey = bridgeCalls.activeKey;
-  const approved = await useMcpApprovalStore.getState().request(req);
+  const approved = await useMcpApprovalStore.getState().request(req, bridgeCalls.activeWordCall?.signal);
   return (
     approved &&
     generation !== null &&
@@ -547,12 +566,14 @@ function mutationAllowed(): boolean {
     bridgeCalls.activeGeneration !== null &&
     bridgeCalls.activeGeneration === bridgeCalls.generation &&
     bridgeCalls.activeKey !== null &&
-    !bridgeCalls.cancelledKeys.has(bridgeCalls.activeKey)
+    !bridgeCalls.cancelledKeys.has(bridgeCalls.activeKey) &&
+    !bridgeCalls.activeWordCall?.signal.aborted
   );
 }
 
 function invalidateMcpBridgeCalls(preserveRegistry: boolean): void {
   bridgeCalls.generation += 1;
+  bridgeCalls.activeWordCall?.abort();
   bridgeCalls.activeGeneration = null;
   bridgeCalls.activeKey = null;
   bridgeCalls.cancelledKeys.clear();
@@ -634,8 +655,19 @@ async function buildRegistry(generation: number, session: number | null): Promis
   const cfg = await getConfig();
   primeResearchTasksFlag(cfg);
   if (!bridgeSessionIsCurrent(generation, session)) return;
+  const request = confirmForPolicy(cfg.mcp_approval_policy, confirm);
   const nextRegistry = buildMcpToolRegistry({
-    confirm: confirmForPolicy(cfg.mcp_approval_policy, confirm),
+    confirm: request,
+    confirmDocx: async (req, scope, signal) => {
+      const current = () => scope.isCurrent() &&
+        (req.docxTarget.revision === undefined || scope.revision() === req.docxTarget.revision);
+      if (!current() || signal?.aborted) return false;
+      const unsubscribe = scope.subscribe(() => {
+        if (!current()) bridgeCalls.activeWordCall?.abort();
+      });
+      try { return await confirm(req); }
+      finally { unsubscribe(); }
+    },
     readOnly: !!cfg.mcp_read_only,
     onImage: captureImage,
     mutationAllowed,
@@ -675,8 +707,7 @@ useResearchTasksFlagStore.subscribe((state, previous) => {
 
 type RuleRefusal = { readonly client: string; readonly summary: string };
 
-async function ruleRefusal(toolName: string): Promise<RuleRefusal | null> {
-  const projectId = useFilesStore.getState().projectId;
+async function ruleRefusal(toolName: string, projectId = useFilesStore.getState().projectId): Promise<RuleRefusal | null> {
   if (!projectId) return null;
   try {
     const rules = await approvalsList(projectId);
@@ -688,13 +719,17 @@ async function ruleRefusal(toolName: string): Promise<RuleRefusal | null> {
   }
 }
 
-async function handleCall(payload: {
+interface RendererCall {
   callId: number;
   epoch: number;
   rendererSession: number;
   name: string;
   arguments: Record<string, unknown>;
-}, generation: number): Promise<void> {
+  projectId?: string | null;
+  savedDocxApproval?: { title?: string; reason?: string; mode?: "rules" | "template" };
+}
+
+async function handleCall(payload: RendererCall, generation: number): Promise<void> {
   const callKey = toolCallKey(payload.rendererSession, payload.epoch, payload.callId);
   if (
     generation !== bridgeCalls.generation ||
@@ -711,6 +746,12 @@ async function handleCall(payload: {
   }
   bridgeCalls.activeGeneration = generation;
   bridgeCalls.activeKey = callKey;
+  const word = payload.name.includes("docx");
+  const wordCall = word ? new AbortController() : null;
+  bridgeCalls.activeWordCall = wordCall;
+  const stop = wordCall ? useFilesStore.subscribe((next) => {
+    if (next.projectId !== payload.projectId) wordCall.abort();
+  }) : undefined;
   const args = payload.arguments ?? {};
   const toolName = payload.name.slice(0, 128);
   const logId = useMcpActivityStore.getState().beginCall(toolName, args);
@@ -718,20 +759,37 @@ async function handleCall(payload: {
   let result: McpResult;
   let summary: string | undefined;
   try {
-    if (!tool) {
+    if (word && (!payload.projectId || payload.projectId !== useFilesStore.getState().projectId)) {
+      result = toMcpResult({ error: "The open project changed. Start a new Word request." }, []);
+    } else if (payload.savedDocxApproval) {
+      const { title, reason, mode } = payload.savedDocxApproval;
+      const approved = await confirm({
+        tool: payload.name,
+        docxTarget: { title },
+        summary: (reason ?? (mode === "template"
+          ? i18n.t(($) => $.ai.approval.savedWordTemplate)
+          : i18n.t(($) => $.ai.approval.savedWordRules))).slice(0, 1000),
+      });
+      const current = payload.projectId === useFilesStore.getState().projectId && !wordCall?.signal.aborted;
+      await mcpToolResult(payload.callId, { approved: approved && current }, payload.rendererSession).catch(() => {});
+      useMcpActivityStore.getState().endCall(logId, { ok: approved && current });
+      return;
+    } else if (!tool) {
       result = toMcpResult({ error: `tool not available: ${toolName}` }, []);
       summary = `tool not available: ${toolName}`;
     } else {
       bridgeCalls.pendingImages = [];
       bridgeCalls.pendingImageChars = 0;
       try {
-        let refusal = await ruleRefusal(payload.name);
+        let refusal = await ruleRefusal(payload.name, word ? payload.projectId : undefined);
         const validationError = refusal ? null : validateToolInput(rawSchemaOf(tool.inputSchema), args);
-        let raw = refusal
+        let raw = word && (payload.projectId !== useFilesStore.getState().projectId || wordCall?.signal.aborted)
+          ? { error: "The open project changed or the Word request ended. Start a new request." }
+          : refusal
           ? { error: refusal.client }
           : validationError
             ? { error: `Invalid tool arguments: ${validationError}` }
-            : await tool.execute(args);
+            : await tool.execute(args, wordCall?.signal);
         if (bridgeCalls.cancelledKeys.has(callKey)) {
           raw = { error: "MCP request was cancelled before the tool completed." };
           refusal = null;
@@ -739,6 +797,11 @@ async function handleCall(payload: {
           bridgeCalls.pendingImageChars = 0;
         }
         result = toMcpResult(raw, bridgeCalls.pendingImages);
+        if (payload.name === "save_docx_document" && result.isError && raw && typeof raw === "object" &&
+            "http_status" in raw && typeof raw.http_status === "number" &&
+            "workbench" in raw && raw.workbench && typeof raw.workbench === "object") {
+          result.structuredContent = { http_status: raw.http_status, workbench: raw.workbench as Record<string, unknown> };
+        }
         const textResult = result.content.find((part) => part.type === "text");
         summary = refusal?.summary ?? summarizeMcpResult(textResult?.text, result.isError);
       } catch (e) {
@@ -749,6 +812,8 @@ async function handleCall(payload: {
       bridgeCalls.pendingImageChars = 0;
     }
   } finally {
+    stop?.();
+    if (bridgeCalls.activeWordCall === wordCall) bridgeCalls.activeWordCall = null;
     if (bridgeCalls.activeGeneration === generation) bridgeCalls.activeGeneration = null;
     if (bridgeCalls.activeKey === callKey) bridgeCalls.activeKey = null;
   }
@@ -767,15 +832,9 @@ async function ensureMcpListeners(): Promise<void> {
       unlisteners.push(await listen<T>(name, handler));
     };
     try {
-      await install<{
-        callId: number;
-        epoch: number;
-        rendererSession: number;
-        name: string;
-        arguments: Record<string, unknown>;
-      }>("mcp:tool-call", (event) => {
+      await install<RendererCall>("mcp:tool-call", (event) => {
         if (event.payload.rendererSession !== rendererSession) return;
-        const generation = bridgeCalls.generation;
+    const generation = bridgeCalls.generation;
         if (!bridgeCalls.registryReady || bridgeCalls.queuedCalls >= MAX_QUEUED_CALLS) {
           void mcpToolResult(
             event.payload.callId,
@@ -822,11 +881,13 @@ async function ensureMcpListeners(): Promise<void> {
         if (!bridgeCalls.admittedKeys.has(callKey)) return;
         bridgeCalls.cancelledKeys.add(callKey);
         if (bridgeCalls.activeKey === callKey) {
+          const wordCall = bridgeCalls.activeWordCall;
+          wordCall?.abort();
           bridgeCalls.activeGeneration = null;
           bridgeCalls.activeKey = null;
           bridgeCalls.pendingImages = [];
           bridgeCalls.pendingImageChars = 0;
-          useMcpApprovalStore.getState().cancelAll();
+          if (!wordCall) useMcpApprovalStore.getState().cancelAll();
         }
       });
       await install<{ epoch: number }>("mcp:server-started", (event) => {
@@ -933,6 +994,7 @@ async function disconnectRendererSession(): Promise<void> {
   rendererRuntime.sessionReady = null;
   rendererRuntime.startupReady = null;
   stopRendererHeartbeat();
+  bridgeCalls.activeWordCall?.abort();
   await mcpEndRendererSession(session);
 }
 

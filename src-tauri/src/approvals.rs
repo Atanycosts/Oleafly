@@ -177,6 +177,7 @@ fn unknown_tools(approvals: &ApprovalsFile) -> Vec<UnknownTool> {
         .flat_map(|tools| tools.keys())
         .filter(|tool| {
             !KNOWN_TOOLS.contains(&tool.as_str())
+                && !oleafly_research::mcp::saved_docx::handles(tool)
                 && !RETIRED_TOOLS.contains(&tool.as_str())
                 && !tool.starts_with(MCP_TOOL_PREFIX)
         })

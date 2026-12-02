@@ -197,6 +197,13 @@ fn may_attach(app: &tauri::AppHandle, library_root: &Path) -> bool {
         && (cfg!(debug_assertions) || bundled_runtime(app, library_root).is_ok())
 }
 
+pub(crate) fn available(app: &tauri::AppHandle) -> bool {
+    journal_library_root().is_ok_and(|root| {
+        configured_runtime(app, &root).is_ok()
+            || (may_attach(app, &root) && root.join(".oleafly-workbench/instance.json").is_file())
+    })
+}
+
 async fn start(
     runtime: &Runtime,
     library_root: &Path,
@@ -516,6 +523,13 @@ async fn canonical_library_root(root: &Path) -> Result<PathBuf, String> {
         .await
         .map_err(|error| error.to_string())?;
     Ok(oleafly_core::plain_path(&canonical))
+}
+
+pub(crate) async fn active_connection(
+    app: &tauri::AppHandle,
+    state: &JournalWorkbenchState,
+) -> Result<WorkbenchConnection, String> {
+    Ok(ensure_started(app, state).await?.connection.clone())
 }
 
 #[tauri::command]

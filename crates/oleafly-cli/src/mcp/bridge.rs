@@ -323,7 +323,7 @@ pub async fn serve_bridge(
         confirmed_at: std::sync::Mutex::new(None),
     });
     let slots = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
-    let mut lines = super::server::StdinLines::new();
+    let mut lines = super::server::StdinLines::with_saved_docx();
     let mut tasks = tokio::task::JoinSet::new();
     while let Some(line) = lines.next().await {
         let message = match line {

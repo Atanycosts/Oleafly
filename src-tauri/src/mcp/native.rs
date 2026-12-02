@@ -45,7 +45,7 @@ const MUTATING: &[&str] = &[
 ];
 
 pub fn is_mutating(name: &str) -> bool {
-    MUTATING.contains(&name)
+    MUTATING.contains(&name) || oleafly_research::mcp::saved_docx::is_mutating(name)
 }
 
 pub fn handles(name: &str, _approval_policy: &str) -> bool {

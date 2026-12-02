@@ -94,48 +94,16 @@ function Snippet({
   );
 }
 
-function buildSnippets(url: string, bearer: string) {
-  const claudeCode = `claude mcp add --transport http oleafly ${url} --header "Authorization: Bearer ${bearer}"`;
-  const claudeDesktop = JSON.stringify(
-    {
-      mcpServers: {
-        oleafly: {
-          command: "npx",
-          args: [
-            "-y",
-            "mcp-remote@latest",
-            url,
-            "--header",
-            `Authorization: Bearer ${bearer}`,
-            "--transport",
-            "http-only",
-          ],
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const cursor = JSON.stringify(
-    {
-      mcpServers: {
-        oleafly: {
-          url,
-          headers: { Authorization: `Bearer ${bearer}` },
-        },
-      },
-    },
-    null,
-    2,
-  );
-  const grok = `[mcp_servers.oleafly]\nurl = "${url}"\nheaders = { Authorization = "Bearer ${bearer}" }`;
-  const codex = [
-    "[mcp_servers.oleafly]",
-    'command = "npx"',
-    `args = ["-y", "mcp-remote@latest", "${url}", "--header", "Authorization: Bearer ${bearer}", "--transport", "http-only"]`,
-  ].join("\n");
-  return { claudeCode, claudeDesktop, cursor, grok, codex };
-}
+const DESKTOP_MCP_ARGS = ["mcp", "--bridge", "always"];
+const DESKTOP_MCP_SHELL = `claude mcp add --transport stdio oleafly -- oleafly ${DESKTOP_MCP_ARGS.join(" ")}`;
+const DESKTOP_MCP_JSON = JSON.stringify({
+  mcpServers: { oleafly: { command: "oleafly", args: DESKTOP_MCP_ARGS } },
+}, null, 2);
+const DESKTOP_MCP_TOML = [
+  "[mcp_servers.oleafly]",
+  'command = "oleafly"',
+  `args = [${DESKTOP_MCP_ARGS.map((arg) => JSON.stringify(arg)).join(", ")}]`,
+].join("\n");
 
 export function McpSection() {
   const { t } = useTranslation(["common", "settings"]);
@@ -302,11 +270,6 @@ export function McpSection() {
   const url = status?.url ?? `http://127.0.0.1:${cfg?.mcp_port || 5323}/mcp`;
   const tokenMask = "XXXXXX";
   const shownToken = revealed && token ? token : tokenMask;
-  const tokenForDisplay = token ? shownToken : "<token>";
-  const tokenForCopy = token ?? "<token>";
-
-  const displaySnippets = buildSnippets(url, tokenForDisplay);
-  const copySnippets = buildSnippets(url, tokenForCopy);
 
   if (!cfg) {
     return (
@@ -519,8 +482,6 @@ export function McpSection() {
         onChange={(value) => void persistPolicy({ mcp_read_only: value })}
       />
 
-      {renderMcpTokenCard()}
-
       <div className="space-y-3">
         <h3 className="text-sm font-semibold">{t(($) => $.settings.mcp.section.clients.title)}</h3>
         <Tabs
@@ -563,40 +524,40 @@ export function McpSection() {
           <TabsContent value="claude-code">
             <Snippet
               title={CLIENT_NAMES["claude-code"]}
-              body={displaySnippets.claudeCode}
-              copyText={copySnippets.claudeCode}
+              body={DESKTOP_MCP_SHELL}
+              copyText={DESKTOP_MCP_SHELL}
               lang="shell"
             />
           </TabsContent>
           <TabsContent value="claude-desktop">
             <Snippet
               title={<ClientSnippetTitle client="claude-desktop" />}
-              body={displaySnippets.claudeDesktop}
-              copyText={copySnippets.claudeDesktop}
+              body={DESKTOP_MCP_JSON}
+              copyText={DESKTOP_MCP_JSON}
               lang="json"
             />
           </TabsContent>
           <TabsContent value="cursor">
             <Snippet
               title={<ClientSnippetTitle client="cursor" />}
-              body={displaySnippets.cursor}
-              copyText={copySnippets.cursor}
+              body={DESKTOP_MCP_JSON}
+              copyText={DESKTOP_MCP_JSON}
               lang="json"
             />
           </TabsContent>
           <TabsContent value="codex">
             <Snippet
               title={<ClientSnippetTitle client="codex" />}
-              body={displaySnippets.codex}
-              copyText={copySnippets.codex}
+              body={`${DESKTOP_MCP_TOML}\ntool_timeout_sec = 300`}
+              copyText={`${DESKTOP_MCP_TOML}\ntool_timeout_sec = 300`}
               lang="toml"
             />
           </TabsContent>
           <TabsContent value="grok">
             <Snippet
               title={<ClientSnippetTitle client="grok" />}
-              body={displaySnippets.grok}
-              copyText={copySnippets.grok}
+              body={DESKTOP_MCP_TOML}
+              copyText={DESKTOP_MCP_TOML}
               lang="toml"
             />
           </TabsContent>
@@ -606,6 +567,8 @@ export function McpSection() {
       <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
         {t(($) => $.settings.mcp.section.footer)}
       </p>
+
+      {renderMcpTokenCard()}
 
       {error && (
         <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">

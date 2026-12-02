@@ -149,12 +149,18 @@ pub async fn mcp_end_renderer_session(
 pub async fn mcp_register_tools(
     webview: tauri::Webview,
     app: AppHandle,
-    tools: Vec<ToolMeta>,
+    mut tools: Vec<ToolMeta>,
     renderer_session: u64,
 ) -> Result<(), String> {
     require_bridge_webview(&webview)?;
     if tools.is_empty() {
         return Err("MCP tool registration must contain at least one tool".into());
+    }
+    use oleafly_research::mcp::saved_docx;
+    tools.retain(|tool| !saved_docx::handles(&tool.name));
+    if crate::journal_workbench::available(&app) {
+        let read_only = crate::config::read_config().map_or(true, |cfg| cfg.mcp_read_only);
+        tools.extend(saved_docx::tool_definitions(read_only));
     }
     let state = app.state::<McpState>();
     let _lifecycle = state.lifecycle.lock().await;

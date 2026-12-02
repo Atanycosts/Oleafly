@@ -374,6 +374,12 @@ describe("McpSection server controls", () => {
       await waitFor(() =>
         expect(screen.getByTestId(testId)).toHaveAttribute("aria-selected", "true"),
       );
+      const snippet = screen.getByRole("tabpanel");
+      expect(snippet).toHaveTextContent("oleafly");
+      expect(snippet).toHaveTextContent("--bridge");
+      expect(snippet).toHaveTextContent("always");
+      expect(snippet).not.toHaveTextContent(RUNNING.url);
+      expect(snippet).not.toHaveTextContent("secret-token");
     }
     expect(screen.getByText(mcpCopy.footer)).toBeInTheDocument();
   });

@@ -1,7 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
+use oleafly_research::workbench;
 use serde_json::json;
 
 use super::CommandModule;
@@ -10,6 +11,7 @@ use crate::mcp::bridge;
 use crate::mcp::clients::{
     client_config_path, entry_for, snippet, write_entry, Client, ClientEnv, Scope,
 };
+use crate::mcp::server::{serve_headless, SavedDocxContext};
 use crate::mcp::tools::{ToolContext, ToolLimits};
 
 const PING_TIMEOUT: Duration = Duration::from_secs(1);
@@ -38,6 +40,15 @@ pub struct McpArgs {
     pub command: Option<McpSub>,
     #[arg(long, value_enum, default_value_t = BridgeMode::Auto, help = "Bridge to the Oleafly app: auto, always or never")]
     pub bridge: BridgeMode,
+    /// Serve saved Word tools from an independently running Workbench library
+    #[arg(long, value_name = "PATH", value_parser = path_arg)]
+    pub library_root: Option<PathBuf>,
+    /// Restrict saved Word tools to this Workbench manuscript ID
+    #[arg(long, value_name = "ID", requires = "library_root")]
+    pub workbench_project: Option<String>,
+    /// Allow read and export tools only
+    #[arg(long, requires = "library_root")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -90,12 +101,13 @@ impl CommandModule for Commands {
         match self {
             Self::Mcp(McpArgs {
                 command: Some(McpSub::Config(args)),
+                library_root: None,
                 ..
             }) => run_config(ctx, args),
-            Self::Mcp(McpArgs {
-                command: None,
-                bridge,
-            }) => run_server(ctx, bridge).await,
+            Self::Mcp(args) if args.command.is_some() => Err(CliError::usage(
+                "Use --library-root when running the MCP server, not mcp config.",
+            )),
+            Self::Mcp(args) => run_server(ctx, args).await,
         }
     }
 }
@@ -109,10 +121,43 @@ fn app_not_running() -> CliError {
     .hint("Turn it on in Settings › Integrations › Oleafly MCP.")
 }
 
-async fn run_server(ctx: &Context, mode: BridgeMode) -> Result<Outcome, CliError> {
+async fn run_server(ctx: &Context, args: McpArgs) -> Result<Outcome, CliError> {
     let data_root = ctx.data_root().map(std::path::Path::to_path_buf);
+    if let Some(library_root) = args.library_root {
+        if args.bridge == BridgeMode::Always {
+            return Err(CliError::usage(
+                "--library-root serves the selected library directly and conflicts with --bridge always.",
+            ));
+        }
+        crate::commands::workbench_cmd::require_independent_support()?;
+        let project_context = ctx
+            .project_explicit()
+            .then(|| headless_project(ctx.project(), data_root))
+            .transpose()?;
+        let connection = workbench::discover(&library_root)
+            .await
+            .map_err(|error| CliError::new(ErrorKind::InvalidInput, "workbench.connection", error))?
+            .ok_or_else(|| {
+                CliError::new(
+                    ErrorKind::MissingTool,
+                    "workbench.not_running",
+                    "No independently running Workbench is available for this library.",
+                )
+                .hint("Start it with oleafly workbench start --library-root <path>.")
+            })?;
+        serve_headless(
+            project_context,
+            Some(SavedDocxContext::new(
+                connection,
+                args.workbench_project.map(|id| vec![id]),
+                args.read_only,
+            )),
+        )
+        .await?;
+        return Ok(Outcome::printed());
+    }
     let target = data_root.as_deref().and_then(bridge::discover);
-    match mode {
+    match args.bridge {
         BridgeMode::Always => {
             let (Some(data_root), Some(target)) = (data_root.as_deref(), target) else {
                 return Err(app_not_running());
@@ -145,21 +190,24 @@ async fn run_server(ctx: &Context, mode: BridgeMode) -> Result<Outcome, CliError
         }
         BridgeMode::Never => {}
     }
-    let root = ctx.project().canonicalize().map_err(|error| {
+    serve_headless(Some(headless_project(ctx.project(), data_root)?), None).await?;
+    Ok(Outcome::printed())
+}
+
+fn headless_project(path: &Path, data_root: Option<PathBuf>) -> Result<ToolContext, CliError> {
+    let root = path.canonicalize().map_err(|error| {
         CliError::new(
             ErrorKind::InvalidInput,
             "project.invalid_input",
-            format!("{} can't be opened: {error}", ctx.project().display()),
+            format!("{} can't be opened: {error}", path.display()),
         )
     })?;
-    crate::mcp::server::serve_headless(ToolContext {
+    Ok(ToolContext {
         root,
         data_root,
         build_timeout: BUILD_TIMEOUT,
         limits: ToolLimits::default(),
     })
-    .await?;
-    Ok(Outcome::printed())
 }
 
 fn on_path(name: &str) -> bool {

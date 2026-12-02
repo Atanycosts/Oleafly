@@ -1,5 +1,6 @@
 mod files;
 pub mod protocol;
+pub mod saved_docx;
 mod stdio;
 mod tools;
 mod transport;

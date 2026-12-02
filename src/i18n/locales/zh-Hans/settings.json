@@ -1888,13 +1888,13 @@
       "clients": {
         "title": "连接你的应用"
       },
-      "description": "Claude Desktop、Claude Code、Cursor 及其他 MCP 客户端可以读取、编辑和编译当前打开的项目，每次更改都需经你批准。",
+      "description": "MCP 客户端可读取、编辑和编译当前打开的项目，操作权限由下方的批准策略决定。",
       "enable": {
         "ariaLabel": "启用 MCP 服务器",
         "description": "仅在 Oleafly 打开时监听本机。",
         "label": "启用 MCP 服务器"
       },
-      "footer": "服务器仅监听本机（127.0.0.1），并且需要上方的令牌。在前两种策略下，删除文件时 Oleafly 始终会请求你确认。浏览器中的 claude.ai 无法访问本地服务器，请改用 Claude Desktop。",
+      "footer": "在“设置 → 通用”安装终端命令。若客户端找不到 oleafly，请填写命令的完整路径。",
       "policy": {
         "ask": {
           "description": "写入、重命名和删除操作在应用前会在 Oleafly 中显示带有差异对比的批准卡片。",
@@ -1918,7 +1918,7 @@
       },
       "readOnly": {
         "ariaLabel": "只读模式",
-        "description": "外部应用可以读取和编译，但不能修改文件。",
+        "description": "允许读取和编译。关闭 Word 编辑、提交和新建 Word 检查。",
         "label": "只读"
       },
       "status": {
@@ -1929,7 +1929,7 @@
       "token": {
         "copyUrl": "复制 URL",
         "enableToView": "启用服务器后即可查看令牌。",
-        "help": "显示或复制 Bearer 令牌，复制服务器 URL，或为已连接的 MCP 客户端重新生成令牌。",
+        "help": "HTTP 高级连接。直接访问复制的 URL 时，请在 Authorization 请求头中发送此令牌。",
         "hide": "隐藏",
         "label": "Bearer 令牌",
         "regenerate": "重新生成",

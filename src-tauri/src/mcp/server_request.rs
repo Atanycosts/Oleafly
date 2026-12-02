@@ -7,6 +7,8 @@
 // genuinely oversized error elsewhere still gets caught.
 #![allow(clippy::result_large_err)]
 
+use oleafly_research::mcp::saved_docx;
+
 use super::{
     acquire_request_slot, admission_is_current, json, native_completion_is_reportable, oneshot,
     register_pending, renderer_session_is_fresh, rpc_error, rpc_result, rpc_tool_error, to_bytes,
@@ -396,18 +398,207 @@ async fn handle_forward_call(
             Ok(routed) => routed,
             Err(message) => return json_tool_error(id, message),
         };
+    if saved_docx::handles(&name) {
+        if saved_docx::is_mutating(&name) && route != ToolRoute::Renderer {
+            return json_tool_error(
+                id,
+                "This Word operation requires an active window and user approval.",
+            );
+        }
+        return handle_saved_docx_call(
+            app,
+            state,
+            (epoch, renderer_session),
+            id,
+            name,
+            arguments,
+            checked_project,
+        )
+        .await;
+    }
     match route {
         ToolRoute::Native => {
             run_native_call(app, state, epoch, id, name, arguments, checked_project).await
         }
         ToolRoute::Renderer => {
-            forward_to_renderer(app, state, epoch, renderer_session, id, name, arguments).await
+            let project_id = (name.contains("docx")).then_some(checked_project).flatten();
+            let reply = renderer_call(
+                app,
+                state,
+                epoch,
+                renderer_session,
+                &name,
+                json!({
+                    "arguments": arguments, "projectId": project_id,
+                }),
+            )
+            .await;
+            match reply {
+                Ok(reply) => pending_reply_response(id, reply),
+                Err(error) => json_rpc_error(id, &error),
+            }
         }
         ToolRoute::RejectNoRenderer => json_tool_error(
             id,
             "this tool requires an active Oleafly window and user approval",
         ),
     }
+}
+
+async fn handle_saved_docx_call(
+    app: &AppHandle,
+    state: &McpState,
+    admission: (u64, u64),
+    id: Value,
+    name: String,
+    arguments: Value,
+    project_id: Option<String>,
+) -> Response {
+    let (epoch, renderer_session) = admission;
+    let Some(project_id) = project_id else {
+        return json_tool_error(
+            id,
+            "Open the Oleafly project associated with the Word manuscript.",
+        );
+    };
+    let projects = tauri::async_runtime::spawn_blocking({
+        let project_id = project_id.clone();
+        move || saved_docx_project_ids(&project_id)
+    })
+    .await;
+    let projects = match projects {
+        Ok(Ok(projects)) => projects,
+        Ok(Err(error)) => return json_tool_error(id, &error),
+        Err(_) => {
+            return json_tool_error(id, "Could not read the open project's Word manuscripts.")
+        }
+    };
+    let mutating = saved_docx::is_mutating(&name);
+    let target = arguments["project_id"].as_str().map(str::to_owned);
+    let mut approval = mutating.then(|| {
+        json!({
+            "reason": arguments["reason"], "mode": arguments["mode"],
+        })
+    });
+    let operation = match saved_docx::prepare(
+        &name,
+        arguments,
+        saved_docx::Scope::Projects(&projects),
+        false,
+    ) {
+        Ok(operation) => operation,
+        Err(error) => return (StatusCode::OK, Json(error.rpc_result(id))).into_response(),
+    };
+    let workbench = app.state::<crate::journal_workbench::JournalWorkbenchState>();
+    let connection = match crate::journal_workbench::active_connection(app, &workbench).await {
+        Ok(connection) => connection,
+        Err(error) => return json_tool_error(id, &error),
+    };
+    let current = || async {
+        admission_is_current(
+            epoch,
+            state.epoch.load(Ordering::Acquire),
+            state.published_epoch.load(Ordering::Acquire),
+        ) && state.active_project.lock().await.as_deref() == Some(project_id.as_str())
+            && (!mutating || renderer_session_is_fresh(state, renderer_session))
+    };
+    let stale = "The MCP authorization or open project changed. Start a new Word request.";
+    if !current().await {
+        return json_tool_error(id, stale);
+    }
+    if let Some(approval) = approval.as_mut() {
+        let target = target
+            .as_deref()
+            .expect("validated saved Word write target");
+        let summary = match saved_docx::manuscript_project(&connection, target).await {
+            Ok(summary) => summary,
+            Err(error) => return (StatusCode::OK, Json(error.rpc_result(id))).into_response(),
+        };
+        approval["title"] = summary["name"].clone();
+        let reply = renderer_call(
+            app,
+            state,
+            epoch,
+            renderer_session,
+            &name,
+            json!({
+                "arguments": {}, "projectId": project_id, "savedDocxApproval": approval,
+            }),
+        )
+        .await;
+        match reply {
+            Ok(Ok(Ok(PendingReply::Result(result)))) if result["approved"] == true => {}
+            Ok(Ok(Ok(PendingReply::Result(_)))) => {
+                return json_tool_error(id, "The Word operation was declined or cancelled.")
+            }
+            Ok(reply) => return pending_reply_response(id, reply),
+            Err(error) => return json_rpc_error(id, &error),
+        }
+    }
+    let mut activity = NativeActivity::start(app, state, epoch, &name);
+    let result = operation
+        .execute_guarded(&connection, async {
+            let project_id = project_id.clone();
+            let target = target.expect("validated saved Word write target");
+            let name = name.clone();
+            tokio::task::spawn_blocking(move || {
+                if crate::config::read_config()?.mcp_read_only {
+                    return Err("tool disabled by read-only mode".to_owned());
+                }
+                if denied_by_rules(
+                    crate::paths::oleafly_root().ok().as_deref(),
+                    &project_id,
+                    &name,
+                ) {
+                    return Err(DENIED_BY_RULES.to_owned());
+                }
+                if let Some(error) =
+                    linked_exposure_refusal(crate::trust::mcp_exposure(&project_id), &name)
+                {
+                    return Err(error.to_owned());
+                }
+                if !saved_docx_project_ids(&project_id)?.contains(&target) {
+                    return Err("The Word manuscript is outside the open project.".to_owned());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+            current()
+                .await
+                .then_some(())
+                .ok_or_else(|| stale.to_owned())
+        })
+        .await;
+    let committed = result
+        .as_ref()
+        .is_ok_and(|outcome| outcome.journal_committed);
+    if committed {
+        workbench.wake_reconciliation();
+    }
+    let reportable = committed || current().await;
+    activity.finish(result.is_ok() && reportable, !reportable);
+    if !reportable {
+        return json_tool_error(id, stale);
+    }
+    let response = match result {
+        Ok(outcome) => saved_docx::success_rpc_result(id, &name, outcome.value),
+        Err(error) => error.rpc_result(id),
+    };
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+fn saved_docx_project_ids(project_id: &str) -> Result<Vec<String>, String> {
+    let workspace = crate::research_workspace::roots::get_workspace(project_id)?;
+    let mut projects: Vec<_> = workspace
+        .word_documents
+        .into_iter()
+        .map(|link| link.workbench_project_id)
+        .chain(workspace.journal_project_id)
+        .collect();
+    projects.sort_unstable();
+    projects.dedup();
+    Ok(projects)
 }
 
 async fn run_native_call(
@@ -478,32 +669,29 @@ fn native_call_response(
     }
 }
 
-async fn forward_to_renderer(
+type RendererReply =
+    Result<Result<PendingReply, oneshot::error::RecvError>, tokio::time::error::Elapsed>;
+
+async fn renderer_call(
     app: &AppHandle,
     state: &McpState,
     epoch: u64,
     renderer_session: u64,
-    id: Value,
-    name: String,
-    arguments: Value,
-) -> Response {
+    name: &str,
+    mut payload: Value,
+) -> Result<RendererReply, String> {
     let cancellation_app = app.clone();
     let registration = register_pending(
         state,
         epoch,
         renderer_session,
         |call_id| {
-            app.emit(
-                "mcp:tool-call",
-                json!({
-                    "callId": call_id,
-                    "epoch": epoch,
-                    "rendererSession": renderer_session,
-                    "name": name,
-                    "arguments": arguments,
-                }),
-            )
-            .map_err(|_| "app bridge unavailable".to_string())
+            payload["callId"] = json!(call_id);
+            payload["epoch"] = json!(epoch);
+            payload["rendererSession"] = json!(renderer_session);
+            payload["name"] = json!(name);
+            app.emit("mcp:tool-call", payload)
+                .map_err(|_| "app bridge unavailable".to_string())
         },
         Some(Box::new(move |call_id, epoch, reason| {
             let _ = cancellation_app.emit(
@@ -512,21 +700,15 @@ async fn forward_to_renderer(
             );
         })),
     );
-    let (receiver, mut registration) = match registration {
-        Ok(registration) => registration,
-        Err(error) => return json_rpc_error(id, &error),
-    };
+    let (receiver, mut registration) = registration?;
     let reply = tokio::time::timeout(CALL_TIMEOUT, receiver).await;
     if reply.is_err() {
         registration.mark_timed_out();
     }
-    pending_reply_response(id, reply)
+    Ok(reply)
 }
 
-fn pending_reply_response(
-    id: Value,
-    reply: Result<Result<PendingReply, oneshot::error::RecvError>, tokio::time::error::Elapsed>,
-) -> Response {
+fn pending_reply_response(id: Value, reply: RendererReply) -> Response {
     match reply {
         Ok(Ok(PendingReply::Result(result))) => {
             (StatusCode::OK, Json(rpc_result(id, result))).into_response()
