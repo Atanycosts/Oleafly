@@ -1,6 +1,6 @@
 # S1 implementation and acceptance status
 
-Status date: 2026-12-02
+Status date: 2026-12-03
 
 This document records the Workbench-domain slice only. Current cross-system entry points are
 the [Oleafly integration guide](../../../docs/research-workbench-integration.md),
@@ -167,41 +167,44 @@ renderer after a saved baseline is available through the native bridge, and the 
 resulting PDF as a derived render. The service does not own the live editing session. Current contracts remain in
 [`world-contract.json`](../contracts/journals/world-contract.json).
 
-The same date adds the backend foundation for post-save rendering. `POST /api/render-baseline`
-requires an exact retained baseline, an absolute LibreOffice executable and an explicit reason.
-The service selects its own profile parent below the Workbench library's `var/libreoffice-profile`
-and creates a private temporary profile for each conversion; HTTP callers cannot select a profile
-path. The native application supplies its download and exact-resolved font-cache roots through
-`OLEAFLY_FONT_DIRS`; HTTP and MCP callers do not choose font directories. Each render stages
-current TTF/OTF bytes into that private profile's `user/fonts` directory, deduplicates identical
-bytes by SHA-256, verifies available source receipts and refuses reparse-point roots, files and
-receipts. It identifies the executable as LibreOffice, reads only the baseline artifact into a
-disposable project-local directory, runs headless PDF conversion, and checks the output page count
-before committing the PDF and render record through the existing project transaction. The manifest
-records the LibreOffice version, executable hash/path, private profile path, source/PDF identities
-and render times as `derived_render` evidence under the method in the
-[render contract](../contracts/s1/render-bundle.json). Its `supplied_fonts` records the cache bytes copied by hash;
-`pdf_font_names` records names actually observed in the PDF. They are separate observations and
-do not establish that the PDF embedded the same complete bytes or version used by the live editor.
-The derived-render response also identifies the current font-cache content set, while each render
-retains the identity of the bytes actually supplied to it. Comparing those identities after a
-service restart prevents a PDF rendered against an older cache from being presented as current.
-Older records without that identity remain readable and are not treated as current-cache matches.
-The current method also invalidates earlier records that predate native system-font staging.
-The application retains exact resolved system faces and waits for font resolution before
-requesting a saved PDF. This gives the isolated renderer the same supplied Latin font bytes;
-PDF font names and embedded subset versions remain separate observations.
-`GET /api/derived-renders` lists those records for an explicit project baseline without mixing
-them into historical page bundles. The renderer deliberately keeps page images and page mapping
-absent and does not add the PDF to the interactive historical page-bundle list. A missing or
-non-LibreOffice capability returns `renderer_unavailable`; no WPS or other renderer is tried. The
-saved-version panel supplies the explicit renderer path and invokes this route automatically after
-a saved baseline. Focused fake-runner coverage verifies retained-source conversion, private font
-staging, PDF font-name persistence, PDF registration, listing, capability failure, unreadable
-output and HTTP routing. The derived bundle contract is
-[`s1-render-bundle-1.2.0`](../contracts/s1/render-bundle.json); only the pre-existing page-bundle
-`1.1.0` remains readable as historical evidence. The cache identity is a response fact and adds no
-HTTP request path fields; the HTTP contract at that time was `journal-http-1.10.0`.
+`POST /api/render-baseline` takes an exact saved baseline and an installed stable LibreOffice
+executable. Workbench creates a temporary profile below its library and stages the application
+fonts selected for that DOCX. It checks the PDF page count and supported layout facts before
+committing the output and its rendering record. Reuse requires the exact saved baseline and the
+same render profile. The profile covers the stable LibreOffice build, executable or adjacent
+native program, conversion method and style settings, and scoped application faces staged for
+the document. Older bundles remain readable by exact ID. Use **Regenerate PDF preview** after
+changing an installed system font.
+
+`POST /api/render-trial` runs the same layout checks on candidate bytes while the selected
+baseline remains current. It returns the trial manifest and discards the temporary DOCX and PDF.
+Derived PDF records and independently reviewed physical page mappings retain their distinct
+roles. See the [render contract](../contracts/s1/render-bundle.json).
+
+The current layout report returns only confirmed actionable findings. It covers split table
+rows, missing repeated headers, table overflow, section and page header/footer mismatches,
+and missing or overflowing text in supported containers, including grouped text boxes when
+the group is proven and overlapping fixed-spacing text. It does not inventory coverage,
+floating-object position or overlap, page parity, or other per-object observations. A simple
+repeat header needs a unique match in the rendered continuation page. The candidate tries row
+and header repairs separately and rechecks the retained bytes against the same render profile.
+
+Publication review returns finding locations and issue types without field or count details.
+Hidden text and hidden styles share one issue. DOCX revisions produce the revision warning.
+The PDF review reports annotations or recognizable deleted-revision text that are actually
+present. It does not emit a separate `pdf_revisions_unverified` finding. A review that cannot
+complete remains an explicit failure. Missing or clipped text blocks PDF export for review,
+and the optional anonymous-submission author check remains available. The
+[multi-journal runner](../../../e2e/README.md#journal-template-acceptance) records per-case
+source, candidate and integrity evidence without a coverage or status matrix.
+
+In the 2026-12-02 historical run, the IJARBAS working copy and IJEM template used stable
+LibreOffice 26.8.2.2. The render review located two split rows and verified that adding two local
+row flags kept both rows whole. The 27-page adopted result still showed three table overflows and
+three missing continuation headers. Two floating body containers remained unverified at that time. A separate
+native run verified that preview and export used the same saved PDF bundle. The Workbench suite
+passed 1,323 tests with 37 platform and tool skips. The private evidence includes the before and
+after files and the HTTP receipts for trial, adoption replay and stale writes.
 
 The earlier Chinese macOS native run `run-XJihrW` passed extraction of four exact families
 from two official Microsoft packages, same-session font use, unchanged-DOCX saving and PDF

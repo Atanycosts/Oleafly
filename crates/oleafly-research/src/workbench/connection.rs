@@ -13,7 +13,7 @@ use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const HTTP_CONTRACT_VERSION: &str = "journal-http-1.21.0";
+pub const HTTP_CONTRACT_VERSION: &str = "journal-http-1.23.0";
 pub const JOURNAL_COMMIT_HEADER: &str = "X-RFW-Journal-Commit";
 pub const WORKBENCH_PYTHON_MODULE: &str = "research_file_workbench.workbench.launcher";
 const INSTANCE_PROTOCOL: &str = "oleafly-workbench-instance-1";

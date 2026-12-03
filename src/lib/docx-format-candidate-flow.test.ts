@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { AgentToolOutput, AgentToolRequest } from "@/lib/agent-backend";
 import type { DocxFormatFacts, DocxFormatSnapshotV1 } from "@/lib/docx-format";
 import type { DocxFindingGroup } from "@/lib/docx-finding-review";
+import type { DocxRender, DocxRenderLayout, DocxRenderRow, DocxRenderTable } from "@/lib/docx-render";
 import type { DocxTablePaginationChange } from "@/lib/docx-table-pagination";
 import type { DocxSource } from "@/lib/docx-workbench";
 import type { JournalProject, JournalWorld } from "@/lib/journal-workbench";
@@ -19,12 +20,17 @@ const api = vi.hoisted(() => ({
   check: vi.fn(),
   createCandidate: vi.fn(),
   saveCandidate: vi.fn(),
+  validateCandidate: vi.fn(),
   apply: vi.fn(),
   agent: vi.fn(),
   openFacts: vi.fn(),
   journalRequest: vi.fn(),
-  planPagination: vi.fn(),
+  planHeaders: vi.fn(),
+  planRepair: vi.fn(),
   verifyPagination: vi.fn(),
+  findRenderer: vi.fn(),
+  render: vi.fn(),
+  trial: vi.fn(),
 }));
 
 vi.mock("@/lib/docx-template-client", () => ({
@@ -36,6 +42,7 @@ vi.mock("@/lib/docx-template-client", () => ({
 vi.mock("@/lib/docx-format-candidate", () => ({
   createDocxFormatCandidateCopy: api.createCandidate,
   saveDocxFormatCandidateCopy: api.saveCandidate,
+  validateDocxFormatCandidateBytes: api.validateCandidate,
 }));
 vi.mock("@/lib/docx-format-candidate-executor", () => ({
   applyDocxFormatCandidates: api.apply,
@@ -47,8 +54,15 @@ vi.mock("@/lib/docx-format", () => ({
   openDocxFormatFacts: api.openFacts,
 }));
 vi.mock("@/lib/docx-table-pagination", () => ({
-  planDocxTablePagination: api.planPagination,
+  planRenderedDocxHeaderRepairs: api.planHeaders,
+  planRenderedDocxRowRepairs: api.planRepair,
   verifyDocxTablePagination: api.verifyPagination,
+}));
+vi.mock("@/lib/docx-render", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/docx-render")>(),
+  findDocxRenderer: api.findRenderer,
+  ensureDocxRender: api.render,
+  renderDocxTrial: api.trial,
 }));
 vi.mock("@/lib/journal-workbench", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/journal-workbench")>(),
@@ -171,6 +185,9 @@ beforeEach(() => {
   api.reference.mockResolvedValue(snapshotReference);
   api.createCandidate.mockResolvedValue(candidateProject);
   api.openFacts.mockResolvedValue(facts);
+  api.findRenderer.mockResolvedValue(null);
+  api.planRepair.mockReturnValue([]);
+  api.planHeaders.mockReturnValue([]);
 });
 
 it.each([
@@ -224,6 +241,139 @@ it.each([
     },
   });
   expect(result.unresolvedGroupCount).toBe(0);
+  expect(result.layout).toEqual({ issue: "renderer_unavailable" });
+});
+
+const repairedSha = "2".repeat(64);
+const repairedBytes = Uint8Array.from([4, 5, 6]);
+const repairTarget: DocxRenderRow = { part: "/word/document.xml", path: [0, 0, 4, 20], table: 2, row: 19 };
+const split = {
+  code: "table_row_split", severity: "warning", reason: "The row is split.", pages: [19, 20],
+  object_id: "/word/document.xml#0.0.4.20", table: 2, row: 19, repair: repairTarget,
+} as const;
+const referenceRow = { ...repairTarget, row: 18, path: [0, 0, 4, 19], pages: [19] };
+const contentFingerprint = { text_sha256: "3".repeat(64), images_sha256: "4".repeat(64) };
+function layoutFor(pages: number[], findings: DocxRenderLayout["findings"] = []): Required<DocxRenderLayout> {
+  return {
+    method_version: "docx-render-layout-1.5.0",
+    rows: [{ ...repairTarget, pages }, referenceRow], tables: [], findings, content_fingerprint: { ...contentFingerprint },
+  };
+}
+function renderFor<Layout extends DocxRenderLayout>(check: CandidateJournalCheck, layout: Layout) {
+  return {
+    baseline_id: check.baseline_id, bundle_id: `render-for-${check.check_id}`, registered_at: "2026-12-02T00:00:00Z",
+    manifest: {
+      source_sha256: check.source_sha256, pdf_sha256: "5".repeat(64), page_count: 27, render_profile_id: "profile-stable",
+      render_record: {
+        renderer_engine: "LibreOffice", renderer_version: "LibreOffice 26.8", renderer_path: "/usr/bin/soffice",
+        renderer_sha256: "6".repeat(64), renderer_artifact_sha256: "7".repeat(64),
+        report_version: "libreoffice-headless-1.3.0", font_cache_sha256: "8".repeat(64),
+      },
+      layout,
+    },
+  } satisfies DocxRender;
+}
+
+function mockRowRepair() {
+  const initialCheck = candidateCheck("input-check", 0);
+  const repaired = { ...candidateProject, baseline_id: "repaired" };
+  const restored = { ...candidateProject, baseline_id: "restored" };
+  const finalCheck = { ...candidateCheck("repaired-check", 0), baseline_id: repaired.baseline_id, source_sha256: repairedSha };
+  const restoredCheck = { ...candidateCheck("restored-check", 0), baseline_id: restored.baseline_id };
+  const change = {
+    rowId: "row-in-editor", tableNumber: 2, row: 19, flag: "cantSplit", property: "row.cantSplit", basis: "rendered_split",
+  } as const;
+  const base = renderFor(initialCheck, layoutFor([19, 20], [{ ...split, pages: [19, 20] }]));
+  const verified = renderFor(finalCheck, layoutFor([20]));
+  const after = { ...verified, baseline_id: initialCheck.baseline_id };
+  api.findRenderer.mockResolvedValue("/usr/bin/soffice");
+  api.render.mockResolvedValueOnce(base).mockResolvedValueOnce(verified).mockResolvedValue(renderFor(restoredCheck, base.manifest.layout));
+  api.planRepair.mockReturnValue([{ target: repairTarget, change }]);
+  api.apply.mockResolvedValue({ candidateBytes: repairedBytes, appliedCandidateIds: [], appliedTablePagination: [change], plan: { readyCandidates: [] } });
+  api.validateCandidate.mockResolvedValue({ status: "accepted", candidateSha256: repairedSha });
+  api.trial.mockResolvedValue(after);
+  api.openFacts.mockResolvedValueOnce(facts).mockResolvedValueOnce({ ...facts, snapshot: { ...snapshot, source_sha256: repairedSha } }).mockResolvedValue(facts);
+  api.record.mockResolvedValueOnce(snapshotReference).mockResolvedValueOnce({ ...snapshotReference, baseline_id: repaired.baseline_id, source_sha256: repairedSha })
+    .mockResolvedValue({ ...snapshotReference, baseline_id: restored.baseline_id });
+  api.check.mockResolvedValueOnce(initialCheck).mockResolvedValueOnce(finalCheck).mockResolvedValue(restoredCheck);
+  api.saveCandidate.mockResolvedValueOnce(repaired).mockResolvedValueOnce(restored);
+  api.verifyPagination.mockReturnValue([{ change, confirmed: true, actual: true, id: "row-after-save", paraId: "row-one" }]);
+  return { initialCheck, finalCheck, restoredCheck, base, verified, after, change };
+}
+
+function prepareRowRepair() {
+  return prepareDocxFormatCandidate({ captured, name: "Pagination", onPrepared: vi.fn(), execution: "chat-tool", signal: new AbortController().signal });
+}
+
+it("keeps a row-only repair after the checked version independently renders complete", async () => {
+  const { base, finalCheck, verified, change } = mockRowRepair();
+  respondToEvidenceQueries(finalCheck);
+
+  const result = await prepareRowRepair();
+
+  expect(api.planRepair).toHaveBeenCalledExactlyOnceWith(facts, [repairTarget]);
+  expect(api.trial).toHaveBeenCalledExactlyOnceWith(candidateProject.project_id, candidateProject.baseline_id, "/usr/bin/soffice", repairedBytes);
+  expect(api.saveCandidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseline_id: candidateProject.baseline_id }), captured, repairedBytes);
+  expect(api.trial.mock.invocationCallOrder[0]).toBeLessThan(api.saveCandidate.mock.invocationCallOrder[0]);
+  expect(result.bytes).toBe(repairedBytes);
+  expect(result.candidateCheck).toBe(finalCheck);
+  expect(result.changes).toMatchObject([{ property: change.property, basis: change.basis, actual: true, row: 19 }]);
+  expect(result.layout).toEqual({
+    candidate_render_bundle_id: verified.bundle_id,
+    repair_base: { baseline_id: base.baseline_id, bundle_id: base.bundle_id },
+  });
+});
+
+it.each(["lost row", "a different render profile", "lost glyph", "lost image", "new clipped content", "new overlapping lines"])("keeps the existing candidate when the layout trial has %s", async (failure) => {
+  const { initialCheck, after, base } = mockRowRepair();
+  respondToEvidenceQueries(initialCheck);
+  const manifest = structuredClone(after.manifest);
+  if (failure === "lost row") manifest.layout.rows = [referenceRow];
+  if (failure === "a different render profile") manifest.render_profile_id = "other-profile";
+  if (failure === "lost glyph") manifest.layout.content_fingerprint.text_sha256 = "9".repeat(64);
+  if (failure === "lost image") manifest.layout.content_fingerprint.images_sha256 = "9".repeat(64);
+  if (failure === "new clipped content") manifest.layout.findings = [{ code: "container_text_missing", reason: "Clipped.", pages: [20] }];
+  if (failure === "new overlapping lines") manifest.layout.findings = [{ code: "body_line_overlap", reason: "Lines overlap.", pages: [20] }];
+  api.trial.mockResolvedValue({ ...after, manifest });
+
+  const result = await prepareRowRepair();
+
+  expect(api.saveCandidate).not.toHaveBeenCalled();
+  expect(result.candidateCheck).toBe(initialCheck);
+  expect(result.bytes).toBe(captured.bytes);
+  expect(result.changes).toEqual([]);
+  expect(result.layout).toEqual({
+    candidate_render_bundle_id: base.bundle_id, issue: "repair_not_applied",
+  });
+});
+
+it("rejects newly clipped text on another page even when the same box was already clipped", async () => {
+  const { initialCheck, after, base } = mockRowRepair();
+  respondToEvidenceQueries(initialCheck);
+  const clipped = { code: "container_text_missing", reason: "Clipped.", pages: [18], object_id: "/word/header2.xml#0.1" };
+  base.manifest.layout.findings.push(clipped);
+  api.trial.mockResolvedValue({ ...after, manifest: { ...after.manifest, layout: layoutFor([20], [{ ...clipped, pages: [20] }]) } });
+
+  const result = await prepareRowRepair();
+
+  expect(api.saveCandidate).not.toHaveBeenCalled();
+  expect(result.bytes).toBe(captured.bytes);
+  expect(result.layout).toMatchObject({ issue: "repair_not_applied" });
+});
+
+it("checks a restored version when the saved repair has a different rendered outcome", async () => {
+  const { base, finalCheck, restoredCheck } = mockRowRepair();
+  respondToEvidenceQueries(restoredCheck);
+  api.render.mockReset().mockResolvedValueOnce(base).mockResolvedValueOnce(renderFor(finalCheck, base.manifest.layout))
+    .mockResolvedValueOnce(renderFor(restoredCheck, base.manifest.layout));
+
+  const result = await prepareRowRepair();
+
+  expect(api.saveCandidate).toHaveBeenCalledTimes(2);
+  expect(api.saveCandidate).toHaveBeenLastCalledWith(expect.objectContaining({ baseline_id: finalCheck.baseline_id }), captured, captured.bytes);
+  expect(result.candidateCheck).toBe(restoredCheck);
+  expect(result.layout).toMatchObject({ candidate_render_bundle_id: `render-for-${restoredCheck.check_id}`, issue: "repair_not_applied" });
+  expect(result.bytes).toBe(captured.bytes);
 });
 
 it("reads only one writable page when the candidate review has no writable findings", async () => {
@@ -253,10 +403,11 @@ it("reads only one writable page when the candidate review has no writable findi
   });
 });
 
-it("saves and rechecks pagination-only writes without inventing comparison findings", async () => {
+function mockHeaderRepair() {
   const header = { object_id: "template-header", location: "Template · Table 1 · R1" };
   const change: DocxTablePaginationChange = {
-    rowId: "row-in-edit-tree", tableNumber: 1, row: 1, flag: "tblHeader", property: "row.isHeader", templateRow: header,
+    rowId: "row-in-edit-tree", tableNumber: 1, row: 1, flag: "tblHeader", property: "row.isHeader",
+    templateRow: header, basis: "rendered_header",
   };
   const savedBytes = Uint8Array.from([4, 5, 6]);
   const savedSha = "2".repeat(64);
@@ -268,13 +419,36 @@ it("saves and rechecks pagination-only writes without inventing comparison findi
   const initialCheck = { ...candidateCheck("initial", 0), table_header_templates: [{ column_count: 2, rows: [header] }] };
   const finalCheck = { ...candidateCheck("checked-after-save", 0), baseline_id: saved.baseline_id,
     source_sha256: savedSha, snapshot_artifact_version_id: savedReference.snapshot_artifact_version_id };
-  api.planPagination.mockReturnValue([change]);
+  const target = {
+    part: "/word/document.xml", path: [0, 0, 3], table: 1, row_count: 7, pages: [11, 12],
+    header: { row_count: 1, continuation_pages: [12], verified_pages: [], missing_pages: [12], repairable: true },
+  } satisfies DocxRenderTable;
+  const repaired = { ...target, header: { ...target.header, verified_pages: [12], missing_pages: [], repairable: false } };
+  const base = renderFor(initialCheck, {
+    ...layoutFor([19], [{ code: "table_header_missing", reason: "Missing header", pages: [12], table: 1 }]), tables: [target],
+    content_fingerprint: { ...contentFingerprint, text_without_repeat_headers_sha256: "body-sequence" },
+  });
+  const verified = renderFor(finalCheck, {
+    ...layoutFor([19]), tables: [repaired],
+    content_fingerprint: { ...contentFingerprint, text_sha256: "includes repeated labels", text_without_repeat_headers_sha256: "body-sequence" },
+  });
+  const after = { ...verified, baseline_id: initialCheck.baseline_id };
+  api.findRenderer.mockResolvedValue("/usr/bin/soffice");
+  api.render.mockResolvedValueOnce(base).mockResolvedValueOnce(verified);
+  api.trial.mockResolvedValue(after);
+  api.validateCandidate.mockResolvedValue({ status: "accepted", candidateSha256: savedSha });
+  api.planHeaders.mockReturnValue([{ target, change }]);
   api.openFacts.mockResolvedValueOnce(facts).mockResolvedValueOnce(savedFacts);
   api.record.mockResolvedValueOnce(snapshotReference).mockResolvedValueOnce(savedReference);
   api.check.mockResolvedValueOnce(initialCheck).mockResolvedValueOnce(finalCheck);
   api.apply.mockResolvedValue({ candidateBytes: savedBytes, appliedCandidateIds: [], appliedTablePagination: [change], plan: { readyCandidates: [] } });
   api.saveCandidate.mockResolvedValue(saved);
   api.verifyPagination.mockReturnValue([{ change, confirmed: true, actual: true, id: "checked-row", paraId: "saved-para", text: "Heading" }]);
+  return { header, change, saved, savedFacts, savedReference, initialCheck, finalCheck, base, verified, after, target };
+}
+
+it("keeps a header-only repair after the repeated labels appear on the formerly missing page", async () => {
+  const { header, change, saved, savedFacts, savedReference, finalCheck } = mockHeaderRepair();
   respondToEvidenceQueries(finalCheck);
 
   const result = await prepareDocxFormatCandidate({ captured, name: "Pagination", onPrepared: vi.fn(),
@@ -283,7 +457,7 @@ it("saves and rechecks pagination-only writes without inventing comparison findi
   expect(api.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ findings: [], tablePagination: [change] }), expect.any(AbortSignal));
   expect(api.saveCandidate).toHaveBeenCalledTimes(1);
   expect(api.check).toHaveBeenLastCalledWith(saved, world.version_id, savedReference);
-  expect(api.verifyPagination).toHaveBeenCalledExactlyOnceWith(savedFacts, [change]);
+  expect(api.verifyPagination).toHaveBeenNthCalledWith(1, savedFacts, [change]);
   expect(api.journalRequest).toHaveBeenCalledExactlyOnceWith("/api/docx-query", {
     operation: "finding_groups", target: { check_id: finalCheck.check_id },
   });
@@ -292,9 +466,39 @@ it("saves and rechecks pagination-only writes without inventing comparison findi
   expect(result.changes).toEqual([{
     id: "checked-row:row.isHeader", paraId: "saved-para", location: "Heading", row: 1,
     role: "table", property: "row.isHeader", before: false, actual: true, expected: true,
-    templateObjectId: header.object_id, templateLocation: header.location,
+    templateObjectId: header.object_id, templateLocation: header.location, basis: "rendered_header",
     group: { category: "table", action: "page_flow", object_number: 1, table_area: "header" },
   }]);
+});
+
+it.each(["no unique repeat", "missing body text", "downstream split", "new clipping"])("keeps the existing candidate after a header repair with %s", async (failure) => {
+  const { after, initialCheck } = mockHeaderRepair();
+  respondToEvidenceQueries(initialCheck);
+  const trial = structuredClone(after);
+  const { layout } = trial.manifest;
+  if (failure === "no unique repeat") layout.tables[0].header.verified_pages = [];
+  if (failure === "missing body text") layout.content_fingerprint.text_without_repeat_headers_sha256 = "different body sequence";
+  if (failure === "downstream split") layout.rows[0].pages = [19, 20];
+  if (failure === "new clipping") layout.findings.push({ code: "container_text_missing", reason: "Clipped.", pages: [20] });
+  api.trial.mockResolvedValue(trial);
+
+  const result = await prepareRowRepair();
+
+  expect(api.saveCandidate).not.toHaveBeenCalled();
+  expect(result.bytes).toBe(captured.bytes);
+  expect(result.layout.issue).toBe("repair_not_applied");
+});
+
+it("does not write template pagination before a render is available", async () => {
+  const { initialCheck } = mockHeaderRepair();
+  api.findRenderer.mockResolvedValue(null);
+  respondToEvidenceQueries(initialCheck);
+
+  const result = await prepareRowRepair();
+
+  expect(api.planHeaders).not.toHaveBeenCalled();
+  expect(api.saveCandidate).not.toHaveBeenCalled();
+  expect(result.layout.issue).toBe("renderer_unavailable");
 });
 
 it("reports applied writes by semantic role and property with confirmed and unconfirmed locations", async () => {
@@ -439,9 +643,6 @@ it("reports applied writes by semantic role and property with confirmed and unco
     source_sha256: savedSha,
     snapshot_artifact_version_id: "saved-snapshot",
   };
-  const pagination: DocxTablePaginationChange = {
-    rowId: "row", tableNumber: 1, row: 1, flag: "tblHeader", property: "row.isHeader",
-  };
   const finding = (entry: ReadyDocxFormatCandidate) => ({
     case_id: entry.changes[0].findingCaseId,
     object_id: entry.location.objectId,
@@ -457,7 +658,6 @@ it("reports applied writes by semantic role and property with confirmed and unco
     verdict: "observed_difference",
   });
   const verifiable = readyCandidates.filter(({ candidateId }) => !["missing", "skipped"].includes(candidateId));
-  api.planPagination.mockReturnValue([pagination]);
   api.openFacts.mockResolvedValueOnce(initialFacts).mockResolvedValueOnce(savedFacts);
   api.record.mockResolvedValueOnce(snapshotReference).mockResolvedValueOnce(savedReference);
   api.check.mockResolvedValueOnce(initialCheck).mockResolvedValueOnce(finalCheck);
@@ -508,7 +708,6 @@ it("reports applied writes by semantic role and property with confirmed and unco
 
   expect(api.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     findings: expect.any(Array),
-    tablePagination: [pagination],
   }), expect.any(AbortSignal));
   expect(result.changes).toHaveLength(appliedIds.length - 3);
   expect(result.unconfirmedChanges.map(({ id }) => id).sort()).toEqual(["case-missing", "case-unverified"]);

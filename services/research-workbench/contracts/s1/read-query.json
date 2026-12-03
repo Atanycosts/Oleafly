@@ -3,7 +3,7 @@
   "status": "implemented_slice_pending_full_s1_acceptance",
   "method_versions": {
     "reader": "s1-readonly-reader-1.7.0",
-    "report": "1.0.0",
+    "report": "1.1.0",
     "read_receipt": "s1-read-receipt-1.2.0"
   },
   "entry_point": "rfw-s1-query",

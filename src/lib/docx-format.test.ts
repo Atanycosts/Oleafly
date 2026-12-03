@@ -61,7 +61,7 @@ describe("DOCX content-bound format facts", () => {
       p("Body text", "Body"),
       '<w:style w:type="paragraph" w:styleId="Body"><w:name w:val="Body Text"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:basedOn w:val="Body"/><w:pPr><w:keepNext w:val="0"/><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="RunOnly"><w:name w:val="Run Only"/><w:rPr><w:i/></w:rPr></w:style>',
     ));
-    expect(facts.snapshot.method_version).toBe("docx-core-format-snapshot-1.3.0");
+    expect(facts.snapshot.method_version).toBe("docx-core-format-snapshot-1.4.0");
     expect(facts.snapshot.schema_version).toBe(1);
     const heading = facts.snapshot.style_definitions?.find((style) => style.style_id === "Heading3");
     if (!heading) throw new Error("Expected unused Heading3 style");

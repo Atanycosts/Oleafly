@@ -119,12 +119,10 @@ async function verifyTitleLayout(page: Page, stage: string): Promise<LayoutCheck
   return { stage, checked: true, reason: null };
 }
 
-async function verifyPdfLatinFonts(render: DocxRender, fonts: PdfFont[]) {
-  const faces: FontFace[] = JSON.parse(await readFile(output("native-fonts.json"), "utf8"));
+function verifyPdfLatinFonts(fonts: PdfFont[], faces: FontFace[]) {
   for (const face of faces) {
-    expect(render.manifest.render_record.supplied_fonts?.some(item => item.sha256 === face.sha256 && item.version === face.version)).toBe(true);
     // Both real fixtures use regular/bold TNR. Only the English fixture uses
-    // italic TNR prose; unused faces are supplied but need not be embedded.
+    // italic TNR prose.
     if (face.style === "italic" && (face.weight === 700 || inputHash !== "778b76e7abcd01fbd68fa3e09a75bf07a726c6febeb18f758131e2c562027c2d")) continue;
     expect(fonts.some(item => item.name.endsWith(face.postscriptName) && (face.version === null || item.versions.includes(face.version))), `${face.postscriptName} is embedded with the resolved version`).toBe(true);
   }
@@ -311,6 +309,10 @@ async function expectRenderedPdf(page: Page, timeout = 150_000) {
   await chooseDocxAction(page, "docx-open-pdf");
   await expect(page.getByTestId("docx-render-preview").locator("canvas").first()).toBeVisible({ timeout });
   await expect(page.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current", { timeout });
+}
+
+function savedDocxRenders(page: Page, snapshot: DocxDocumentRead) {
+  return page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(snapshot.document.baselineId)}))`);
 }
 
 async function clickFontAction(page: Page, label: string) {
@@ -577,7 +579,9 @@ print('authored styles, font table, section, frame and font properties retained'
       { family: "DengXian", id: "microsoft-dengxian", version: "Version 1.14", sha256: "a3057626822c986aff0d2c9ec3b90a1a64180f29cbbb5708116e0489ac3355f9" },
     ];
     await expectRenderedPdf(page);
-    const rendersBeforeRefresh = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(snapshot.document.baselineId)}))`);
+    const renderBeforeRefresh = (await savedDocxRenders(page, snapshot)).at(-1)!;
+    const previousFontDigest = renderBeforeRefresh.manifest.render_record.font_cache_sha256;
+    expect(previousFontDigest).toMatch(/^[a-f0-9]{64}$/);
     for (const font of expected) {
       const request = { family: font.family, weight: 400, style: "normal" as const };
       const missing = await resolveFaces(page, [request]);
@@ -660,20 +664,20 @@ print('authored styles, font table, section, frame and font properties retained'
     await expectRenderedPdf(page);
     await clickWorkspaceButton(page, "Back to document");
     await expect.poll(async () => {
-      const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(snapshot.document.baselineId)}))`);
-      return renders.some(item => !rendersBeforeRefresh.some(previous => previous.bundle_id === item.bundle_id)
-        && expected.every(font => item.manifest.render_record.supplied_fonts?.some(face => face.sha256 === font.sha256)));
+      const current = (await savedDocxRenders(page, snapshot)).at(-1);
+      return !!current && current.bundle_id !== renderBeforeRefresh.bundle_id &&
+        current.manifest.render_record.font_cache_sha256 !== previousFontDigest;
     }, { timeout: 150_000 }).toBe(true);
-    const renders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(snapshot.document.baselineId)}))`);
-    const render = [...renders].reverse().find(item => item.manifest.render_record.supplied_fonts?.some(face => face.sha256 === expected[0].sha256))!;
-    expect(render.manifest.render_record.pdf_font_names?.some(name => /SimSun/.test(name))).toBe(true);
+    const renders = await savedDocxRenders(page, snapshot);
+    const render = renders.at(-1)!;
+    expect(render.manifest.render_record.font_cache_sha256).toMatch(/^[a-f0-9]{64}$/);
     const pdf = await page.evaluate<number[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(async m => Array.from(await m.loadDocxPdf(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(render)})))`);
     expect(hash(Uint8Array.from(pdf))).toBe(render.manifest.pdf_sha256);
     await writeFile(output("exact-fonts-real-manuscript.pdf"), Uint8Array.from(pdf));
     await writeFile(output("exact-fonts-real-render.json"), JSON.stringify(render, null, 2));
     const pdfFonts = JSON.parse(execFileSync(python, [resolve("e2e/tests/docx-pdf-fonts.py"), output("exact-fonts-real-manuscript.pdf")], { encoding: "utf8" }));
     expect(pdfFonts.some((font: PdfFont) => /SimSun/.test(font.name) && font.versions.includes(expected[0].version))).toBe(true);
-    await verifyPdfLatinFonts(render, pdfFonts);
+    verifyPdfLatinFonts(pdfFonts, resolved.faces);
     layoutChecks.push(await verifyTitleLayout(page, "exact-fonts"));
     await writeFile(output("exact-fonts-pdf-fonts.json"), JSON.stringify(pdfFonts, null, 2));
 
@@ -701,15 +705,15 @@ print('authored styles, font table, section, frame and font properties retained'
     await waitFontsSettled(page);
     await expectRenderedPdf(page, 90_000);
     await clickWorkspaceButton(page, "Back to document");
-    const reopened = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(snapshot.document.workbenchProjectId)}, ${scriptValue(snapshot.document.baselineId)}))`);
-    expect(reopened).toHaveLength(renders.length);
+    const reopened = await savedDocxRenders(page, snapshot);
+    expect(reopened.map(({ bundle_id }) => bundle_id)).toEqual(renders.map(({ bundle_id }) => bundle_id));
     microsoftEvidence = {
       archives,
       nativeFaces,
       requirements: requirementEvidence,
       sessionId: snapshot.document.sessionId,
       progress: [],
-      scope: "Complete Microsoft package archives were seeded in the isolated cache. Installation used the explicit Settings Downloads action. No network progress events occurred; native faces, receipts, editor bytes and PDF subsets were checked.",
+      scope: "Installation used seeded Microsoft package archives through Settings Downloads. The test checks native faces, receipts, editor bytes, the change in staged font digest, and the versions in the rendered PDF subsets.",
     };
     await writeFile(output("microsoft-fonts.json"), JSON.stringify(microsoftEvidence, null, 2));
   }
@@ -769,8 +773,7 @@ print('authored styles, font table, section, frame and font properties retained'
   expect(savedComparison.paragraphTextChanges).toHaveLength(1);
   await writeFile(output("exact-fonts-saved-package.json"), JSON.stringify({ edited, comparison: savedComparison }, null, 2));
   await expectRenderedPdf(page);
-  const savedRenders = await page.evaluate<DocxRender[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(m => m.loadDocxRenders(${scriptValue(saved.document.workbenchProjectId)}, ${scriptValue(saved.document.baselineId)}))`);
-  const savedRender = savedRenders[savedRenders.length - 1];
+  const savedRender = (await savedDocxRenders(page, saved)).at(-1)!;
   expect(savedRender.manifest.source_sha256).toBe(saved.document.sourceSha256);
   const savedPdf = await page.evaluate<number[]>(`window.__oleaflyE2EImport('/src/lib/docx-render.ts').then(async m => Array.from(await m.loadDocxPdf(${scriptValue(saved.document.workbenchProjectId)}, ${scriptValue(savedRender)})))`);
   await writeFile(output("exact-fonts-saved.pdf"), Uint8Array.from(savedPdf));
@@ -779,7 +782,7 @@ print('authored styles, font table, section, frame and font properties retained'
   if (microsoftCache) {
     expect(savedPdfFonts.some((font: PdfFont) => /SimSun/.test(font.name) && font.versions.includes("Version 5.04i"))).toBe(true);
   }
-  await verifyPdfLatinFonts(savedRender, savedPdfFonts);
+  verifyPdfLatinFonts(savedPdfFonts, resolved.faces);
   await clickWorkspaceButton(page, "Back to document");
   layoutChecks.push(await verifyTitleLayout(page, "saved"));
   await writeFile(output("exact-fonts-saved-pdf-fonts.json"), JSON.stringify(savedPdfFonts, null, 2));
@@ -791,7 +794,7 @@ print('authored styles, font table, section, frame and font properties retained'
     microsoftPackageCache: microsoftCache,
     microsoft: microsoftEvidence,
     layoutChecks,
-    scope: "macOS native font IPC and actual editor FontFace bytes; exact Times New Roman supply and PDF subset versions; explicit Settings installation from a seeded Microsoft package cache; same-session font refresh, actual edit/save and structural round trip. Title-layout checks are content-gated and their actual coverage is recorded in layoutChecks. LibreOffice and Office layout equivalence remain unverified.",
+    scope: "Checks the native font and editor FontFace bytes, Times New Roman versions in the saved PDF, same-session font refresh, and edit/save with source-format preservation. The optional Microsoft package scenario checks the staged font digest after installation. Title-layout checks run when the selected manuscript contains the expected title page.",
   }, null, 2));
   await closeWorkingCopy(page);
 });

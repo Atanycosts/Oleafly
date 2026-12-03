@@ -4,7 +4,7 @@
     "world_schema": "journal-world-1.1.0",
     "analyzer": "journal-world-analyzer-1.6.0",
     "checker": "journal-geometry-checker-1.2.0",
-    "http": "journal-http-1.21.0",
+    "http": "journal-http-1.23.0",
     "strict_docx_normalization": "strict-docx-normalization-1.0.0"
   },
   "scope": "journal_sources_and_selected_docx_template_comparison",
@@ -140,7 +140,7 @@
     "Disposition actions are note or defer and retain the original check verdict."
   ],
   "http": {
-    "contract_version": "journal-http-1.21.0",
+    "contract_version": "journal-http-1.23.0",
     "transport": "same_origin_json_on_ipv4_loopback_only",
     "journal_commit": {
       "response_header": "X-RFW-Journal-Commit",
@@ -231,7 +231,6 @@
         "response_fields": [
           "project_id",
           "baseline_id",
-          "font_cache_sha256",
           "derived_renders"
         ]
       },
@@ -473,7 +472,13 @@
           "baseline_id",
           "reason",
           "libreoffice_executable"
-        ]
+        ],
+        "optional_body_fields": ["force"]
+      },
+      {
+        "method": "POST",
+        "path": "/api/render-trial",
+        "body_fields": ["project_id", "baseline_id", "libreoffice_executable", "content_base64"]
       }
     ],
     "field_semantics": {
@@ -487,9 +492,9 @@
       "render_bundle_id": "Explicit retained render evidence selection for a physical-page query; null for source object queries.",
       "query": "All six fields are present. Selectors/cursor are nullable; page_size is a positive bounded integer enforced by ReadQuery.",
       "request_id": "A stable per-submission kebab-case identity for recoverable baseline updates. Replay returns the same saved outcome.",
-      "libreoffice_executable": "Absolute path to the explicitly selected LibreOffice executable. Missing or non-LibreOffice capabilities return code renderer_unavailable with no fallback.",
+      "libreoffice_executable": "Absolute path to an installed stable LibreOffice renderer. Unsupported launchers or prerelease builds return renderer_unavailable.",
       "libreoffice_profile": "Not accepted over HTTP. The service creates a private temporary profile below its selected library var/libreoffice-profile directory for every render.",
-      "font_cache_sha256": "GET /api/derived-renders reports the identity of the current font cache; a render record retains the identity of the bytes supplied to that render.",
+      "force": "Request a fresh render instead of reusing a matching retained render. Default false.",
       "render_record/page_index/pdf/document_annotation/page_evidence": "Each supplied upload contains only content_base64. Annotation and page evidence are both null or both supplied. Uploaded historical paths are never opened.",
       "pages": "Captured page PNG bytes with explicit unique positive page_number, validated against the original index and physical PDF."
     },
@@ -603,10 +608,10 @@
     "contract_version": "docx-template-comparison-1.1.0",
     "analyzer": "docx-template-analyzer-1.3.0",
     "checker": "docx-template-checker-1.1.0",
-    "snapshot_method": "docx-core-format-snapshot-1.3.0",
+    "snapshot_method": "docx-core-format-snapshot-1.4.0",
     "findings_evidence_method": "docx-template-comparison-1.1.0",
     "snapshot_schema_version": 1,
-    "snapshot_method_binding": "New imports, baseline captures and checks require the current snapshot_method. Earlier snapshots and checks remain queryable; a snapshot without a method retains docx-core-format-snapshot-1.0.0 identity. Only known 1.2.0 snapshots can be recaptured in place as a new world version. Oleafly computes current facts from the exact retained normalized DOCX; Workbench validates the captured method, source and package identities against those bytes. Historical worlds remain immutable.",
+    "snapshot_method_binding": "New imports, baseline captures and checks require the current snapshot_method. Earlier snapshots and checks remain queryable. A snapshot without a method retains docx-core-format-snapshot-1.0.0 identity. Known 1.2.0 and 1.3.0 snapshots can be recaptured from retained source as a new world version. Oleafly computes current facts from the exact retained normalized DOCX. Workbench validates the captured method, source and package identities against those bytes. Historical worlds remain immutable.",
     "markup_compatibility": {
       "policy": "../../src/research_file_workbench/docx/markup-compatibility.json",
       "selection": "In parts covered by the semantic readers, recognize AlternateContent in the markup-compatibility namespace. Select the first Choice in source order whose unqualified Requires contains at least one prefix and every listed prefix resolves in that Choice's scope to a supported namespace URI. Otherwise select the first Fallback. Project only the selected branch. If neither can be selected, report a located gap and project no branch content.",
@@ -614,6 +619,11 @@
     },
     "style_definitions": "Current snapshots retain declared styles from the selected semantic input, including unused paragraph, character, table and numbering styles. Identity, inheritance and declared XML remain queryable. effective_status distinguishes paragraph_and_run, character run, and declaration_only; declaration_only does not assert computed layout. Only paragraph definitions supply missing semantic/heading paragraph and run comparison candidates. Manuscript definitions do not generate document findings. Font acquisition includes these fallback run candidates; unknown roles, non-paragraph definitions and definitions superseded by corresponding non-table instances do not add fonts. Historical analyzer worlds preserve their stored font requirements; new checks require the current analyzer.",
     "paragraph_controls": "Effective paragraph properties include keepNext, keepLines, widowControl, pageBreakBefore, framePresent and frame. Frame attributes inherit individually; numeric distances are points, absent attributes remain null. These facts do not establish rendered pagination or pixel equivalence.",
+    "format_origins": {
+      "direct_formatting": "Optional object evidence keyed by resolved property path. Each entry contains effective, inherited, and the contributing OOXML sources with element name, source part, canonical path and physical node_address when available. The inherited value is resolved with formatting declarations removed and the style selector retained. Paragraph marks and content runs resolve separately.",
+      "numbering_binding": "Optional paragraph evidence for an active Core-resolved list item. Contains numId, ilvl, abstractNumId, numFmt and markerText. sources records the contributing direct, paragraph_style or document_defaults declaration independently for numId and ilvl, or kind default for an implicit field.",
+      "observed_origin": "An optional detail finding projection with kind direct_formatting, inherited and sources for the matching observed property. Line spacing values also carry inherited_line_spacing_rule when available. Origins are read evidence and leave verdicts and write permissions unchanged."
+    },
     "object_table_context": "Optional metadata on tr/tc/paragraph/run and descendants: source-local table_object_id, zero-based row_index, row_count, optional column_index/column_count, and conditions. Conditions originate in tblLook, active positive cnfStyle bits and structural position, not formatting values. Table objects do not fabricate row positions. The context refines internal component scope independently of example dimensions, source IDs and cross-document order; raw table_style/cache/node identities are not format requirements.",
     "table_band_size_limit": "The pinned core computes one-row and one-column bands. Effective tblStyleRowBandSize or tblStyleColBandSize greater than one, from direct table properties or the table style basedOn chain, produces unsupported code table_band_size_unsupported bound to the table object. Affected table-internal manuscript objects and profiles containing affected template candidates return cannot_determine. Unrelated components and table-level stable properties remain comparable. Exact authored XML stays queryable.",
     "adoption": "Explicit template-world import selects the captured template as a project comparison basis without per-property confirmation. It does not authenticate publisher requirements.",
@@ -671,7 +681,7 @@
       "expected_value_count"
     ],
     "case_identity": "case-sha256(object_id + NUL + property_path); stable for the same canonical object and property within a source version. Not a cross-document object identity.",
-    "optional_finding_fields": ["region", "table_context", "reason", "node_address"],
+    "optional_finding_fields": ["region", "table_context", "reason", "node_address", "observed_origin"],
     "coverage": "Missing semantic/region profiles with effective facts yield object cannot_determine with reason No corresponding template profile. World coverage_gaps aggregate template core unsupported codes and unknown/mixed role-region counts with representative object locators; exact facts remain in docx-query. They do not imply publisher violations or complete rendering interpretation.",
     "http": {
       "GET /api/template-source": {
@@ -702,17 +712,20 @@
       "GET /api/template-candidate-review": {
         "required_query": ["project_id"],
         "returns": ["review", "status", "reason"],
+        "optional_response": ["layout"],
         "nullable": ["review", "reason"],
         "status": ["ready", "conflict"],
         "reason": ["target_baseline_changed", "target_binding_changed", "candidate_baseline_changed", "candidate_binding_changed"],
         "record_fields": ["candidate_project_id", "input_baseline_id", "input_source_sha256", "candidate_baseline_id", "candidate_source_sha256", "candidate_binding_id", "candidate_check_id", "world_version_id", "snapshot_artifact_version_id", "snapshot_method_version", "target_baseline_id", "target_source_sha256", "target_binding_id", "original_source_sha256", "confirmed_items", "unconfirmed_items"],
-        "item_optional_fields": {"actual": "Observed final scalar value, or distinct observed scalar values when an exact run splits. Omitted if the value could not be read. Used only in review display.", "row": "positive integer", "group.object_number": "positive integer", "group.table_area": ["header", "body", "exception"], "template_object_id": "exact template object ID in the check's retained world"},
-        "historical_reviews": "Earlier reviews remain valid without optional fields. Without actual, the expected value stands for the verified value only in confirmed items.",
+        "item_optional_fields": {"actual": "Observed final scalar value, or distinct observed scalar values when an exact run splits. Omitted if the value could not be read. Used only in review display.", "row": "positive integer", "group.object_number": "positive integer", "group.table_area": ["header", "body", "exception"], "template_object_id": "exact template object ID in the check's retained world", "basis": "rendered_split for a verified additive row.cantSplit repair, or rendered_header for a verified additive row.isHeader repair"},
+        "layout": "Optional review.layout holds candidate_render_bundle_id, repair_base {baseline_id,bundle_id}, and issue (renderer_unavailable, render_failed, or repair_not_applied). It requires a final candidate bundle or an issue. Bundle references match their exact isolated candidate baselines and source hashes. A repair references a distinct preceding version with the same renderer profile. The server envelope returns the issue and the candidate's actionable layout findings with paragraph locators where available, plus its PDF publication review when present. See ../s1/render-bundle.json for the render contract.",
+        "historical_reviews": "A project storage upgrade normalizes superseded pending review layout fields to the current contract without changing candidate checks, source bytes or retained renders. Earlier reviews remain valid without optional fields. Without actual, the expected value stands for the verified value only in confirmed items.",
         "semantics": "Return at most one pending reviewed DOCX format candidate for the target project. input_source_sha256 is the initial baseline actually supplied to candidate generation; target_source_sha256 is the original saved working baseline. original_source_sha256 is opaque external-author-file metadata and Workbench never opens that path. The captured target binding must belong to the target project, but its baseline_id may legitimately remain older than target_baseline_id after an ordinary save or a named template override. Ready requires exact current target baseline and binding identity, candidate baseline/binding, candidate check, selected world and snapshot. A current-state mismatch returns the retained review with conflict so the candidate remains downloadable, but it is not adoptable. No manuscript or template is inferred by filename."
       },
       "POST /api/template-candidate-review": {
         "required": ["project_id", "expected_candidate_check_id", "review"],
         "returns": ["review", "status", "reason"],
+        "optional_response": ["layout"],
         "semantics": "Save or replace the pending reviewed candidate metadata and its server-derived checklist in the same row and transaction. The caller supplies no checklist fields. expected_candidate_check_id is null when none was observed and otherwise must equal the stored check. The captured target baseline and binding must still be retained and the binding must belong to the target project; a target current-baseline or binding change is stored as conflict rather than discarded. The candidate final baseline/binding/check/world/snapshot must still match exactly; candidate-side drift or damaged check/template evidence is refused without a write. A stale check identity returns 409 candidate_review_conflict."
       },
       "GET /api/template-candidate-summary": {
@@ -890,7 +903,7 @@
           "other"
         ],
         "finding_group_semantics": "Groups are derived from retained raw findings and the snapshot captured by the check's own reader method: category, action, heading level, table object and table area. Heading levels are 1-based human-facing outline levels. Whole-table groups omit table_area; row/cell groups use header, body or exception. firstRow conditional headers are header, ordinary row/column banding is body, and exception covers remaining conditional side/corner cases. Equation and drawing descendants are recognized from retained declared namespace/local name, grouped and located by their outermost oMath/oMathPara or drawing/pict/object ancestor rather than as unsupported_node; this remains true inside a table and the location retains its table row/column coordinates.",
-        "finding_locations": "Requires group_id; optional verdict, offset and limit. Returns deterministic locations with id, optional para_id/label, optional table object_number and row/column, plus verdict counts and page metadata. Paragraph and run findings anchor to their owning paragraph for every action, including coverage and otherwise-other actions. Whole-table, row and cell findings anchor to the first addressable paragraph inside that exact retained object; when none exists they retain the raw table, row or cell object rather than borrowing an adjacent paragraph. Formula and figure findings anchor to their complete visual and retain enclosing table row/column coordinates. Section findings use section membership. Group and location queries use the snapshot artifact pinned by the check when present; older checks use their recorded reader method. If that input is unavailable, the query fails rather than using a different artifact or method.",
+        "finding_locations": "Requires group_id; optional verdict, offset and limit. Returns deterministic locations with id, optional para_id/label, optional table object_number and row/column, plus verdict counts and page metadata. A numbering location includes numbering_binding when the checked paragraph retained that evidence. Paragraph and run findings anchor to their owning paragraph for every action, including coverage and otherwise-other actions. Whole-table, row and cell findings anchor to the first addressable paragraph inside that exact retained object; when none exists they retain the raw table, row or cell object rather than borrowing an adjacent paragraph. Formula and figure findings anchor to their complete visual and retain enclosing table row/column coordinates. Section findings use section membership. Group and location queries use the snapshot artifact pinned by the check when present; older checks use their recorded reader method. If that input is unavailable, the query fails rather than using a different artifact or method.",
         "candidate_findings": "Requires property_paths; optional offset and limit. Selects only observed_difference records with exactly one expected value, no reason, and no table scope. The compact planner projection carries case_id, object identity, part/path, property_path, verdict, observed, expected, template_object_ids and template_object_count when available; it omits reason and does not assume a specific main document part. The page includes a template_locations map with bounded labels for the first two template object IDs per finding, from the check's retained template world.",
         "finding_verification": "Requires 1..500 targets containing case_id, property_path and object_ids. property_path may be empty for retained coverage findings. Returns every matching retained record by exact case/property or final object/property, deduplicated across targets, all verdicts included; observed is included only when scalar or null. It reports the declared target_limit."
       }

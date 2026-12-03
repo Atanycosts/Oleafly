@@ -1,4 +1,5 @@
 import type { DocxFormatTemplateFinding } from "@/lib/docx-format-candidate-plan";
+import type { DocxFormatNodeLocation } from "@/lib/docx-format-types";
 import { journalRequest } from "@/lib/journal-workbench";
 
 export type DocxFindingVerdict = "observed_match" | "observed_difference" | "cannot_determine";
@@ -15,6 +16,10 @@ export interface DocxFindingGroup {
   location_count: number;
 }
 
+export type DocxNumberingSource =
+  | { kind: "direct" | "document_defaults" | "default" }
+  | { kind: "paragraph_style"; style_id: string };
+
 export interface DocxFindingLocation {
   id: string;
   para_id?: string;
@@ -22,6 +27,12 @@ export interface DocxFindingLocation {
   object_number?: number;
   row?: number;
   column?: number;
+  numbering_binding?: {
+    numId: string;
+    ilvl: number;
+    markerText: string;
+    sources: { numId: DocxNumberingSource; ilvl: DocxNumberingSource };
+  };
   counts: DocxFindingCounts;
 }
 
@@ -43,6 +54,12 @@ export interface DocxFindingCheckIdentity {
 
 export interface DocxFindingDetail extends DocxFormatTemplateFinding {
   line_spacing_rule?: { observed: unknown; expected: unknown };
+  observed_origin?: {
+    kind: "direct_formatting";
+    inherited: unknown;
+    inherited_line_spacing_rule?: unknown;
+    sources: Array<DocxFormatNodeLocation & { element: string }>;
+  };
 }
 
 const REVIEW_PAGE_SIZE = 20;

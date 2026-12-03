@@ -23,6 +23,7 @@ dependencies = [
   # a pymupdf upgrade that changes extraction results must bump that method version in the
   # same change.
   "pymupdf>=1.28.2,<1.29",
+  "fonttools>=4.68,<5",
 ]
 
 [project.optional-dependencies]

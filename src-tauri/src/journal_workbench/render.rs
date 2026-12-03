@@ -12,9 +12,6 @@ pub(super) fn find_renderer() -> Option<PathBuf> {
     if let Some(selected) = std::env::var_os("OLEAFLY_LIBREOFFICE") {
         return Some(PathBuf::from(selected));
     }
-    if let Some(located) = crate::program_locator::locate_native("soffice") {
-        return Some(located.path);
-    }
     #[cfg(target_os = "macos")]
     {
         let installed = PathBuf::from("/Applications/LibreOffice.app/Contents/MacOS/soffice");
@@ -31,7 +28,7 @@ pub(super) fn find_renderer() -> Option<PathBuf> {
             }
         }
     }
-    None
+    crate::program_locator::locate_native("soffice").map(|located| located.path)
 }
 
 #[tauri::command]
@@ -49,20 +46,52 @@ pub async fn journal_docx_render(
     project_id: String,
     baseline_id: String,
     executable: String,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    render_request(
+        &state,
+        "/api/render-baseline",
+        json!({
+            "project_id": project_id,
+            "baseline_id": baseline_id,
+            "libreoffice_executable": executable,
+            "reason": "Render this saved DOCX working-copy version.",
+            "force": force.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn journal_docx_render_trial(
+    state: State<'_, JournalWorkbenchState>,
+    project_id: String,
+    baseline_id: String,
+    executable: String,
+    content_base64: String,
+) -> Result<Value, String> {
+    render_request(
+        &state,
+        "/api/render-trial",
+        json!({
+            "project_id": project_id,
+            "baseline_id": baseline_id,
+            "libreoffice_executable": executable,
+            "content_base64": content_base64,
+        }),
+    )
+    .await
+}
+
+async fn render_request(
+    state: &JournalWorkbenchState,
+    route: &str,
+    payload: Value,
 ) -> Result<Value, String> {
     // Rendering has its own deadline; ordinary Workbench requests retain the short timeout.
     let connection = state.connected_session().await?.connection.clone();
     let response = connection
-        .request_with_timeout(
-            "/api/render-baseline",
-            Some(json!({
-                "project_id": project_id,
-                "baseline_id": baseline_id,
-                "libreoffice_executable": executable,
-                "reason": "Refresh the PDF preview of this saved DOCX working-copy version."
-            })),
-            Duration::from_secs(150),
-        )
+        .request_with_timeout(route, Some(payload), Duration::from_secs(150))
         .await
         .map_err(|error| format!("DOCX rendering request failed: {error}"))?;
     super::response_body(response.status, response.body)

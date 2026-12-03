@@ -260,7 +260,7 @@ the packaged E2E app and `scripts/e2e.sh <spec> --retries=0`.
 | Spec | What it checks |
 | --- | --- |
 | [147](tests/147-word-chat-continuous-approval.spec.ts) | A scripted HTTP provider drives native chat and Word writes. The first write shows one approval and a text diff beside the draft. The next auto-applies, Save still needs approval, and revocation makes the next write ask again. |
-| [148](tests/148-word-save-and-check.spec.ts) | Native WebView input with local Workbench Python and a DOCX template fixture. Check format saves pending input and shows results without leaving the draft. A clean recheck opens the same record without adding to history. |
+| [148](tests/148-word-save-and-check.spec.ts) | Native WebView input with local Workbench Python and a DOCX template fixture. Check format asks for an explicit save when the draft is dirty. After saving, the results appear beside the draft. A clean recheck opens the same record without adding to history. |
 | [149](tests/149-word-manuscript-roundtrip.spec.ts) | Opt-in save, download and reopen with a local DOCX. The downloaded file must match the retained bytes. The package comparison checks the intended edit, paragraph anchors, and preserved document parts. The E2E hook supplies the save path. |
 | [150](tests/150-word-equation-insertion.spec.ts) | The Word toolbar inserts native math at an interior caret. The saved package retains the equation location and surrounding text through reopen. |
 | [151](tests/151-editor-compile-ownership.spec.ts) | Real LaTeX and Typst compiles produce separate project PDFs. The preview must match the current project's output bytes, and preflight must read its text after switching projects. The late-result race is covered separately by the compile and preflight store tests. |
@@ -281,7 +281,10 @@ OLEAFLY_WORD_ROUNDTRIP_EVIDENCE_DIR="$PWD/.private/word-roundtrip" \
 ```
 
 The original and the imported project copy are checked before and after the
-edit. The package comparison does not assess Word or WPS rendering.
+edit. Set `OLEAFLY_WORD_ROUNDTRIP_PDF=1` for an input that exports without a
+confirmed clipping finding and has stable LibreOffice available. The same run
+then opens the native PDF preview and checks that the downloaded PDF bytes
+match its retained render. Word and WPS rendering require separate checks.
 
 For `152`, set `OLEAFLY_DOCX_MCP_CLI` to the built `oleaflyc` and
 `OLEAFLY_E2E_REUSE_DATA_DIR` to a fresh isolated directory. Start Workbench
@@ -354,8 +357,10 @@ run unless workspace retention is enabled. The hash receipt and test outputs
 remain available. The test installs all four
 Microsoft families through Settings, Downloads, then checks that the Word surface
 does not download proprietary fonts, cache archives do not change, extraction
-receipts and native faces match, the same editor session refreshes, and the saved
-PDF carries the exact SimSun and Times New Roman versions. A bare
+receipts and native faces match, and the same editor session refreshes. The new
+render records a changed digest of the staged fonts and is reused on reopen.
+The test reads the SimSun and Times New Roman versions from the embedded PDF
+subsets. A bare
 `OLEAFLY_FONT_SOURCE_EVIDENCE` value is rejected in font mode unless that explicit
 cache flag is set.
 
@@ -509,6 +514,30 @@ in each run's isolated Workbench library.
 The native runner additionally records the original template, normalized
 template, English and Chinese input hashes in `runner.json` and checks them
 before and after cleanup.
+
+Run the local multi-journal corpus with Bun, the repository dependencies,
+the Workbench Python environment, and an installed stable LibreOffice.
+Point the runner at a local `inventory.json` and an empty output directory.
+The inventory identifies each asset by SHA-256 and records its role,
+provenance and rights. A case names its source asset and optional template
+and normalized copies.
+
+```sh
+bun scripts/docx-journal-regression.ts \
+  --inventory /Volumes/Studio/Builds/local-corpus/inventory.json \
+  --output /Volumes/Studio/Temp/local-regression-output \
+  --libreoffice /Applications/LibreOffice.app/Contents/MacOS/soffice \
+  --scratch /Volumes/Studio/Temp
+```
+
+Use `--case <id>` to select individual cases. `--scratch` defaults to
+`/Volumes/Studio/Temp` and must remain below `/Volumes/Studio`. `report.json`
+records selected input hashes before and after the run, supported LibreOffice
+layout findings, actionable cross-reference warnings, publication findings,
+candidate validation, verified repairs, and adoption replay or `409` evidence.
+The runner removes its temporary Workbench library when the run ends. The output
+directory holds the report and the inspected DOCX and PDF files. Native UI and
+cross-renderer checks use their own acceptance runs below.
 
 The 138 browser tests need a Vite dev server on `http://127.0.0.1:1420`. Run
 the deterministic scenario with:

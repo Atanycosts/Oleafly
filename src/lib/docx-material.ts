@@ -1,4 +1,5 @@
 import type { Editor, EditorSnapshot } from "@docx-editor.dev/core/contracts/editor";
+import type { DocxSnapshot } from "./docx-session";
 import { createMaterialDocument, type MaterialAnchor, type MaterialDocument } from "./material-surface";
 
 export const DOCX_MATERIAL_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -14,17 +15,10 @@ export interface DocxMaterialSelection {
   quote: string;
 }
 
-export type DocxMaterialCaptureErrorCode = "not-ready" | "revision-changed";
-
 export class DocxMaterialCaptureError extends Error {
-  readonly code: DocxMaterialCaptureErrorCode;
-
-  constructor(code: DocxMaterialCaptureErrorCode) {
-    super(code === "revision-changed"
-      ? "The DOCX changed while its annotation copy was being prepared."
-      : "The DOCX is not ready to export.");
+  constructor() {
+    super("The DOCX changed while its annotation copy was being prepared.");
     this.name = "DocxMaterialCaptureError";
-    this.code = code;
   }
 }
 
@@ -50,18 +44,17 @@ export function readDocxMaterialSelection(
 
 export async function captureWorkingDocxMaterial(input: {
   metadata: DocxMaterialMetadata;
-  editor: { save(): Promise<ArrayBuffer | null> };
+  editor: { captureSnapshot(): DocxSnapshot };
   session: { revision(): number };
 }): Promise<CapturedDocxMaterial> {
-  const sessionRevision = input.session.revision();
-  const bytes = await input.editor.save();
-  if (!bytes) throw new DocxMaterialCaptureError("not-ready");
-  if (input.session.revision() !== sessionRevision) throw new DocxMaterialCaptureError("revision-changed");
+  const { revision: sessionRevision, bytes: captured } = input.editor.captureSnapshot();
+  const bytes = await captured;
+  if (input.session.revision() !== sessionRevision) throw new DocxMaterialCaptureError();
   const document = await createMaterialDocument(
     { ...input.metadata, path: null, kind: "docx" },
     { bytes, mediaType: DOCX_MATERIAL_MEDIA_TYPE },
   );
-  if (input.session.revision() !== sessionRevision) throw new DocxMaterialCaptureError("revision-changed");
+  if (input.session.revision() !== sessionRevision) throw new DocxMaterialCaptureError();
   return { document, sessionRevision };
 }
 

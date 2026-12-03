@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 setHarfBuzzWasmUrl(harfBuzzWasmUrl);
 
-export type WordDocumentRef = Pick<DocxEditorRef, "getEditor" | "save">;
+export type WordDocumentRef = Pick<DocxEditorRef, "getEditor">;
 type Props = Omit<ComponentProps<typeof DocxEditor.Root>, "children"> & {
   title: string;
   className?: string;
@@ -16,7 +16,7 @@ type Props = Omit<ComponentProps<typeof DocxEditor.Root>, "children"> & {
 
 const DocumentBridge = forwardRef<WordDocumentRef>(function DocumentBridge(_, ref) {
   const editor = useDocxEditor();
-  useImperativeHandle(ref, () => ({ getEditor: () => editor, save: () => editor?.save() ?? Promise.resolve(null) }), [editor]);
+  useImperativeHandle(ref, () => ({ getEditor: () => editor }), [editor]);
   return null;
 });
 

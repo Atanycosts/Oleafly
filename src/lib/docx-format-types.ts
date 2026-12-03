@@ -31,11 +31,14 @@ export interface DocxFormatTableContext {
   conditions: string[];
 }
 
-interface DocxFormatSource {
-  object_id: string;
+export interface DocxFormatNodeLocation {
   part: string;
   path: number[];
   node_address?: DocxNodeAddress;
+}
+
+interface DocxFormatSource extends DocxFormatNodeLocation {
+  object_id: string;
 }
 
 export interface DocxFormatObject extends DocxFormatSource {
@@ -143,4 +146,22 @@ export interface DocxFormatFacts {
   query(request: DocxFormatQueryRequest): DocxFormatQueryResult;
   addressableParagraphIds: ReadonlyMap<string, string>;
   embeddedGaps: readonly DocxEmbeddedReadGap[];
+  storyFields(): readonly DocxExportField[];
+}
+
+export interface DocxExportField extends DocxFormatNodeLocation {
+  paragraph_object_id?: string;
+  model_offset?: number;
+  end?: DocxFormatNodeLocation;
+  paragraph_count: number;
+  simple: boolean;
+  instruction: string;
+  cached_result?: string;
+  bookmark?: {
+    name: string;
+    status: "present" | "missing" | "ambiguous";
+    paragraph?: DocxFormatSource;
+    expected_number?: string;
+    expected_text?: string;
+  };
 }

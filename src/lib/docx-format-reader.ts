@@ -1,12 +1,12 @@
 import { DOCX_READ_MAX_CHARS, type DocxFormatReadQuery, type DocxFormatReadResult, type DocxNodeAddress } from "@oleafly/ai-tools";
-import type { DocxParagraph, DocxSession } from "./docx-session";
+import type { DocxParagraph, DocxSession, DocxSnapshot } from "./docx-session";
 import { openDocxFormatFacts } from "./docx-format";
 import type { DocxFormatFacts, DocxFormatObject, DocxFormatStyleDefinition } from "./docx-format-types";
 import { buildDocxFormatReview, type DocxFormatReviewRecord } from "./docx-format-review";
 
 interface ReaderOptions {
   session: DocxSession;
-  exportBytes(): Promise<ArrayBuffer | Uint8Array | null | undefined>;
+  captureSnapshot(): DocxSnapshot;
   document(): Omit<DocxFormatReadResult["document"], "sessionRevision" | "dirty">;
   openFacts?: typeof openDocxFormatFacts;
 }
@@ -32,7 +32,7 @@ function textSlice(text: string, offset: number, limit: number) {
 }
 
 /** Reuses exported facts and live paragraph addresses for the current package version. */
-export function createDocxFormatReader({ session, exportBytes, document, openFacts = openDocxFormatFacts }: ReaderOptions) {
+export function createDocxFormatReader({ session, captureSnapshot, document, openFacts = openDocxFormatFacts }: ReaderOptions) {
   let cache: {
     revision: number;
     readVersion?: string;
@@ -77,9 +77,10 @@ export function createDocxFormatReader({ session, exportBytes, document, openFac
     const identity = document();
     if (!cache || cache.revision !== atRevision || cache.readVersion !== readVersion) {
       const pending = (async () => {
-        const bytes = await exportBytes();
+        const snapshot = captureSnapshot();
+        const bytes = await snapshot.bytes;
         assertCurrent(atRevision, readVersion);
-        if (!bytes) throw new Error("The DOCX editor did not export its live content.");
+        if (snapshot.revision !== atRevision) throw new Error("The DOCX snapshot belongs to a different revision.");
         const facts = await openFacts(new Uint8Array(bytes));
         assertCurrent(atRevision, readVersion);
         return facts;

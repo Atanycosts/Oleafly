@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { clampEffort, effortChoicesFor, type EffortLevel } from "@oleafly/ai-core";
 import { useDocxEditor, useEditorState, useFonts } from "@docx-editor.dev/react";
 import type { DocxEditorInstance, FontMeasurementState } from "@docx-editor.dev/core/editor";
@@ -10,7 +11,7 @@ import { Check, ChevronDown, Download, FileText, History, Save, Sigma, Sparkles,
 import "@docx-editor.dev/core/styles/editor.css";
 import { AuthoringToolbarIconButton } from "@/components/editor/AuthoringToolbar";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -18,7 +19,7 @@ import { useDocxFontReport } from "@/hooks/use-docx-font-report";
 import { useTauriEvent } from "@/hooks/use-tauri-event";
 import { base64ToBytes } from "@/lib/base64";
 import { downloadDocxCopy, downloadSavedDocxPdf } from "@/lib/docx-download";
-import { ensureDocxRender, findDocxRenderer, loadDocxPdf } from "@/lib/docx-render";
+import { isConfirmedDocxLayoutFinding, loadDocxPdf, type DocxRender } from "@/lib/docx-render";
 import { wordOriginalSha256 } from "@/lib/docx-file";
 import { adoptDocxFormatCandidate, validateDocxFormatCandidateBytes } from "@/lib/docx-format-candidate";
 import { loadCandidateReviewView, readCandidateReview, retainedReviewItems, saveCandidateReview, type DocxCandidateReviewRecord } from "@/lib/docx-format-candidate-review";
@@ -26,6 +27,7 @@ import { createDocxFormatReader } from "@/lib/docx-format-reader";
 import { docxFontDeclarations } from "@/lib/docx-font-declarations";
 import { createDocxFontResolver, docxFontFamilyKey, type DocxFontAlias, type DocxFontStatus } from "@/lib/docx-fonts";
 import { inspectRequiredDocxFonts } from "@/lib/docx-prepare-fonts";
+import { inspectDocxPublicationReview, publicationFindingsForMode, type PublicationFinding } from "@/lib/docx-publication-review";
 import { createDocxSession, type DocxSession, type DocxTarget } from "@/lib/docx-session";
 import {
   describeDocxFormatTemplate,
@@ -73,7 +75,9 @@ import { matchesShortcut } from "@/store/shortcuts";
 import { bindDocxTask, settleDocxTaskActivity, type DocxActivity, type DocxDocumentIdentity, type DocxProposalOutcome } from "@/lib/docx-task-activity";
 import { DocxActivitySource, DocxTaskActivity } from "./DocxTaskActivity";
 import { DocxFormatCandidatePanel, type FormatCandidateState } from "./DocxFormatCandidatePanel";
-import { DocxRenderPanel, type DocxRenderPreview } from "./DocxRenderPanel";
+import { DocxPublicationNotice } from "./DocxPublicationNotice";
+import { DocxReferenceNotice } from "./DocxReferenceNotice";
+import { DocxRenderPanel, savedDocxRenderQuery, type DocxRenderPreview } from "./DocxRenderPanel";
 import { MaterialPdfView } from "@/components/materials/MaterialPdfView";
 import { MaterialViewContext } from "@/components/materials/MaterialViewContext";
 import type { MaterialDocument } from "@/lib/material-surface";
@@ -232,6 +236,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   selectedWorld.current = world;
   const { t, i18n } = useTranslation("researchTools");
   const { t: tEditor } = useTranslation("editor");
+  const queryClient = useQueryClient();
   const text = t(($) => $.researchTools.docx, { returnObjects: true });
   const [source, setSource] = useState<DocxSource | null>(null);
   const initialSourceRef = useRef<DocxSource | null>(null);
@@ -288,8 +293,12 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     prepare: NonNullable<DocxAgentRegistration["prepareFormatCandidate"]>;
   } | null>(null);
   const [preview, setPreview] = useState<DocxRenderPreview | null>(null);
-  const [showPdf, setShowPdf] = useState(false);
+  const [pdfView, setPdfView] = useState<"latest" | DocxRender | null>(null);
+  const showPdf = pdfView !== null;
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [anonymousPublication, setAnonymousPublication] = useState(false);
+  const [exportPublicationReview, setExportPublicationReview] = useState<{ format: "docx" | "pdf"; findings: readonly PublicationFinding[] } | null>(null);
+  const [pendingPdfExport, setPendingPdfExport] = useState<DocxRender | null>(null);
   const [checkedTarget, setCheckedTarget] = useState<{ paraId: string } | null>(null);
   const closeRequested = useDocxWorkspaceStore((state) => state.closeRequested);
   const handledClose = useRef(0);
@@ -514,6 +523,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const canSave = !saveBlocked && (dirty || !!pendingSave);
   const checkCurrent = check?.validity === "CURRENT" && !newerSavedVersion && !dirty && !pendingSave &&
     check.baseline_id === baselineId && check.world_version_id === world?.version_id;
+  const checkedBytes = sidePanel === "check" && checkCurrent ? savedBytes.current : null;
+  const checkedPublicationReview = useMemo(() => checkedBytes ? inspectDocxPublicationReview(checkedBytes) : [], [checkedBytes]);
   const pendingCheckRefresh = checkRefresh && checkRefresh.previous.version_id === world?.version_id &&
     checkRefresh.baselineId === baselineId && checkRefresh.sessionId === sessionId && checkRefresh.revision === revision ? checkRefresh : null;
   const hasSuggestion = !!suggestion && ["streaming", "reviewing"].includes(suggestion.phase);
@@ -661,10 +672,11 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         if (!active || !retained.review) return;
         const record = retained.review;
         pendingCandidate.current = { checkId: record.candidate_check_id };
-        const [review, originalHash] = await Promise.all([
+        const [restoredReview, originalHash] = await Promise.all([
           loadCandidateReviewView(record, value.filename),
           wordOriginalSha256(appProjectId, value.project_id, sourcePath).catch(() => undefined),
         ]);
+        const review = { ...restoredReview, layout: retained.layout };
         if (!active) return;
         const sameBasis = retained.status === "ready" && originalHash === record.original_source_sha256 &&
           value.baseline_id === record.target_baseline_id && value.source_sha256 === record.target_source_sha256 &&
@@ -706,6 +718,15 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     operations: [...taskOperations.current.values()],
   }), []);
 
+  const captureWorkingSnapshot = useCallback(() => {
+    const session = sessionRef.current;
+    const editor = editorInstance.current;
+    if (!session || !editor) throw new Error(text.notReady);
+    const { sessionRevision: revision, savedRevision } = identityRef.current();
+    const retained = recoveredBytes.current ?? (revision === savedRevision ? savedBytes.current : null);
+    return retained ? { revision, bytes: Promise.resolve(new Uint8Array(retained).buffer) } : editor.captureSnapshot();
+  }, [text.notReady]);
+
   const queueRecoveryWrite = useCallback((
     source: DocxSource, baseBaselineId: string, exportRevision: number, bytes: ArrayBuffer,
     taskState: DocxRecoveryTaskState,
@@ -721,24 +742,22 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const checkpoint = useCallback(() => {
     const epoch = recoveryEpoch.current;
     const write = recoveryQueueRef.current.then(async () => {
-      const editor = editorRef.current;
+      const editor = editorInstance.current;
       const session = sessionRef.current;
       if (!editor || !session || !source || !alive.current || discardingRef.current ||
         fixedSavePending.current || !recoveryReady.current || epoch !== recoveryEpoch.current) return;
-      const exporting = recoveredBytes.current
-        ? Promise.resolve(new Uint8Array(recoveredBytes.current).buffer) : editor.save();
-      const exportRevision = session.revision();
+      const capture = captureWorkingSnapshot();
       const taskState = taskStateAtExport();
-      const bytes = await exporting;
-      if (bytes && alive.current && !discardingRef.current && epoch === recoveryEpoch.current) {
+      const bytes = await capture.bytes;
+      if (alive.current && !discardingRef.current && epoch === recoveryEpoch.current) {
         const metadata = await saveDocxRecovery({ appProjectId, workbenchProjectId: taskState.document.workbenchProjectId,
-          baseBaselineId: taskState.document.baselineId, sourceSha256: taskState.document.sourceSha256 }, exportRevision, bytes, taskState);
+          baseBaselineId: taskState.document.baselineId, sourceSha256: taskState.document.sourceSha256 }, capture.revision, bytes, taskState);
         receiptCheckpoint.current = { metadata, document: taskState.document };
       }
     });
     recoveryQueueRef.current = write.then(() => undefined, () => undefined);
     return write;
-  }, [appProjectId, source, taskStateAtExport]);
+  }, [appProjectId, captureWorkingSnapshot, source, taskStateAtExport]);
   checkpointCurrent.current = checkpoint;
 
   useEffect(() => {
@@ -795,7 +814,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         flushSync(() => {
           setMaterialView("working");
           setStackForeground("current");
-          setShowPdf(false);
+          setPdfView(null);
           setShowCandidate(false);
           closeVersions();
           useWorkspaceSurfaceStore.getState().showWord();
@@ -988,7 +1007,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
 
   function showVersions() {
     if (sidePanel === "versions") { closeVersions(); return; }
-    setShowPdf(false);
+    setPdfView(null);
     setShowCandidate(false);
     setSidePanel("versions");
   }
@@ -1091,12 +1110,11 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
       return;
     }
     const session = sessionRef.current;
-    const workingEditor = editorRef.current;
-    if (!session || !workingEditor) throw new Error(text.notReady);
+    if (!session) throw new Error(text.notReady);
     try {
-      const captured = await captureWorkingDocxMaterial({ metadata, editor: workingEditor, session });
-      if (sessionRef.current !== session || editorRef.current !== workingEditor || session.revision() !== captured.sessionRevision) {
-        throw new DocxMaterialCaptureError("revision-changed");
+      const captured = await captureWorkingDocxMaterial({ metadata, editor: { captureSnapshot: captureWorkingSnapshot }, session });
+      if (sessionRef.current !== session || editorInstance.current !== liveEditor || session.revision() !== captured.sessionRevision) {
+        throw new DocxMaterialCaptureError();
       }
       const capturedIdentity = identityRef.current();
       openMaterialAnnotations(captured.document, selection?.anchor, {
@@ -1108,17 +1126,16 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         },
       });
     } catch (cause) {
-      if (cause instanceof DocxMaterialCaptureError && cause.code === "revision-changed") {
+      if (cause instanceof DocxMaterialCaptureError) {
         throw new Error(tEditor(($) => $.editor.materials.captureChanged));
       }
-      if (cause instanceof DocxMaterialCaptureError && cause.code === "not-ready") throw new Error(text.notReady);
       throw cause;
     }
   }
 
   async function save(expectedRevision?: number, signal?: AbortSignal, operation?: DocxRecoverySaveOperation, restore?: DocxVersionPreview): Promise<DocxSaveResult | undefined> {
     const session = sessionRef.current;
-    const editor = editorRef.current;
+    const editor = editorInstance.current;
     if (!source || !session || !editor || busySave.current || discardingRef.current || checkInFlight.current || checking ||
       recoveryConflict || resuming || !taskReady || saveRefused || (versionRestoreLock.current && !restore)) {
       if (restore) throw new Error(text.versionHistory.busy);
@@ -1144,14 +1161,17 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           if (currentOriginal === undefined || currentOriginal !== restore.originalSha256) throw new Error(text.versionHistory.sourceChanged);
           if (!alive.current || sessionRef.current !== session || session.revision() !== savedRevision) throw new Error(text.versionHistory.saveFirst);
         }
-        const retainedBytes = restore?.source.bytes ?? recoveredBytes.current;
-        const exporting = retainedBytes ? Promise.resolve(new Uint8Array(retainedBytes).buffer) : editor.save();
-        const exportRevision = session.revision();
-        const taskState: DocxRecoveryTaskState = restore ? { document: identityRef.current(), applied: [], receipts: [] } : taskStateAtExport();
-        const bytes = await exporting;
-        if (!bytes) throw new Error(text.notReady);
-        if (signal?.aborted) throw new Error("The DOCX save was cancelled before the fixed save was created.");
+        if (!restore && !recoveredBytes.current) await editor.prepareSave({ refreshFields: expectedRevision === undefined });
+        if (!alive.current || sessionRef.current !== session || editorInstance.current !== editor) throw new Error(text.notReady);
+        signal?.throwIfAborted();
+        if (expectedRevision !== undefined && session.revision() !== expectedRevision) throw new Error("The DOCX session changed before saving.");
+        const capture = restore ? { revision: session.revision(), bytes: Promise.resolve(new Uint8Array(restore.source.bytes).buffer) }
+          : captureWorkingSnapshot();
+        const exportRevision = capture.revision;
         if (expectedRevision !== undefined && exportRevision !== expectedRevision) throw new Error("The DOCX session changed before saving.");
+        const taskState: DocxRecoveryTaskState = restore ? { document: identityRef.current(), applied: [], receipts: [] } : taskStateAtExport();
+        const bytes = await capture.bytes;
+        if (signal?.aborted) throw new Error("The DOCX save was cancelled before the fixed save was created.");
         if (restore && session.revision() !== savedRevision) throw new Error(text.versionHistory.saveFirst);
         request = prepareDocxSave({ ...source, baseline_id: baselineId }, exportRevision, bytes);
         if (restore) request.reason = docxRestoreReason(restore.source.baseline_id);
@@ -1294,18 +1314,18 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   liveExportRef.current = download;
   liveFormatRef.current = async (query) => {
     const session = sessionRef.current;
-    const editor = editorRef.current;
+    const editor = editorInstance.current;
     if (!session || !editor || !source) throw new Error(text.notReady);
     formatDocumentRef.current = { sessionId, filename: source.filename, baselineId, savedRevision };
     if (formatReaderRef.current?.session !== session) {
       formatReaderRef.current = { session, read: createDocxFormatReader({
-        session, exportBytes: () => editor.save(), document: () => formatDocumentRef.current,
+        session, captureSnapshot: () => editor.captureSnapshot(), document: () => formatDocumentRef.current,
       }) };
     }
     return formatReaderRef.current.read(query);
   };
   liveCheckRef.current = async ({ template, signal }) => {
-    if (!source || sessionRef.current?.revision() !== savedRevision) throw new Error("Save the current draft before checking its format.");
+    if (!source || sessionRef.current?.revision() !== savedRevision || pendingSave) throw new Error(text.checkSaveFirst);
     if (busySave.current || checkInFlight.current || checking || discardingRef.current) throw new Error("A document operation is in progress. Wait for it to finish before checking.");
     signal?.throwIfAborted();
     checkInFlight.current = true;
@@ -1336,7 +1356,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   }
 
   function openCheckResults() {
-    setShowPdf(false);
+    setPdfView(null);
     setShowCandidate(false);
     clearVersionPreview();
     changeMaterialView("working");
@@ -1362,32 +1382,26 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     const selectionMatches = (versionId: string) => currentWorldId() === versionId && (isSelectionCurrent?.() ?? true);
     if (!source || !session || saveBlocked || busySave.current || checkInFlight.current || discardingRef.current ||
       !selectionMatches(targetWorld.version_id) || (refresh && (refresh !== pendingCheckRefresh || refresh.revision !== session.revision()))) return;
+    const requestedRevision = session.revision();
+    if (requestedRevision !== savedRevision || pendingSave) {
+      useWorkspaceSurfaceStore.getState().showWord();
+      setError(text.checkSaveFirst);
+      return;
+    }
     const startingRequest = useDocxWorkspaceStore.getState().request;
     const startingSurface = useWorkspaceSurfaceStore.getState().active;
     const startingProject = useFilesStore.getState().projectId;
     const workspaceUnchanged = () => useWorkspaceSurfaceStore.getState().active === startingSurface &&
       useFilesStore.getState().projectId === startingProject;
-    const requestedRevision = session.revision();
     const draftMatches = () => useFilesStore.getState().projectId === startingProject &&
       useDocxWorkspaceStore.getState().request === startingRequest &&
       sessionRef.current === session && session.revision() === requestedRevision;
-    const savingDraft = requestedRevision !== savedRevision || !!pendingSave;
-    const saveResult = savingDraft ? save() : undefined;
+    const checkedBaseline = baselineId;
     checkInFlight.current = true;
     setChecking(true);
     setError(null);
     setCheckRefresh(null);
     try {
-      const saved = await saveResult;
-      if (!alive.current) return;
-      if (savingDraft && !saved) {
-        if (workspaceUnchanged()) useWorkspaceSurfaceStore.getState().showWord();
-        return;
-      }
-      const checkedBaseline = saved?.baselineId ?? baselineId;
-      if (session.revision() !== requestedRevision || (saved && saved.revision !== requestedRevision)) {
-        throw new Error(text.checkDraftChanged);
-      }
       const assertDraft = (expectedWorld: string) => {
         if (!draftMatches()) throw new Error(text.checkDraftChanged);
         if (!selectionMatches(expectedWorld)) throw new Error(text.checkTemplateChanged);
@@ -1496,34 +1510,60 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   async function download() {
     setError(null);
     try {
-      const editor = editorRef.current;
-      const session = sessionRef.current;
-      if (!editor || !session || !source) throw new Error(text.notReady);
-      const sessionRevision = session.revision();
-      const bytes = sessionRevision === savedRevision ? savedBytes.current : await editor.save();
-      if (!bytes) throw new Error(text.notReady);
-      const result = await downloadDocxCopy(new Uint8Array(bytes), source.filename);
-      return { result, filename: source.filename, sessionId, sessionRevision, byteLength: bytes.byteLength };
+      if (!source) throw new Error(text.notReady);
+      const capture = captureWorkingSnapshot();
+      const bytes = new Uint8Array(await capture.bytes);
+      const result = await downloadWithPublicationReview(bytes, source.filename);
+      return { result, filename: source.filename, sessionId, sessionRevision: capture.revision, byteLength: bytes.byteLength };
     } catch (cause) {
       if (alive.current) setError(cause instanceof Error && cause.message === text.notReady ? text.notReady : text.export.failed);
       throw cause;
     }
   }
 
-  async function exportSavedPdf() {
-    if (!source || exportingPdf) return;
+  function downloadWithPublicationReview(bytes: Uint8Array, filename: string) {
+    const findings = publicationFindingsForMode(inspectDocxPublicationReview(bytes), anonymousPublication);
+    if (alive.current) setExportPublicationReview(findings.length ? { format: "docx", findings } : null);
+    return downloadDocxCopy(bytes, filename);
+  }
+
+  async function exportSavedPdf(confirmed?: DocxRender) {
+    if (!source || !editorReady || fontMeasurement.resolving || exportingPdf) return;
+    setPendingPdfExport(null);
     setExportingPdf(true);
     setError(null);
+    setExportPublicationReview(null);
+    const matchesVersion = (render: DocxRender) => {
+      const current = identityRef.current();
+      return current.baselineId === render.baseline_id && current.sourceSha256 === render.manifest.source_sha256;
+    };
     try {
-      const executable = await findDocxRenderer();
-      if (!executable) { setError(text.export.rendererRequired); return; }
-      const render = await ensureDocxRender(source.project_id, baselineId, executable);
-      if (render.baseline_id !== baselineId || render.manifest.source_sha256 !== source.source_sha256) {
+      const render = confirmed ?? await queryClient.fetchQuery(savedDocxRenderQuery(source.project_id, baselineId, fontRevision));
+      if (!alive.current) return;
+      if (!render) { setError(text.export.rendererRequired); return; }
+      if (render.baseline_id !== baselineId || !matchesVersion(render)) {
         setError(text.newBaseline);
         return;
       }
-      await downloadSavedDocxPdf(await loadDocxPdf(source.project_id, render), source.filename);
-    } catch { if (alive.current) setError(text.export.failed); }
+      if (render.manifest.layout?.findings.some((finding) => isConfirmedDocxLayoutFinding(finding) &&
+        (finding.code === "container_text_missing" || finding.code === "container_overflow"))) {
+        setPdfView(render);
+        setError(text.export.layoutBlocked);
+        return;
+      }
+      const findings = publicationFindingsForMode(render.manifest.publication_review?.findings ?? [{ code: "pdf_review_unverified" }], anonymousPublication);
+      const disclosed = findings.some(({ code }) => code === "pdf_review_annotations" || code === "pdf_deleted_revision_text" || code === "pdf_author_metadata");
+      if (disclosed && !confirmed) {
+        setPendingPdfExport(render);
+        return;
+      }
+      const bytes = await loadDocxPdf(source.project_id, render);
+      if (!alive.current) return;
+      if (!matchesVersion(render)) { setError(text.newBaseline); return; }
+      if (findings.length) setExportPublicationReview({ format: "pdf", findings });
+      setPdfView((view) => view && view !== "latest" ? render : view);
+      await downloadSavedDocxPdf(bytes, source.filename);
+    } catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : text.export.failed); }
     finally { if (alive.current) setExportingPdf(false); }
   }
 
@@ -1574,7 +1614,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     try {
       if (chat) useDocxWorkspaceStore.getState().restore();
       setShowCandidate(false);
-      setShowPdf(false);
+      setPdfView(null);
       clearVersionPreview();
       changeMaterialView("working");
       setSidePanel("format");
@@ -1583,11 +1623,8 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
       setFormatCandidate({ phase: "running" });
       const identity = identityRef.current();
       const expectedCheckId = pendingCandidate.current?.checkId ?? null;
-      const [bytes, originalHash] = await Promise.all([
-        identity.sessionRevision === identity.savedRevision ? savedBytes.current : recoveredBytes.current ?? editor.save(),
-        wordOriginalSha256(appProjectId, source.project_id, sourcePath),
-      ]);
-      if (!bytes) throw new Error(text.notReady);
+      const capture = captureWorkingSnapshot();
+      const [bytes, originalHash] = await Promise.all([capture.bytes, wordOriginalSha256(appProjectId, source.project_id, sourcePath)]);
       const captured: DocxSource = { ...source, baseline_id: identity.baselineId, source_sha256: identity.sourceSha256, bytes: new Uint8Array(bytes) };
       let execution: { effort?: EffortLevel } | "chat-tool" = "chat-tool";
       if (!chat) {
@@ -1619,6 +1656,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         original_source_sha256: originalHash,
         confirmed_items: retainedReviewItems(result.changes),
         unconfirmed_items: retainedReviewItems(result.unconfirmedChanges),
+        layout: result.layout,
       };
       const retained = await saveCandidateReview(captured.project_id, expectedCheckId, record);
       pendingCandidate.current = { checkId: check.check_id, basis: identity };
@@ -1628,7 +1666,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
       const unchanged = !result.changes.length && !result.unconfirmedChanges.length;
       if (alive.current) {
         const { bytes: nextBytes, world: nextWorld, refreshed, changes, unconfirmedChanges, findingReview } = result;
-        const review = { filename: captured.filename, bytes: nextBytes, world: nextWorld, refreshed, changes, unconfirmedChanges, findingReview };
+        const review = { filename: captured.filename, bytes: nextBytes, world: nextWorld, refreshed, changes, unconfirmedChanges, findingReview, layout: retained.layout };
         if (!matches) setFormatCandidate({ phase: "conflict", review });
         else if (unchanged) setFormatCandidate({ phase: "unchanged", review });
         else setFormatCandidate({ phase: "ready", review, adoption: {
@@ -1671,7 +1709,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
     flushSync(() => {
       clearVersionPreview();
       setShowCandidate(false);
-      setShowPdf(false);
+      setPdfView(null);
       changeMaterialView("working");
       setEditorReady(false);
       setTaskReady(false);
@@ -1749,7 +1787,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   }
 
   function jumpToCandidate(paraId: string) {
-    setShowPdf(false);
+    setPdfView(null);
     changeMaterialView("working");
     setCheckedTarget({ paraId });
     if (formatCandidate?.phase !== "adopted") {
@@ -1856,7 +1894,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
   const visibleMaterialSelection = originalInFront ? originalMaterialSelection : workingMaterialSelection;
 
   function showPanel(panel: DocxSidePanel) {
-    setShowPdf(false);
+    setPdfView(null);
     setShowCandidate(false);
     if (sidePanel === "versions") clearVersionPreview();
     setSidePanel((previous) => previous === panel && !showPdf ? null : panel);
@@ -1915,7 +1953,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           <div role="status" data-testid="docx-save-state" className="text-muted-foreground">
             {dirty || pendingSave ? text.unsaved : editorReady ? text.saved : null}
           </div>
-          {showPdf && <Button size="sm" variant="ghost" onClick={() => setShowPdf(false)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>}
+          {showPdf && <Button size="sm" variant="ghost" onClick={() => setPdfView(null)}>{t(($) => $.researchTools.workspace.backToDocument)}</Button>}
           <Button type="button" size="sm" variant="default" disabled={!canSave} aria-busy={saving && !checking} data-testid="docx-save"
             onClick={() => void save()}>
             {saving && !checking ? <Spinner size="sm" /> : <Save />}{text.save}
@@ -1945,9 +1983,13 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               </DropdownMenuItem>
               {formatCandidate && "review" in formatCandidate && formatCandidate.phase !== "adopted" && <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem data-testid="docx-download-candidate" onSelect={() => void downloadDocxCopy(formatCandidate.review.bytes, formatCandidate.review.filename)
+                <DropdownMenuItem data-testid="docx-download-candidate" onSelect={() => void downloadWithPublicationReview(formatCandidate.review.bytes, formatCandidate.review.filename)
                   .catch(() => setError(text.export.failed))}>{text.formatCandidate.download}</DropdownMenuItem>
               </>}
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem checked={anonymousPublication} onCheckedChange={setAnonymousPublication}>
+                {text.publication.anonymous}
+              </DropdownMenuCheckboxItem>
             </DropdownMenuContent>
           </DropdownMenu>
           {formatCandidate ? <Tooltip label={text.formatCandidate.title}>
@@ -1966,7 +2008,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           {hasSuggestion && !approvalInView && (!visiblePanel || sidePanel !== "suggestion") && <Button size="sm" variant="ghost" onClick={() => showPanel("suggestion")}>{text.suggestionTitle}</Button>}
           <DocxMaterialTools
             view={materialView}
-            onViewChange={(view) => { setShowPdf(false); setShowCandidate(false); closeVersions(); changeMaterialView(view); }}
+            onViewChange={(view) => { setPdfView(null); setShowCandidate(false); closeVersions(); changeMaterialView(view); }}
             onOpenVersions={showVersions}
             selectionAvailable={!!visibleMaterialSelection}
             disabled={!source || adopting}
@@ -1978,7 +2020,7 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               revokeDocxTurnApproval(sessionId);
               setShowCandidate(false);
               closeVersions();
-              setShowPdf(true);
+              setPdfView("latest");
             }}><FileText className="size-4" />{text.render.open}</DropdownMenuItem>
             <DropdownMenuItem data-testid="docx-open-fonts" disabled={!source} onSelect={() => showPanel("fonts")}><Type className="size-4" />{text.fonts.title}</DropdownMenuItem>
             <DropdownMenuItem data-testid="docx-open-activity" disabled={!source} onSelect={() => showPanel("activity")}><History className="size-4" />{text.taskActivity.title}</DropdownMenuItem>
@@ -2001,6 +2043,10 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           <Button size="sm" variant="outline" disabled={saving || !!pendingSave} onClick={() => void checkpointCurrent.current().then(flushReceipts).catch((cause) => setError(String(cause)))}>{text.taskActivity.retry}</Button>
         </div>}
         {error && !(pendingReceipts > 0 && error === receiptFailure.current) && <p role="alert" className="break-words rounded border border-destructive/30 p-2 text-xs text-destructive">{error}</p>}
+        {exportPublicationReview && <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-1">
+          <DocxPublicationNotice {...exportPublicationReview} anonymous />
+          <Button size="icon" variant="ghost" className="size-7" aria-label={text.closePanel} onClick={() => setExportPublicationReview(null)}><X /></Button>
+        </div>}
         {pendingCheckRefresh && activeSurface === "word" && <div>
           <Button size="sm" variant="outline" disabled={saveBlocked}
             onClick={() => void checkSaved(pendingCheckRefresh.previous, { refresh: pendingCheckRefresh })}>
@@ -2083,12 +2129,14 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
           </div>
           <section hidden={!showPdf} className={showPdf ? "flex min-h-0 flex-col overflow-hidden rounded border" : "hidden"} data-testid="docx-render-preview" data-docx-history="readonly">
             <DocxRenderPanel projectId={project.project_id} baselineId={baselineId} dirty={dirty} fontRevision={fontRevision}
-              fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf && activeSurface === "word"} onPreview={setPreview} />
+              fontsReady={editorReady && !fontMeasurement.resolving} enabled={showPdf && activeSurface === "word"}
+              selectedRender={pdfView === "latest" ? undefined : pdfView ?? undefined} anonymous={anonymousPublication} onPreview={setPreview} />
             <div className="min-h-0 flex-1">
               {pdfDocument && preview && <MaterialViewContext key={pdfDocument.documentId} document={pdfDocument} active={activeSurface === "word"} materialRole="result"><MaterialPdfView document={pdfDocument} bytes={preview.bytes} /></MaterialViewContext>}
             </div>
           </section>
           {formatVisible && <DocxFormatCandidatePanel state={formatCandidate} adopting={adopting} onJump={jumpToCandidate}
+            anonymous={anonymousPublication}
             adoptDisabled={saveBlocked || !!pendingSave || pendingReceipts > 0}
             onAdopt={() => void adoptFormatCandidate()} onStop={() => candidateRun.current?.abort()} onClose={() => { setShowCandidate(false); setFormatCandidate(null); setSidePanel(null); }}
             onReformat={() => { if ("review" in formatCandidate) void startFormatFromButton(formatCandidate.review.world.version_id).catch(() => {}); }} />}
@@ -2107,6 +2155,9 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
               onRestore={(retained) => { setVersionRestore({ preview: retained, baselineId, revision }); setVersionRestoreError(null); }} />}
             {sidePanel === "check" && <section aria-label={text.checked} className="space-y-2 text-xs" data-testid="docx-check-results"
               data-state={checkCurrent ? "current" : "earlier"}>
+              <DocxPublicationNotice findings={checkedPublicationReview} format="docx" anonymous={anonymousPublication} />
+              {checkedBytes && <DocxReferenceNotice projectId={project.project_id} baselineId={baselineId} bytes={checkedBytes}
+                onJump={(paraId) => { changeMaterialView("working"); setCheckedTarget({ paraId }); }} />}
               {checkReview && checkCurrent && world
                 ? world.template
                   ? <JournalTemplatePanel world={world} project={retainedProject} check={checkReview} compact
@@ -2156,6 +2207,21 @@ export default function DocxWorkspaceDialog({ appProjectId, project, world, sour
         </div>
         </div>
       </section>
+    <Dialog open={pendingPdfExport !== null} onOpenChange={(open) => { if (!open) setPendingPdfExport(null); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{text.publication.confirmPdf}</DialogTitle>
+          <DialogDescription>{text.publication.pdfHelp}</DialogDescription>
+        </DialogHeader>
+        {pendingPdfExport?.manifest.publication_review && <DocxPublicationNotice
+          findings={pendingPdfExport.manifest.publication_review.findings} format="pdf" anonymous={anonymousPublication} expanded />}
+        {pendingPdfExport && <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="ghost" onClick={() => setPendingPdfExport(null)}>{text.publication.cancel}</Button>
+          <Button variant="outline" onClick={() => { setPdfView(pendingPdfExport); setPendingPdfExport(null); }}>{text.render.open}</Button>
+          <Button onClick={() => void exportSavedPdf(pendingPdfExport)}>{text.publication.exportAnyway}</Button>
+        </div>}
+      </DialogContent>
+    </Dialog>
     <Dialog open={versionRestore !== null} onOpenChange={(open) => {
       if (!open && !busySave.current && !versionRestoreLock.current) setVersionRestore(null);
     }}>

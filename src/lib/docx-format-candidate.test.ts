@@ -188,6 +188,51 @@ describe("pure-format candidate bytes", () => {
     expect(result.candidateSha256).toBe(await digest(FORMAT_ONLY));
   });
 
+  it("keeps body XML comments and processing instructions when formatting changes", async () => {
+    const comment = "<!-- manuscript marker -->";
+    const instruction = "<?oleafly-review preserve   this text?>";
+    const source = packageBytes({ body: `${comment}${SOURCE_BODY}${instruction}` });
+    const candidate = (head: string, tail: string) =>
+      packageBytes({ body: `${head}${CANDIDATE_BODY}${tail}`, prefix: "w2" });
+    await expect(validateDocxFormatCandidateBytes(source, candidate(comment, instruction)))
+      .resolves.toMatchObject({ status: "accepted", issues: [] });
+
+    for (const bytes of [candidate("", instruction), candidate(comment, instruction.replace("   ", " ")),
+      candidate(instruction, comment)]) {
+      await expect(validateDocxFormatCandidateBytes(source, bytes)).resolves.toMatchObject({
+        status: "rejected",
+        issues: [{ code: "content_structure_changed", part: "/word/document.xml" }],
+      });
+    }
+  });
+
+  it("rejects relocated XML comments and instructions even when their order and content match", async () => {
+    const markup = "<!-- retained marker --><?review preserve location?>";
+    const body = `<w:p><w:r><w:t>Intro</w:t></w:r></w:p><w:p><w:r><w:t>Results</w:t></w:r></w:p>`;
+    const source = packageBytes({ body: `${markup}${body}` });
+
+    await expect(validateDocxFormatCandidateBytes(source, packageBytes({ body: `${body}${markup}` })))
+      .resolves.toMatchObject({ status: "rejected", issues: [{ code: "content_structure_changed", part: "/word/document.xml" }] });
+
+    const split = (first: string, last: string) => packageBytes({ body: body.replace("Results", `${first}${markup}${last}`) });
+    await expect(validateDocxFormatCandidateBytes(split("Res", "ults"), split("Resul", "ts")))
+      .resolves.toMatchObject({ status: "rejected", issues: [{ code: "content_structure_changed", part: "/word/document.xml" }] });
+  });
+
+  it("keeps marker positions stable when edit-only paragraph and run properties appear or disappear", async () => {
+    const comment = "<!-- paragraph note -->";
+    const pi = "<?check keep this position?>";
+    const source = packageBytes({ body: `<w:p>${comment}<w:r><w:rPr><w:b/></w:rPr>${pi}<w:t>Results</w:t></w:r></w:p>` });
+    const format = packageBytes({
+      body: `<w:p><w:pPr><w:jc w:val="center"/></w:pPr>${comment}<w:r>${pi}<w:t>Results</w:t></w:r></w:p>`,
+    });
+    await expect(validateDocxFormatCandidateBytes(source, format)).resolves.toMatchObject({ status: "accepted", issues: [] });
+
+    const movedOwner = packageBytes({ body: `<w:p><w:pPr><w:jc w:val="center"/>${comment}</w:pPr><w:r>${pi}<w:t>Results</w:t></w:r></w:p>` });
+    await expect(validateDocxFormatCandidateBytes(source, movedOwner)).resolves.toMatchObject({ status: "rejected",
+      issues: [{ code: "content_structure_changed", part: "/word/document.xml" }] });
+  });
+
   it.each([
     ["word/styles.xml", STYLES, STYLES.replace("<w:rPr>", '<w:pPr><w:keepNext/><w:pageBreakBefore/></w:pPr><w:rPr>')],
     ["word/settings.xml", `<w:settings xmlns:w="${W}"/>`, `<w:settings xmlns:w="${W}"><w:mirrorMargins/></w:settings>`],
@@ -316,7 +361,6 @@ describe("pure-format candidate bytes", () => {
       packageBytes({ body: SOURCE_BODY.replace(' xml:space="preserve"', "") }));
     expect(result.status).toBe("rejected");
     expect(result.issues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "text_changed", part: "/word/document.xml" }),
       expect.objectContaining({ code: "content_structure_changed", part: "/word/document.xml" }),
     ]));
   });
@@ -455,7 +499,7 @@ describe("pure-format candidate bytes", () => {
 
     expect(result.status).toBe("rejected");
     expect(result.issues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "text_changed", part: "/word/document.xml" }),
+      expect.objectContaining({ code: "content_structure_changed", part: "/word/document.xml" }),
     ]));
   });
 
@@ -465,7 +509,7 @@ describe("pure-format candidate bytes", () => {
 
     expect(result.status).toBe("rejected");
     expect(result.issues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "formula_changed", part: "/word/document.xml" }),
+      expect.objectContaining({ code: "content_structure_changed", part: "/word/document.xml" }),
     ]));
   });
 
@@ -481,7 +525,7 @@ describe("pure-format candidate bytes", () => {
     });
     const drawingResult = await validateDocxFormatCandidateBytes(SOURCE, changedDrawing);
     expect(drawingResult.issues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "image_changed", part: "/word/document.xml" }),
+      expect.objectContaining({ code: "content_structure_changed", part: "/word/document.xml" }),
     ]));
   });
 
@@ -549,8 +593,27 @@ describe("pure-format candidate bytes", () => {
     const added = await validateDocxFormatCandidateBytes(SOURCE, zipSync(entries));
     expect(added.issues).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: "package_entry_added", part: "/word/media/image2.png" }),
-      expect.objectContaining({ code: "image_changed", part: "/word/media/image2.png" }),
     ]));
+  });
+
+  it("keeps relationship XML comments and processing instructions across cosmetic changes", async () => {
+    const instruction = "<?relationship-review preserve   link context?>";
+    const comment = "<!-- preserved relationship -->";
+    const rels = RELS.replace("\n<Relationships", `\n${instruction}\n<Relationships`)
+      .replace("<Relationship Id", `${comment}<Relationship Id`);
+    const source = packageBytes({ rels });
+    const cosmeticRels = rels.replace(' standalone="yes"', "").replace(
+      `<Relationship Id="rId1" Type="${R}/image" Target="media/image1.png"/>`,
+      `<Relationship Target="media/image1.png" Type="${R}/image" Id="rId1"/>`,
+    );
+    await expect(validateDocxFormatCandidateBytes(source, packageBytes({ rels: cosmeticRels })))
+      .resolves.toMatchObject({ status: "accepted", issues: [] });
+    for (const token of [instruction, comment]) {
+      await expect(validateDocxFormatCandidateBytes(source, packageBytes({ rels: cosmeticRels.replace(token, "") })))
+        .resolves.toMatchObject({ status: "rejected", issues: [
+          { code: "content_structure_changed", part: "/word/_rels/document.xml.rels" },
+        ] });
+    }
   });
 
   it("rejects a truncated archive and unreadable changed XML", async () => {
@@ -579,11 +642,10 @@ describe("pure-format candidate bytes", () => {
 
     const result = await validateDocxFormatCandidateBytes(before, zipSync(entries));
     expect(result).toMatchObject({ status: "rejected", changedParts: ["/word/embeddings/oleObject1.bin"] });
-    expect(result.issues).toHaveLength(5);
+    expect(result.issues).toHaveLength(4);
     expect(result.issues.map(({ code, part }) => [code, part])).toEqual(expect.arrayContaining([
       ["package_entry_removed", "/word/styles.xml"],
       ["package_entry_removed", "/word/media/image1.png"],
-      ["image_changed", "/word/media/image1.png"],
       ["package_entry_added", "/word/styles-backup.xml"],
       ["binary_part_changed", "/word/embeddings/oleObject1.bin"],
     ]));

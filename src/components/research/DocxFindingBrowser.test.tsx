@@ -456,6 +456,32 @@ it("explains retained values in their displayed units and hides unsupported stru
   expect(screen.queryByText(/hidden|unknownToken|nested/)).not.toBeInTheDocument();
 });
 
+it("shows the distinct list and level sources once when a numbering location is expanded", async () => {
+  const groups = [group({ id: "references-numbering", category: "references", action: "numbering" })];
+  api.locations.mockResolvedValue({
+    locations: [location({ id: "reference-entry", label: "Reference entry", numbering_binding: {
+      numId: "6", ilvl: 1, markerText: "i.",
+      sources: { numId: { kind: "paragraph_style", style_id: "References" }, ilvl: { kind: "direct" } },
+    } })],
+    total: 1,
+    next_offset: null,
+  });
+  api.details.mockResolvedValue({
+    findings: [
+      finding({ case_id: "level", property_path: "paragraph.listItem.ilvl", observed: 1, expected: 0 }),
+      finding({ case_id: "format", property_path: "paragraph.listItem.numFmt", observed: "lowerRoman", expected: "decimal" }),
+    ],
+    total: 2,
+    next_offset: null,
+  });
+  render(<DocxFindingBrowser checkId="check-numbering" groups={groups} />);
+  fireEvent.click(screen.getByTestId("docx-finding-group-references-numbering"));
+  fireEvent.click(await screen.findByTestId("docx-finding-location-reference-entry"));
+  const details = within(screen.getByTestId("docx-finding-details"));
+  expect(await details.findByText("Manuscript: Level 2")).toBeInTheDocument();
+  expect(details.getByText("i. · List ID 6 (style References), level 2 (set on paragraph)")).toBeInTheDocument();
+});
+
 it("labels table, equation and figure context and pages exact checks by location", async () => {
   const groups = [
     group({ id: "table", category: "table", action: "row.height", table_area: "exception" }),

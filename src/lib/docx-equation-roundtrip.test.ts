@@ -4,10 +4,11 @@ import { createHash, webcrypto } from "node:crypto";
 import { existsSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { openTreeSession } from "@docx-editor.dev/core/binding";
-import type {
-  DocxEditorInstance,
-  PaginatedSurface,
-  TreeDocxSessionView,
+import {
+  createDocxEditor,
+  type DocxEditorInstance,
+  type PaginatedSurface,
+  type TreeDocxSessionView,
 } from "@docx-editor.dev/core/editor";
 import {
   createFixedMeasurer,
@@ -18,11 +19,12 @@ import {
 import {
   paragraphOffsetIndex,
   projectOmmlAtom,
+  readOoxmlPackage,
   storyParagraphs,
   writeOoxmlPackage,
 } from "@docx-editor.dev/core/store";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "./base64";
 import {
   compileDocxEquation,
@@ -30,6 +32,7 @@ import {
   type DocxEquationInput,
 } from "./docx-equation-conversion";
 import { createDocxSession, type DocxSession } from "./docx-session";
+import { createDocxFormatReader } from "./docx-format-reader";
 import { convertAdHoc } from "./tauri";
 
 vi.mock("./tauri", () => ({ convertAdHoc: vi.fn() }));
@@ -142,6 +145,81 @@ function openSession(bytes: Uint8Array) {
     save: () => writeOoxmlPackage(tree.currentPackage()),
   };
 }
+
+const mountedEditors: Array<{ editor: DocxEditorInstance; session: DocxSession; container: HTMLElement }> = [];
+
+function mountEditor(bytes: Uint8Array) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const editor = createDocxEditor({ container, document: bytes, mode: "edit" });
+  const session = createDocxSession(editor);
+  mountedEditors.push({ editor, session, container });
+  const surface = required(editor.surface);
+  const select = (index: number, from: number, to = from) => {
+    const paragraphId = required(surface.session.paragraphIds()[index]);
+    surface.setSelection({ anchor: { paragraphId, offset: from }, head: { paragraphId, offset: to } });
+  };
+  return { editor, session, surface, select };
+}
+
+afterEach(() => {
+  for (const { editor, session, container } of mountedEditors.splice(0)) {
+    session.dispose();
+    editor.destroy();
+    container.remove();
+  }
+});
+
+function withDocumentBody(body: string) {
+  const entries = unzipSync(packageBytes());
+  entries["word/document.xml"] = strToU8(
+    `<w:document xmlns:w="${W}" xmlns:m="${M}"><w:body>${body}<w:sectPr/></w:body></w:document>`,
+  );
+  return zipSync(entries);
+}
+
+const textRun = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+
+function mathBindings(session: DocxSession) {
+  return session.listParagraphs().map(({ handle }) => session.readParagraph(handle).atoms
+    .filter(({ kind }) => kind === "math")
+    .map(({ payload }) => payload as { source: { status: "bound" | "stale" | "unbound"; latex?: string } }));
+}
+
+it("keeps live formatting reads and frozen draft snapshots at their requested revision", async () => {
+  const paper = withDocumentBody(
+    '<w:p><w:bookmarkStart w:id="1" w:name="term"/>' + textRun("Closing Date") + '<w:bookmarkEnd w:id="1"/></w:p>' +
+    '<w:p><w:fldSimple w:instr="REF term">' + textRun("Closing Date") + '</w:fldSimple></w:p>' +
+    '<w:p><w:fldSimple w:instr="SEQ Figure">' + textRun("9") + '</w:fldSimple></w:p>',
+  );
+  const { editor, session, surface, select } = mountEditor(paper);
+  const results = async (bytes: Promise<ArrayBuffer>) => {
+    const xml = parseXml(unzipSync(new Uint8Array(await bytes))["word/document.xml"]);
+    return elements(xml, W, "fldSimple").map((field) => field.textContent);
+  };
+
+  select(0, 0);
+  surface.type("The ");
+  surface.flushPendingInput();
+  const revision = session.revision();
+  expect(revision).toBe(1);
+  const snapshot = editor.captureSnapshot();
+  const read = createDocxFormatReader({
+    session,
+    captureSnapshot: () => editor.captureSnapshot(),
+    document: () => ({ sessionId: "live", filename: "test.docx", baselineId: "saved", savedRevision: 0 }),
+  });
+  await expect(read({ kind: "review", expectedRevision: revision })).resolves.toMatchObject({ revision });
+  expect(session.revision()).toBe(revision);
+  expect(snapshot.revision).toBe(revision);
+
+  await editor.prepareSave({ refreshFields: false });
+  expect(session.revision()).toBe(revision);
+  await editor.prepareSave({ refreshFields: true });
+  expect(session.revision()).toBe(revision + 1);
+  expect(await results(snapshot.bytes)).toEqual(["Closing Date", "9"]);
+  expect(await results(editor.captureSnapshot().bytes)).toEqual(["The Closing Date", "9"]);
+});
 
 function firstParagraph(session: DocxSession) {
   const paragraph = session.listParagraphs()[0];
@@ -497,6 +575,90 @@ describe.skipIf(!existsSync(pandoc))("real Pandoc equation roundtrip", () => {
         report: [],
       };
     });
+  });
+
+  it("keeps LaTeX with its formula through ordinary typing, a paragraph split, copy and move", async () => {
+    const input = { latex: "\\frac{x}{y}", display: false };
+    const paper = withDocumentBody(`<w:p>${textRun("Before after")}</w:p><w:p>${textRun("Next line")}</w:p>`);
+    const source = mountEditor(paper);
+    const binding = expect.objectContaining({ source: expect.objectContaining({ status: "bound", latex: input.latex }) });
+    expect(await compileAndWrite(source.session, input)).toMatchObject({ ok: true, changed: true });
+    source.select(0, 7);
+    source.surface.type("see ");
+    source.surface.flushPendingInput();
+    expect(mathBindings(source.session)).toEqual([[binding], []]);
+
+    source.select(0, 11);
+    source.surface.splitParagraph();
+    expect(mathBindings(source.session)).toEqual([[], [binding], []]);
+
+    source.select(1, 0, 1);
+    const flavours = source.surface.copyFlavours();
+    const clipboard = required(/data-docx-fragment="([^"]+)"/.exec(required(flavours.html))?.[1]);
+    const fragment = new Uint8Array(Buffer.from(clipboard, "base64"));
+    expect(readOoxmlPackage(fragment)).toMatchObject({ ok: true });
+    const paste = (target: ReturnType<typeof mountEditor>, paragraph: number, offset = 0) => {
+      target.select(paragraph, offset);
+      const result = target.editor.exec({ type: "paste", text: flavours.text, html: required(flavours.html) });
+      expect(result, target.editor.snapshot().lastRejection ?? "").toMatchObject({ ok: true, changed: true });
+    };
+    paste(source, 2);
+    expect(mathBindings(source.session)).toEqual([[], [binding], [binding]]);
+
+    const other = mountEditor(paper);
+    paste(other, 1);
+    const otherReopened = mountEditor(new Uint8Array(await other.editor.captureSnapshot().bytes));
+    expect(mathBindings(otherReopened.session)).toEqual([[], [binding]]);
+
+    const sourceBytes = new Uint8Array(await source.editor.captureSnapshot().bytes);
+    const savedXml = parseXml(unzipSync(sourceBytes)["word/document.xml"]);
+    const names = elements(savedXml, W, "bookmarkStart").map((node) => required(node.getAttributeNS(W, "name")));
+    expect(names).toHaveLength(2);
+    expect(new Set(names).size).toBe(2);
+    const reopened = mountEditor(sourceBytes);
+    expect(mathBindings(reopened.session)).toEqual([[], [binding], [binding]]);
+
+    source.select(1, 0, 1);
+    expect(source.editor.exec({ type: "cut" })).toMatchObject({ ok: true, changed: true });
+    paste(source, 0, 11);
+    expect(mathBindings(source.session)).toEqual([[binding], [], [binding]]);
+  });
+
+  it("keeps pasted LaTeX editable when a display formula becomes inline", async () => {
+    const latex = "\\frac{x}{y}";
+    const macros = "\\newcommand{\\testvar}{x}";
+    const paper = packageBytes(true);
+    const source = mountEditor(paper);
+    expect(await compileAndWrite(source.session, { latex, macros, display: true })).toMatchObject({ ok: true, changed: true });
+    source.select(0, 0, 1);
+    const flavours = source.surface.copyFlavours();
+    const target = mountEditor(paper);
+    function paste(paragraph: number, offset: number) {
+      target.select(paragraph, offset);
+      expect(target.editor.exec({ type: "paste", text: flavours.text, html: required(flavours.html) }))
+        .toMatchObject({ ok: true, changed: true });
+    }
+    function binding(display: boolean) {
+      const sourceHash = createHash("sha256")
+        .update(JSON.stringify({ version: 1, latex, macros, display }))
+        .digest("hex");
+      return expect.objectContaining({ source: { status: "bound", latex, macros, display, sourceHash } });
+    }
+
+    paste(0, 0);
+    expect(mathBindings(target.session)).toEqual([[binding(true)], [], []]);
+    paste(2, 7);
+    expect(mathBindings(target.session)).toEqual([[binding(true)], [], [binding(false)], []]);
+    expect(target.editor.exec({ type: "undo" })).toMatchObject({ ok: true, changed: true });
+    expect(mathBindings(target.session)).toEqual([[binding(true)], [], []]);
+    expect(target.editor.exec({ type: "redo" })).toMatchObject({ ok: true, changed: true });
+    const bytes = new Uint8Array(await target.editor.captureSnapshot().bytes);
+    const saved = inspectPackage(bytes);
+    expect(saved.equations).toHaveLength(2);
+    expect(elements(saved.documentXml, M, "oMathPara")).toHaveLength(1);
+    expect(saved.sources).toHaveLength(2);
+    expect(saved.adjacent).toEqual(inspectPackage(paper).adjacent);
+    expect(mathBindings(mountEditor(bytes).session)).toEqual([[binding(true)], [], [binding(false)], []]);
   });
 
   it.each(formulas)(

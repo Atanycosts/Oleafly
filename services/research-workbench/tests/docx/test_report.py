@@ -13,7 +13,7 @@ def test_report_is_json_compatible_and_preserves_source_identity() -> None:
     report = docx_read_result_to_report(read_docx(source))
 
     json.dumps(report, ensure_ascii=False)
-    assert report["version"] == "1.0.0"
+    assert report["version"] == "1.1.0"
     assert report["source"]["sha256"] == read_docx(source).source_sha256
     assert report["source"]["read_only"] is True
     assert report["status"] == "partial"
@@ -42,8 +42,7 @@ def test_report_preserves_unsupported_objects_and_issues() -> None:
     assert objects_by_kind["chart"]["parse_status"] == "unsupported"
     assert "word/charts/chart1.xml" in objects_by_kind["chart"]["related_parts"]
     assert objects_by_kind["ole"]["available_preview"] == ["word/media/image1.emf"]
-    assert report["coverage"]
-    assert report["coverage"]["docx-complex-embedded-objects"]["status"] == "partial"
+    assert "coverage" not in report
 
 
 def test_report_declares_actual_read_ranges_and_limitations() -> None:

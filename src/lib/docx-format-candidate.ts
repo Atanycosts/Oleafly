@@ -1,17 +1,17 @@
 import {
-  readOoxmlPart,
-  readZip,
   WML_NAMESPACE_URI,
   type OoxmlElement,
   type OoxmlNode,
 } from "@docx-editor.dev/core/store";
+import { SaxesParser } from "saxes";
 import { bytesToBase64 } from "@/lib/base64";
+import { isDocxXmlPart, readDocxPackageEntries, readDocxXmlPart, WORD_REVISION_ELEMENTS } from "@/lib/docx-package-xml";
 import { docxContentSha256 } from "@/lib/docx-recovery";
 import type { DocxCandidateReviewRecord } from "@/lib/docx-format-candidate-review";
 import { loadDocxSource, saveDocxBaseline, type DocxSource } from "@/lib/docx-workbench";
 import { journalRequest, JournalWorkbenchError, type JournalBinding, type JournalProject } from "@/lib/journal-workbench";
 
-export const DOCX_FORMAT_CANDIDATE_VALIDATION_VERSION = "docx-pure-format-1.4.0";
+export const DOCX_FORMAT_CANDIDATE_VALIDATION_VERSION = "docx-pure-format-1.7.0";
 
 const MC_NAMESPACE_URI = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const OMML_NAMESPACE_URI = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -31,21 +31,6 @@ const EDITABLE_RUN_PROPERTIES = new Map<string, ReadonlySet<string>>([
   ["sz", new Set(["val"])],
   ["szCs", new Set(["val"])],
 ]);
-const REVISION_ELEMENTS = new Set([
-  "del",
-  "ins",
-  "moveFrom",
-  "moveTo",
-  "numberingChange",
-  "pPrChange",
-  "rPrChange",
-  "sectPrChange",
-  "tblGridChange",
-  "tblPrChange",
-  "tblPrExChange",
-  "tcPrChange",
-  "trPrChange",
-]);
 const TEXT_ELEMENTS = new Set(["t", "delText", "instrText", "delInstrText"]);
 const DRAWING_ELEMENTS = new Set(["drawing", "pict", "object"]);
 const MC_PREFIX_LISTS = new Set(["Ignorable", "MustUnderstand"]);
@@ -55,8 +40,6 @@ export type DocxFormatCandidateIssueCode =
   | "invalid_docx"
   | "package_entry_added"
   | "package_entry_removed"
-  | "text_changed"
-  | "formula_changed"
   | "image_changed"
   | "row_properties_changed"
   | "binary_part_changed"
@@ -92,11 +75,8 @@ const ROOT_CONTEXT: CanonicalContext = { insideTable: false, comments: false, na
 
 interface ParsedXmlPart {
   root: OoxmlElement;
-  canonical: string;
-  protected: string;
-  text: string;
-  formulas: string;
-  drawings: string;
+  structure: string;
+  xmlMisc: string;
 }
 
 function nonBlank(value: string, label: string): string {
@@ -104,17 +84,8 @@ function nonBlank(value: string, label: string): string {
   return value;
 }
 
-function logicalPartName(name: string): string {
-  return name.startsWith("/") ? name : `/${name}`;
-}
-
-function isXmlPart(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower.endsWith(".xml") || lower.endsWith(".rels");
-}
-
 function isMediaPart(name: string): boolean {
-  return logicalPartName(name).toLowerCase().startsWith("/word/media/");
+  return name.toLowerCase().startsWith("/word/media/");
 }
 
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -146,11 +117,10 @@ function ignoredAttribute(namespaceUri: string, localName: string, node: OoxmlEl
   return namespaceUri === WML_NAMESPACE_URI && localName.startsWith("rsid");
 }
 
-function editableFormattingAttributes(node: OoxmlElement, parent: OoxmlElement | undefined): ReadonlySet<string> | undefined {
-  if (node.namespaceUri !== WML_NAMESPACE_URI || parent?.namespaceUri !== WML_NAMESPACE_URI) return undefined;
-  const properties = parent.localName === "pPr" ? EDITABLE_PARAGRAPH_PROPERTIES
-    : parent.localName === "rPr" ? EDITABLE_RUN_PROPERTIES : undefined;
-  return properties?.get(node.localName);
+function editableFormattingAttributes(localName: string, parentLocalName?: string): ReadonlySet<string> | undefined {
+  const properties = parentLocalName === "pPr" ? EDITABLE_PARAGRAPH_PROPERTIES
+    : parentLocalName === "rPr" ? EDITABLE_RUN_PROPERTIES : undefined;
+  return properties?.get(localName);
 }
 
 function compatibilityAttributeValue(
@@ -187,7 +157,7 @@ function elementContext(node: OoxmlElement, parent: CanonicalContext): Canonical
 
 function canonicalNode(
   node: OoxmlNode,
-  mode: "full" | "protected" | "revision" | "formula" | "drawing",
+  mode: "full" | "protected" | "revision",
   parent?: OoxmlElement,
   context = ROOT_CONTEXT,
 ): CanonicalNode | null {
@@ -196,14 +166,17 @@ function canonicalNode(
     return ["t", node.value];
   }
   const isWord = node.namespaceUri === WML_NAMESPACE_URI;
+  if ((node.namespaceUri === OMML_NAMESPACE_URI && (node.localName === "oMath" || node.localName === "oMathPara")) ||
+    (isWord && DRAWING_ELEMENTS.has(node.localName))) {
+    mode = "full";
+  }
   if ((mode === "protected" || mode === "revision") && isWord && FORMAT_CACHE_ELEMENTS.has(node.localName)) {
     return null;
   }
   if (mode === "protected" && isWord && node.localName === "trPr" &&
     parent?.namespaceUri === WML_NAMESPACE_URI && parent.localName === "tr") return null;
-  const editable = mode === "protected" && !context.insideTable ? editableFormattingAttributes(node, parent) : undefined;
-  if (mode === "formula" && node.namespaceUri !== OMML_NAMESPACE_URI) return null;
-  if (mode === "drawing" && !(node.namespaceUri === WML_NAMESPACE_URI && DRAWING_ELEMENTS.has(node.localName))) return null;
+  const editable = mode === "protected" && isWord && !context.insideTable && parent?.namespaceUri === WML_NAMESPACE_URI
+    ? editableFormattingAttributes(node.localName, parent.localName) : undefined;
   const childContext = elementContext(node, context);
   const attributes = node.attributes
     .filter(({ namespaceUri, localName }) => !(namespaceUri === WML_NAMESPACE_URI && editable?.has(localName)) &&
@@ -211,77 +184,106 @@ function canonicalNode(
     .map((attribute) => [attribute.namespaceUri, attribute.localName,
       compatibilityAttributeValue(node, attribute, childContext.namespaces)] as const)
     .sort((left, right) => `${left[0]}\0${left[1]}`.localeCompare(`${right[0]}\0${right[1]}`));
-  const childMode = mode === "protected" && isWord && REVISION_ELEMENTS.has(node.localName) ? "revision" : mode;
+  const childMode = mode === "protected" && isWord && WORD_REVISION_ELEMENTS.has(node.localName) ? "revision" : mode;
   const children = node.children
-    .map((child) => canonicalNode(child, mode === "formula" || mode === "drawing" ? "full" : childMode, node, childContext))
+    .map((child) => canonicalNode(child, childMode, node, childContext))
     .filter((child): child is CanonicalNode => child !== null);
   if (mode === "protected" && isWord && (editable || node.localName === "pPr" || node.localName === "rPr") &&
     attributes.length === 0 && children.length === 0) return null;
   return ["e", node.namespaceUri, node.localName, attributes, children];
 }
 
-function featureProjection(root: OoxmlElement, mode: "formula" | "drawing"): string {
-  const nodes: CanonicalNode[] = [];
-  const walk = (node: OoxmlNode, context: CanonicalContext): void => {
-    if (node.kind === "textValue") return;
-    const match = mode === "formula"
-      ? node.namespaceUri === OMML_NAMESPACE_URI && (node.localName === "oMath" || node.localName === "oMathPara")
-      : node.namespaceUri === WML_NAMESPACE_URI && DRAWING_ELEMENTS.has(node.localName);
-    if (match) {
-      const projected = canonicalNode(node, mode, undefined, context);
-      if (projected) nodes.push(projected);
-      return;
+interface XmlMarkerFrame {
+  name: string;
+  pathEntry: readonly [namespace: string, name: string, occurrence: number];
+  siblings: Map<string, number>;
+  children: number;
+  textLength: number;
+  pendingText: string;
+  pendingMarkers: { index: number; offset: number }[];
+  preserveSpace: boolean;
+  insideTable: boolean;
+  insideRevision: boolean;
+  formattingOnly: boolean;
+}
+
+/** Record each token's owner, position among protected children and offset in decoded text. */
+function xmlMarkerPositions(xml: string, markup: readonly string[], mainDocument: boolean): string {
+  if (!markup.length) return "[]";
+  const frame = (options?: Partial<XmlMarkerFrame>): XmlMarkerFrame => ({
+    name: "", pathEntry: ["", "", 0], siblings: new Map(), children: 0, textLength: 0, pendingText: "",
+    pendingMarkers: [], preserveSpace: false, insideTable: false, insideRevision: false, formattingOnly: false,
+    ...options,
+  });
+  const stack = [frame()];
+  const positions: unknown[] = [];
+  const flushText = (owner: XmlMarkerFrame) => {
+    const significant = owner.preserveSpace || isTextValue(owner.pendingText, owner.name);
+    for (const { index, offset } of owner.pendingMarkers) {
+      positions[index] = [markup[index], stack.slice(1).map(({ pathEntry }) => pathEntry), owner.children,
+        owner.textLength + (significant ? offset : 0)];
     }
-    const childContext = elementContext(node, context);
-    for (const child of node.children) walk(child, childContext);
+    if (significant) owner.textLength += owner.pendingText.length;
+    owner.pendingText = "";
+    owner.pendingMarkers.length = 0;
   };
-  walk(root, ROOT_CONTEXT);
-  return stableJson(nodes);
+  const parser = new SaxesParser({ xmlns: true });
+  let tokenIndex = 0;
+  const remember = () => {
+    const owner = stack.at(-1)!;
+    owner.pendingMarkers.push({ index: tokenIndex++, offset: owner.pendingText.length });
+  };
+  parser.on("comment", remember);
+  parser.on("processinginstruction", remember);
+  const addText = (text: string) => { stack.at(-1)!.pendingText += text; };
+  parser.on("text", addText);
+  parser.on("cdata", addText);
+  parser.on("opentag", ({ uri, local, attributes }) => {
+    const owner = stack.at(-1)!;
+    flushText(owner);
+    const key = `${uri}\0${local}`;
+    const occurrence = owner.siblings.get(key) ?? 0;
+    owner.siblings.set(key, occurrence + 1);
+    const isWord = uri === WML_NAMESPACE_URI;
+    const insideTable = owner.insideTable || (isWord && local === "tbl");
+    const insideRevision = owner.insideRevision || (isWord && WORD_REVISION_ELEMENTS.has(local));
+    const wordParent = owner.pathEntry[0] === WML_NAMESPACE_URI ? owner.name : undefined;
+    const normalizeFormatting = mainDocument && isWord && !insideRevision;
+    const editable = normalizeFormatting && !insideTable ? editableFormattingAttributes(local, wordParent) : undefined;
+    const propertyContainer = normalizeFormatting &&
+      (local === "pPr" || local === "rPr" || (local === "trPr" && wordParent === "tr"));
+    const cache = mainDocument && isWord && FORMAT_CACHE_ELEMENTS.has(local);
+    const rowFlag = normalizeFormatting && wordParent === "trPr" && (local === "cantSplit" || local === "tblHeader");
+    const authoredAttributes = Object.values(attributes).filter((attr) => attr.uri !== "http://www.w3.org/2000/xmlns/");
+    const formattingOnly = cache || (rowFlag && (authoredAttributes.length === 0 ||
+      (authoredAttributes.length === 1 && authoredAttributes.every(({ uri, local, value }) =>
+        uri === WML_NAMESPACE_URI && local === "val" && ["1", "on", "true"].includes(value))))) ||
+      ((!!editable || propertyContainer) && authoredAttributes.every(({ uri, local }) =>
+        uri === WML_NAMESPACE_URI && (editable?.has(local) || local.startsWith("rsid"))));
+    const space = authoredAttributes.find((attr) => attr.uri === XML_NAMESPACE_URI && attr.local === "space");
+    stack.push(frame({ name: local, pathEntry: [uri, local, occurrence],
+      insideTable, insideRevision, formattingOnly, preserveSpace: space ? space.value === "preserve" : owner.preserveSpace }));
+  });
+  parser.on("closetag", () => {
+    const owner = stack.at(-1)!;
+    flushText(owner);
+    stack.pop();
+    if (!owner.formattingOnly || owner.children || owner.textLength) stack.at(-1)!.children++;
+  });
+  parser.write(xml).close();
+  flushText(stack[0]);
+  if (tokenIndex !== markup.length) throw new Error("Could not locate every XML comment or processing instruction.");
+  return stableJson(positions);
 }
 
 function parseXmlPart(name: string, bytes: Uint8Array): ParsedXmlPart {
-  let xml: string;
-  try {
-    xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw new Error(`${name} is not valid UTF-8 XML.`);
-  }
-  const contentType = name.toLowerCase().endsWith(".rels")
-    ? "application/vnd.openxmlformats-package.relationships+xml"
-    : "application/xml";
-  const parsed = readOoxmlPart(xml, { name: logicalPartName(name), contentType });
-  if (!parsed.ok) throw new Error(`${name} could not be parsed: ${parsed.reason}.`);
+  const { root, xml, markup } = readDocxXmlPart(name, bytes);
+  const mainDocument = root.namespaceUri === WML_NAMESPACE_URI && root.localName === "document";
   return {
-    root: parsed.part.root,
-    canonical: stableJson(canonicalNode(parsed.part.root, "full")),
-    protected: stableJson(canonicalNode(parsed.part.root, "protected")),
-    text: stableJson(parsed.part.root.children.flatMap(function collectText(node: OoxmlNode): string[] {
-      if (node.kind === "textValue") return [];
-      const own: string[] = node.namespaceUri === WML_NAMESPACE_URI && TEXT_ELEMENTS.has(node.localName)
-        ? node.children
-          .map((child) => child.kind === "textValue" ? child.value : null)
-          .filter((value): value is string => value !== null)
-        : [];
-      return [...own, ...node.children.flatMap(collectText)];
-    })),
-    formulas: featureProjection(parsed.part.root, "formula"),
-    drawings: featureProjection(parsed.part.root, "drawing"),
+    root,
+    structure: stableJson(canonicalNode(root, mainDocument ? "protected" : "full")),
+    xmlMisc: xmlMarkerPositions(xml, markup, mainDocument),
   };
-}
-
-function packageEntries(bytes: Uint8Array): Map<string, Uint8Array> {
-  const archive = readZip(bytes);
-  if (!archive.ok) {
-    throw new Error(
-      `The DOCX package could not be read: ${archive.reason}${archive.detail ? ` (${archive.detail})` : ""}.`,
-    );
-  }
-  return new Map(Array.from(archive.entries, ([name, content]) => [logicalPartName(name), content]));
-}
-
-function isContentStoryPart(part: ParsedXmlPart): boolean {
-  return part.root.namespaceUri === WML_NAMESPACE_URI &&
-    ["document", "hdr", "ftr", "footnotes", "endnotes", "comments"].includes(part.root.localName);
 }
 
 function rowProperties(root: OoxmlElement) {
@@ -332,7 +334,8 @@ function preservesRowProperties(source: OoxmlElement, candidate: OoxmlElement): 
  * Binary package entries must match exactly. Main-document XML is compared after removing
  * only supported paragraph and run formatting attributes. Section geometry, table and cell
  * properties, existing row rules, paragraph frames, tabs and page flow, style references,
- * revisions, text, formulas, drawings, and the other stories and package parts stay protected.
+ * revisions, text, formulas, drawings, XML comments and processing instructions, and the other
+ * stories and package parts stay protected.
  */
 export async function validateDocxFormatCandidateBytes(
   sourceBytes: Uint8Array,
@@ -345,8 +348,8 @@ export async function validateDocxFormatCandidateBytes(
   let sourceParts: Map<string, Uint8Array>;
   let candidateParts: Map<string, Uint8Array>;
   try {
-    sourceParts = packageEntries(sourceBytes);
-    candidateParts = packageEntries(candidateBytes);
+    sourceParts = readDocxPackageEntries(sourceBytes);
+    candidateParts = readDocxPackageEntries(candidateBytes);
   } catch (cause) {
     return {
       status: "rejected",
@@ -361,17 +364,11 @@ export async function validateDocxFormatCandidateBytes(
   for (const name of sourceParts.keys()) {
     if (!candidateParts.has(name)) {
       issues.push({ code: "package_entry_removed", part: name, detail: `${name} was removed.` });
-      if (isMediaPart(name)) {
-        issues.push({ code: "image_changed", part: name, detail: `${name} is a protected media part.` });
-      }
     }
   }
   for (const name of candidateParts.keys()) {
     if (!sourceParts.has(name)) {
       issues.push({ code: "package_entry_added", part: name, detail: `${name} was added.` });
-      if (isMediaPart(name)) {
-        issues.push({ code: "image_changed", part: name, detail: `${name} is a protected media part.` });
-      }
     }
   }
 
@@ -379,7 +376,7 @@ export async function validateDocxFormatCandidateBytes(
     const candidate = candidateParts.get(name);
     if (!candidate || equalBytes(source, candidate)) continue;
     changedParts.add(name);
-    if (!isXmlPart(name)) {
+    if (!isDocxXmlPart(name)) {
       issues.push(isMediaPart(name)
         ? { code: "image_changed", part: name, detail: "Media bytes changed." }
         : { code: "binary_part_changed", part: name, detail: "A package binary changed." });
@@ -394,35 +391,23 @@ export async function validateDocxFormatCandidateBytes(
       issues.push({ code: "xml_unreadable", part: name, detail: String(cause) });
       continue;
     }
-    if (isContentStoryPart(sourceXml)) {
-      const mainDocument = sourceXml.root.localName === "document";
-      if (sourceXml.text !== candidateXml.text) {
-        issues.push({ code: "text_changed", part: name, detail: "Document text changed." });
-      }
-      if (sourceXml.formulas !== candidateXml.formulas) {
-        issues.push({ code: "formula_changed", part: name, detail: "A formula changed." });
-      }
-      if (sourceXml.drawings !== candidateXml.drawings) {
-        issues.push({ code: "image_changed", part: name, detail: "A drawing or embedded object changed." });
-      }
-      if (mainDocument && !preservesRowProperties(sourceXml.root, candidateXml.root)) {
-        issues.push({ code: "row_properties_changed", part: name,
-          detail: "Existing table row properties changed, or a write went beyond adding a pagination flag." });
-      }
-      if (mainDocument ? sourceXml.protected !== candidateXml.protected : sourceXml.canonical !== candidateXml.canonical) {
-        issues.push({
-          code: "content_structure_changed",
-          part: name,
-          detail: mainDocument ? "Protected document structure changed beyond formatting." : "A read-only Word story changed.",
-        });
-      }
-      continue;
-    }
-    if (sourceXml.canonical !== candidateXml.canonical) {
+    if (sourceXml.xmlMisc !== candidateXml.xmlMisc) {
       issues.push({
         code: "content_structure_changed",
         part: name,
-        detail: "A protected package part changed.",
+        detail: "XML comments or processing instructions changed or moved.",
+      });
+    }
+    const mainDocument = sourceXml.root.namespaceUri === WML_NAMESPACE_URI && sourceXml.root.localName === "document";
+    if (mainDocument && !preservesRowProperties(sourceXml.root, candidateXml.root)) {
+      issues.push({ code: "row_properties_changed", part: name,
+        detail: "Existing table row properties changed, or a write went beyond adding a pagination flag." });
+    }
+    if (sourceXml.structure !== candidateXml.structure) {
+      issues.push({
+        code: "content_structure_changed",
+        part: name,
+        detail: mainDocument ? "Protected document content or structure changed." : "A protected package part changed.",
       });
     }
   }

@@ -435,3 +435,18 @@ new file mode 100644
 +  expect(styles).not.toContain('Stale');
 +  expect(styles).not.toContain('asciiTheme');
 +});
+diff --git a/packages/core/src/store/__tests__/canonical-primitive-variant-coverage.ts b/packages/core/src/store/__tests__/canonical-primitive-variant-coverage.ts
+index 7ea8a05..d6026d2 100644
+--- a/packages/core/src/store/__tests__/canonical-primitive-variant-coverage.ts
++++ b/packages/core/src/store/__tests__/canonical-primitive-variant-coverage.ts
+@@ -108,6 +108,10 @@ const PARAGRAPH_PROPERTY_FIXTURES: readonly VariantFixture[] = [
+     localName: 'ind',
+     attributes: { start: '720', end: '360', firstLine: '240' },
+   }),
++  paraProp('framePr', {
++    localName: 'framePr',
++    attributes: { w: '10000', wrap: 'notBeside', hAnchor: 'page' },
++  }),
+   paraProp('keepNext', { localName: 'keepNext' }),
+   paraProp('keepLines', { localName: 'keepLines' }),
+   paraProp('widowControl', { localName: 'widowControl', attributes: { val: 'false' } }),

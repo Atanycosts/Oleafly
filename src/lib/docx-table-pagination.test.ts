@@ -2,9 +2,11 @@ import { readOoxmlPackage, writeOoxmlPackage } from "@docx-editor.dev/core/store
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { openDocxFormatFacts } from "./docx-format";
+import type { DocxRenderTable } from "./docx-render";
 import {
   applyDocxTablePagination,
-  planDocxTablePagination,
+  planRenderedDocxHeaderRepairs,
+  planRenderedDocxRowRepairs,
   verifyDocxTablePagination,
 } from "./docx-table-pagination";
 
@@ -37,15 +39,44 @@ function docx(
   return zipSync(parts);
 }
 
-const textCell = (text: string) => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+const textCell = (text: string, properties = "") =>
+  `<w:tc>${properties ? `<w:tcPr>${properties}</w:tcPr>` : ""}<w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
 const row = (text: string, properties = "", cell = textCell("42")) =>
   `<w:tr>${properties ? `<w:trPr>${properties}</w:trPr>` : ""}${textCell(text)}${cell}</w:tr>`;
-const table = (rows: string, styleId?: string) =>
-  `<w:tbl><w:tblPr>${styleId ? `<w:tblStyle w:val="${styleId}"/>` : ""}</w:tblPr>` +
+const table = (rows: string, styleId?: string, properties = "") =>
+  `<w:tbl><w:tblPr>${styleId ? `<w:tblStyle w:val="${styleId}"/>` : ""}${properties}</w:tblPr>` +
   `<w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>${rows}</w:tbl>`;
-const template = [{ column_count: 2, rows: [{ object_id: "template-header", location: "Heading" }] }];
+const firstRowLook = '<w:tblLook w:firstRow="1"/>';
+const caption = "<w:p><w:r><w:t>Table 2: Response and explanatory variables</w:t></w:r></w:p>";
+const headerRow = row("Variables", "", textCell("Data type"));
+const bodyRows = row("School location", "", textCell("Categorical")) + row("Class size", "", textCell("Numeric"));
+const templateHeader = { object_id: "template-header", location: "Variables" };
+const template = [{ column_count: 2, rows: [templateHeader] }];
+const missingHeader = {
+  row_count: 1, continuation_pages: [12], verified_pages: [], missing_pages: [12], repairable: true,
+} satisfies NonNullable<DocxRenderTable["header"]>;
+const continuedTable = {
+  part: "/word/document.xml", path: [0, 0, 1], table: 1, row_count: 3, pages: [11, 12],
+} satisfies DocxRenderTable;
 
 describe("DOCX table pagination", () => {
+  it("resolves a measured multipart equation row without rewriting an opted-out or merged row", async () => {
+    const equation = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>';
+    const compound = `<w:tc><w:p>${equation}</w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:tc>`;
+    const merged = '<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc>';
+    const facts = await openDocxFormatFacts(docx(table(
+      row("Heading", "<w:tblHeader/>") + row("Measured", "", compound) +
+      row("Opted out", '<w:cantSplit w:val="0"/>', compound) + row("Merged", "", merged) +
+      row("Merge continuation", "", merged.replace(' w:val="restart"', "")),
+    )));
+    const rows = facts.snapshot.objects.filter((item) => item.kind === "tr");
+    const targets = rows.map((item, index) => ({ part: item.part, path: item.node_address!.path, table: 1, row: index + 1 }));
+
+    expect(planRenderedDocxRowRepairs(facts, [...targets, { ...targets[1], table: 2 }])).toMatchObject([
+      { target: targets[1], change: { flag: "cantSplit", row: 2, tableNumber: 1, basis: "rendered_split" } },
+    ]);
+  });
+
   it("honors split constraints inherited through named and default table styles", async () => {
     const facts = await openDocxFormatFacts(docx(
       table(row("Named header") + row("Named body"), "HeaderRows") +
@@ -56,10 +87,14 @@ describe("DOCX table pagination", () => {
       '<w:trPr><w:tblHeader/></w:trPr></w:tblStylePr></w:style>',
     ));
 
-    expect(planDocxTablePagination(facts, template)).toEqual([]);
+    const rows = facts.snapshot.objects.filter((item) => item.kind === "tr");
+    const targets = [rows[1], rows[3]].map(({ part, path }, index) => ({
+      part, path, table: index + 1, row: 2,
+    }));
+    expect(planRenderedDocxRowRepairs(facts, targets)).toEqual([]);
   });
 
-  it("leaves exact-height, hidden, compound-cell, and table-property rows on their authored pagination", async () => {
+  it("leaves fixed-height, hidden, and exceptional rows on their authored pagination", async () => {
     const twoParagraphs = `<w:tc><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:t>Two</w:t></w:r></w:p></w:tc>`;
     const facts = await openDocxFormatFacts(docx(table(
       row("Heading", "<w:tblHeader/>") +
@@ -70,66 +105,85 @@ describe("DOCX table pagination", () => {
       `<w:tr><w:tblPrEx><w:tblBorders/></w:tblPrEx>${textCell("Properties")}${textCell("42")}</w:tr>`,
     )));
 
-    expect(planDocxTablePagination(facts, template).map(({ row: rowNumber, flag }) => [rowNumber, flag])).toEqual([
-      [2, "cantSplit"],
-    ]);
+    const targets = facts.snapshot.objects.filter((item) => item.kind === "tr").map(({ part, path }, index) => ({
+      part, path, table: 1, row: index + 1,
+    }));
+    expect(planRenderedDocxRowRepairs(facts, targets).map(({ change }) => change.row)).toEqual([2, 5]);
   });
 
-  it("does not paginate a table without a two-column body section or a simple row grid", async () => {
-    const oneColumn = `<w:tbl><w:tblGrid><w:gridCol w:w="8000"/></w:tblGrid>` +
-      row("One") + row("Two") + "</w:tbl>";
-    const floating = `<w:tbl><w:tblPr><w:tblpPr w:leftFromText="0" w:rightFromText="0" ` +
-      'w:topFromText="0" w:bottomFromText="0" w:vertAnchor="text" w:horzAnchor="text" ' +
-      'w:tblpXSpec="center" w:tblpYSpec="top"/></w:tblPr>' +
-      `<w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>` +
-      row("One") + row("Two") + "</w:tbl>";
-    const shortSection = '<w:sectPr><w:pgSz w:w="11906" w:h="1000"/><w:pgMar w:top="800" w:bottom="800"/></w:sectPr>';
-
-    const [plain, single, floatingFacts, short] = await Promise.all([
-      openDocxFormatFacts(docx("<w:p><w:r><w:t>No table</w:t></w:r></w:p>")),
-      openDocxFormatFacts(docx(oneColumn)),
-      openDocxFormatFacts(docx(floating)),
-      openDocxFormatFacts(docx(table(row("One") + row("Two")), undefined, shortSection)),
+  it("adds one repeat-header flag for a located continuation and confirms it after saving", async () => {
+    const bytes = docx(caption + table(headerRow + bodyRows, undefined, firstRowLook));
+    const facts = await openDocxFormatFacts(bytes);
+    const target = { ...continuedTable, header: missingHeader };
+    const repairs = planRenderedDocxHeaderRepairs(facts, [target], template);
+    expect(repairs).toMatchObject([{
+      target,
+      change: {
+        flag: "tblHeader", property: "row.isHeader", row: 1, tableNumber: 1,
+        basis: "rendered_header", templateRow: templateHeader,
+      },
+    }]);
+    const [{ change }] = repairs;
+    const opened = readOoxmlPackage(bytes);
+    if (!opened.ok) throw new Error(`The synthetic DOCX did not open: ${opened.reason}`);
+    const part = opened.package.parts.get(facts.documentPart.name);
+    if (!part) throw new Error("Expected the document part.");
+    const savedBytes = writeOoxmlPackage({
+      ...opened.package,
+      parts: new Map(opened.package.parts).set(part.name, applyDocxTablePagination(part, [change])),
+    });
+    const saved = await openDocxFormatFacts(savedBytes);
+    const savedXml = new TextDecoder().decode(unzipSync(savedBytes)["word/document.xml"]);
+    expect(savedXml.match(/<w:tblHeader\/>/g)).toEqual(["<w:tblHeader/>"]);
+    expect(verifyDocxTablePagination(saved, [change])).toMatchObject([
+      { confirmed: true, actual: true, text: "Variables" },
     ]);
-
-    expect(planDocxTablePagination(plain, template)).toEqual([]);
-    expect(planDocxTablePagination(single, template)).toEqual([]);
-    expect(planDocxTablePagination(floatingFacts, template)).toEqual([]);
-    expect(planDocxTablePagination(short, template)).toEqual([]);
+    expect(planRenderedDocxHeaderRepairs(saved, [target], template)).toEqual([]);
   });
 
-  it("leaves table, row, and paragraph structures outside the simple pagination model untouched", async () => {
-    const tableBookmark = table(
-      `<w:bookmarkStart w:id="0" w:name="table-mark"/>${row("Heading", "<w:tblHeader/>")}${row("Short")}`,
-    );
-    const rowBookmark = table(
-      row("Heading", "<w:tblHeader/>") +
-      `<w:tr><w:bookmarkStart w:id="1" w:name="row-mark"/>${textCell("Bookmarked")}${textCell("42")}</w:tr>` +
-      row("Short"),
-    );
-    const tabCell = `<w:tc><w:p><w:r><w:t>Tabbed</w:t><w:tab/></w:r></w:p></w:tc>`;
-    const paragraphTab = table(
-      row("Heading", "<w:tblHeader/>") +
-      row("Tabbed", "", tabCell) +
-      row("Short"),
-    );
-
-    const [tableFacts, rowFacts, paragraphFacts] = await Promise.all([
-      openDocxFormatFacts(docx(tableBookmark)),
-      openDocxFormatFacts(docx(rowBookmark)),
-      openDocxFormatFacts(docx(paragraphTab)),
-    ]);
-
-    expect(planDocxTablePagination(tableFacts, template)).toEqual([]);
-    expect(planDocxTablePagination(paragraphFacts, template).map(({ row: rowNumber, flag }) => [rowNumber, flag])).toEqual([
-      [3, "cantSplit"],
-    ]);
-    expect(planDocxTablePagination(rowFacts, template).map(({ row: rowNumber, flag }) => [rowNumber, flag])).toEqual([
-      [3, "cantSplit"],
-    ]);
+  it("requires a unique missing-header observation for the same table", async () => {
+    const facts = await openDocxFormatFacts(docx(caption + table(headerRow + bodyRows, undefined, firstRowLook)));
+    const ambiguous = { ...missingHeader, missing_pages: [], repairable: false };
+    const alreadyRepeated = { ...ambiguous, verified_pages: [12] };
+    const targets: DocxRenderTable[] = [
+      { ...continuedTable, pages: [11] },
+      { ...continuedTable, header: ambiguous },
+      { ...continuedTable, header: alreadyRepeated },
+      { ...continuedTable, path: [0, 0, 0], header: missingHeader },
+    ];
+    expect(planRenderedDocxHeaderRepairs(facts, [], template)).toEqual([]);
+    expect(planRenderedDocxHeaderRepairs(facts, targets, template)).toEqual([]);
   });
 
-  it("keeps short rows splittable when their line spacing and paragraph mark determine the height", async () => {
+  it("preserves a repeat header explicitly disabled in the manuscript", async () => {
+    const disabled = row("Variables", '<w:tblHeader w:val="0"/>', textCell("Data type"));
+    const facts = await openDocxFormatFacts(docx(caption + table(disabled + bodyRows, undefined, firstRowLook)));
+    expect(planRenderedDocxHeaderRepairs(facts, [{ ...continuedTable, header: missingHeader }], template)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "vertical merges",
+      row("Variables", "", textCell("Data type", '<w:vMerge w:val="restart"/>')) +
+        row("School location", "", textCell("", "<w:vMerge/>")) + row("Class size", "", textCell("Numeric")),
+    ],
+    [
+      "horizontal merges",
+      `<w:tr>${textCell("Variables and data types", '<w:hMerge w:val="restart"/>')}${textCell("", "<w:hMerge/>")}</w:tr>` +
+        bodyRows,
+    ],
+    ["spanning cells", `<w:tr>${textCell("Variables and data types", '<w:gridSpan w:val="2"/>')}</w:tr>` + bodyRows],
+    [
+      "compound cells",
+      row("Variables", "", "<w:tc><w:p><w:r><w:t>Data</w:t></w:r></w:p><w:p><w:r><w:t>type</w:t></w:r></w:p></w:tc>") +
+        bodyRows,
+    ],
+  ])("excludes a leading row containing %s from header repair", async (_, rows) => {
+    const facts = await openDocxFormatFacts(docx(caption + table(rows, undefined, firstRowLook)));
+    expect(planRenderedDocxHeaderRepairs(facts, [{ ...continuedTable, header: missingHeader }], template)).toEqual([]);
+  });
+
+  it("does not add a keep-together flag to an unmeasured body row", async () => {
     const spaced = `<w:tc><w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/>` +
       '<w:rPr><w:sz w:val="40"/></w:rPr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr>' +
       "<w:t>Spaced</w:t></w:r></w:p></w:tc>";
@@ -137,9 +191,7 @@ describe("DOCX table pagination", () => {
       row("Heading", "<w:tblHeader/>") + row("Spaced", "", spaced),
     )));
 
-    expect(planDocxTablePagination(facts, template).map(({ row: rowNumber, flag }) => [rowNumber, flag])).toEqual([
-      [2, "cantSplit"],
-    ]);
+    expect(planRenderedDocxRowRepairs(facts, [])).toEqual([]);
   });
 
   it("does not add body-row pagination to single-row or all-header tables", async () => {
@@ -150,8 +202,12 @@ describe("DOCX table pagination", () => {
       ))),
     ]);
 
-    expect(planDocxTablePagination(single, template)).toEqual([]);
-    expect(planDocxTablePagination(headers, template)).toEqual([]);
+    for (const facts of [single, headers]) {
+      const targets = facts.snapshot.objects.filter((item) => item.kind === "tr").map(({ part, path }, index) => ({
+        part, path, table: 1, row: index + 1,
+      }));
+      expect(planRenderedDocxRowRepairs(facts, targets)).toEqual([]);
+    }
   });
 
   it("keeps table-property exclusions in schema order and verifies only rows present in the saved snapshot", async () => {

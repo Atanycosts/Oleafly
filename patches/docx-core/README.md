@@ -63,6 +63,36 @@ properties and multi-character marks retain a located fallback. Compact linear e
 declines an accent rather than dropping its mark. Apply it after
 `source-element-address.source.patch`.
 
+`editor-snapshot.source.patch` adds revision-bound snapshot capture and explicit
+save preparation to the editor instance. Snapshot capture reads the committed
+package without flushing input or updating REF results. Explicit save preparation
+finishes pending input and optionally refreshes supported REF fields before capture.
+
+`equation-clipboard.source.patch` keeps private equation bookmarks beside their
+equations through text insertion and paragraph splits. A rich copy carries the
+LaTeX record for a complete, fingerprint-matched formula. Paste remaps conflicting
+bindings, and updates the record and source hash when a display formula lands inline.
+Field handles resolve against the field's current paragraph after a split or join.
+The Oleafly Pandoc round-trip test covers the actual clipboard transaction and reopen.
+
+`xml-fidelity.source.patch` retains XML comments and processing instructions when
+rewriting an edited part. For surviving elements, the serializer places the retained
+tokens using original child identities, and writes the source prolog and epilog tokens.
+The XML declaration and attribute spelling in an edited part follow the canonical
+serializer. Oleafly's format-candidate check uses `readOoxmlPart`'s `onXmlMisc` hook
+for the exact comments and processing instructions in each changed XML part. It
+also compares each token's owner, position among protected children, and character
+offset in content text. The original-entry regression checks the edited XML, source
+token order and the inflated bytes of untouched ZIP entries.
+
+`note-entry-fidelity.source.patch` keeps footnote and endnote lookups read-only.
+Paragraph anchors use deterministic IDs from a read-only copy. The first committed
+tree edit assigns IDs to note paragraphs and leaves separator paragraphs as authored.
+Undo restores the original note entry when it restores the loaded part. Converting a
+note carries its existing paragraph IDs to the destination. When a note has only
+read-time anchors, the destination derives those anchors from its new paragraph nodes.
+Apply this patch after `xml-fidelity.source.patch`.
+
 The supported subset is an explicit-width page/margin horizontal frame wider than
 every section column with `none` or `notBeside` wrap. Each intersected column gets an
 existing exclusion zone. Adjacent text-relative frame groups stack in source order.
@@ -86,6 +116,10 @@ git apply /absolute/path/to/Oleafly/patches/docx-core/omml-recognition.source.pa
 git apply /absolute/path/to/Oleafly/patches/docx-core/equation-source-editing.source.patch
 git apply /absolute/path/to/Oleafly/patches/docx-core/source-element-address.source.patch
 git apply /absolute/path/to/Oleafly/patches/docx-core/accent-native-omml.source.patch
+git apply /absolute/path/to/Oleafly/patches/docx-core/editor-snapshot.source.patch
+git apply /absolute/path/to/Oleafly/patches/docx-core/equation-clipboard.source.patch
+git apply /absolute/path/to/Oleafly/patches/docx-core/xml-fidelity.source.patch
+git apply /absolute/path/to/Oleafly/patches/docx-core/note-entry-fidelity.source.patch
 ```
 
 In each checkout, empty only its generated `packages/core/dist` directory and run
@@ -96,6 +130,8 @@ The source-address extension adds `OoxmlElementSource`, `onElementSource` metada
 optional hook parameters to the matching published declarations.
 The accent extension adds the accent kind and its source mark to the public
 `EquationExpression` declarations.
+The snapshot patch adds `captureSnapshot` and `prepareSave` to `DocxEditorInstance`.
+The XML fidelity patch adds `onXmlMisc` to `OoxmlPartMetadata`.
 
 From the patched checkout root, rebuild the declaration chunks named by the package:
 
@@ -132,7 +168,8 @@ directory together with the canonicalized runtime files. Runtime chunks are mapp
 Run the source regressions with the upstream Bun test setup:
 
 ```bash
-bun test packages/core/src/layout/__tests__/paragraph-frame*.test.ts \
+bun test --tsconfig-override ./tsconfig.json \
+  packages/core/src/layout/__tests__/paragraph-frame*.test.ts \
   packages/core/src/layout/__tests__/section-preparation.test.ts \
   packages/core/src/layout/__tests__/page-framed-cycle.test.ts \
   packages/core/src/layout/__tests__/exclusion-settle-fail-soft.test.ts \
@@ -146,12 +183,19 @@ bun test packages/core/src/layout/__tests__/paragraph-frame*.test.ts \
   packages/core/src/editor/__tests__/surface-equation-source-format.test.ts \
   packages/core/src/store/__tests__/equation-snippet.test.ts \
   packages/core/src/store/__tests__/math-equation-atom.test.ts \
+  packages/core/src/store/__tests__/bookmark-ops.test.ts \
+  packages/core/src/store/__tests__/clipboard-fragment.test.ts \
   packages/core/src/layout/__tests__/equation-math-script.test.ts \
   packages/core/src/layout/__tests__/equation-matrix-delimiter.test.ts \
   packages/core/src/layout/__tests__/equation-nary-limits.test.ts \
   packages/core/src/layout/__tests__/equation-accent.test.ts \
   packages/core/src/output/__tests__/semantic-paint-equation.test.ts \
-  packages/core/src/store/package/__tests__/source-element-address.test.ts
+  packages/core/src/store/package/__tests__/source-element-address.test.ts \
+  packages/core/src/editor/__tests__/story-parity-scope-transitions.test.ts \
+  packages/core/src/editor/__tests__/story-parity-anchor-roundtrip.test.ts \
+  packages/core/src/editor/__tests__/ref-field-note-save-refresh.test.ts \
+  packages/core/src/store/__tests__/note-lifecycle.test.ts \
+  packages/core/src/store/__tests__/canonical-primitive-journal-coverage.test.ts
 ```
 
 Map the build's hashed imports back to the pristine package's chunk names:
@@ -178,8 +222,11 @@ corepack pnpm install --frozen-lockfile
 ```
 
 Never edit minified runtime expressions by hand. Check the installed public APIs
-and run [native Word equation insertion](../../e2e/README.md#native-word-equation-insertion)
-after rebuilding. This does not replace real-manuscript rendering acceptance.
+and run `pnpm exec vitest run src/lib/docx-equation-roundtrip.test.ts` with the
+staged Pandoc sidecar. Check candidate validation with
+`pnpm exec vitest run src/lib/docx-format-candidate.test.ts`. Run
+[native Word equation insertion](../../e2e/README.md#native-word-equation-insertion)
+after rebuilding.
 
 Keep the source and installed patches together when upgrading. Remove both when
 an upstream version implements this behavior and passes the regressions.

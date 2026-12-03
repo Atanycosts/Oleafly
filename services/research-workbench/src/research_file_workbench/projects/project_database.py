@@ -14,10 +14,9 @@ from research_file_workbench.projects.models import (
     require_record_text,
 )
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 _BUSY_TIMEOUT_MS = 5000
-# The version-1 statements stay frozen: a database created by an earlier build is upgraded in
-# place, never rebuilt, so the rows it already holds keep their original bytes.
+# The version-1 statements stay frozen so earlier databases can be upgraded in place.
 _SCHEMA = (
     (
         "CREATE TABLE project (project_id TEXT PRIMARY KEY, author_workspace_root TEXT "
@@ -78,6 +77,15 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     4: (
         "CREATE TABLE template_candidate_review (project_id TEXT PRIMARY KEY REFERENCES "
         "project(project_id), record_json TEXT NOT NULL)",
+    ),
+    5: (
+        "UPDATE template_candidate_review SET record_json = "
+        "json_remove(record_json, '$.layout.input_render_bundle_id') "
+        "WHERE json_type(record_json, '$.layout.input_render_bundle_id') IS NOT NULL",
+        "UPDATE template_candidate_review SET record_json = "
+        "json_set(record_json, '$.layout.issue', 'repair_not_applied') "
+        "WHERE json_extract(record_json, '$.layout.issue') "
+        "IN ('trial_unverified', 'trial_not_improved')",
     ),
 }
 

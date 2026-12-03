@@ -281,7 +281,7 @@ def test_source_page_preview_serves_pdf_and_refuses_invalid_targets(running_serv
 def test_http_user_flow_uses_display_name_and_actual_filename(running_server):
     _, session = _request(running_server, "GET", "/api/session")
     token = session["token"]
-    assert session["contract_version"] == "journal-http-1.21.0"
+    assert session["contract_version"] == "journal-http-1.23.0"
     assert len(session["asset_version"]) == 64
     status, world = _request(
         running_server, "POST", "/api/worlds", _world_payload(), token, committed=True
@@ -1111,7 +1111,12 @@ def test_http_libreoffice_render_registers_pdf_after_explicit_baseline(
         {
             "name": "LibreOffice manuscript",
             "filename": "source.docx",
-            "content_base64": base64.b64encode(template_bytes()).decode("ascii"),
+            "content_base64": base64.b64encode(
+                docx_bytes(
+                    '<w:p><w:r><w:rPr><w:rFonts w:ascii="Controlled Serif"/></w:rPr>'
+                    "<w:t>Render test</w:t></w:r></w:p>"
+                )
+            ).decode("ascii"),
         },
         token,
     )
@@ -1127,12 +1132,38 @@ def test_http_libreoffice_render_registers_pdf_after_explicit_baseline(
     font_root.mkdir()
     font = font_root / "Controlled-Regular.ttf"
     font.write_bytes(b"controlled-font-cache-bytes")
+    receipt = font_root / "source.json"
+
+    def write_font_receipt():
+        receipt.write_text(
+            json.dumps(
+                {
+                    "files": [
+                        {
+                            "name": font.name,
+                            "sha256": sha256_file(font),
+                            "family": "Controlled Serif",
+                            "postscript": "Controlled-Regular",
+                            "version": "Version 1.0",
+                            "weight": 400,
+                            "style": "normal",
+                        }
+                    ]
+                }
+            )
+        )
+
+    write_font_receipt()
     font_identity = sha256_text(sha256_file(font))
     running_server.service.font_dirs = (font_root,)
+    conversions = 0
+    version = b"LibreOffice 25.2.0.1 first-build\n"
 
     def runner(command: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
+        nonlocal conversions
         if command[1:] == ["--version"]:
-            return subprocess.CompletedProcess(command, 0, b"LibreOffice 25.2\n", b"")
+            return subprocess.CompletedProcess(command, 0, version, b"")
+        conversions += 1
         output_root = Path(command[command.index("--outdir") + 1])
         (output_root / "baseline.pdf").write_bytes(pdf)
         return subprocess.CompletedProcess(command, 0, b"converted", b"")
@@ -1158,11 +1189,8 @@ def test_http_libreoffice_render_registers_pdf_after_explicit_baseline(
     assert status == 200, rendered
     assert rendered["manifest"]["evidence_kind"] == "derived_pdf"
     assert rendered["manifest"]["mapping"] is None
+    assert rendered["manifest"]["layout"]["method_version"]
     assert rendered["manifest"]["render_record"]["font_cache_sha256"] == font_identity
-    assert (
-        Path(rendered["manifest"]["render_record"]["libreoffice_profile"]).parent
-        == running_server.service.root / "var" / "libreoffice-profile"
-    )
     status, listed = _request(
         running_server,
         "GET",
@@ -1173,10 +1201,34 @@ def test_http_libreoffice_render_registers_pdf_after_explicit_baseline(
     assert listed == {
         "project_id": project["project_id"],
         "baseline_id": project["baseline_id"],
-        "font_cache_sha256": font_identity,
         "derived_renders": [rendered],
     }
+    assert _request(running_server, "POST", "/api/render-baseline", payload, token) == (
+        200,
+        rendered,
+    )
+    assert conversions == 1
+
+    # Build changes are visible even if the thin launcher stays byte-identical.
+    version = b"LibreOffice 25.2.0.2 replacement-build\n"
+    status, newer = _request(running_server, "POST", "/api/render-baseline", payload, token)
+    assert status == 200, newer
+    assert newer["manifest"]["render_profile_id"] != rendered["manifest"]["render_profile_id"]
+    assert conversions == 2
+
+    # A same-path native artifact replacement also invalidates the identical build string.
+    executable.write_bytes(b"different native artifact")
+    status, replaced = _request(running_server, "POST", "/api/render-baseline", payload, token)
+    assert status == 200, replaced
+    assert replaced["manifest"]["render_profile_id"] != newer["manifest"]["render_profile_id"]
+    assert conversions == 3
+
     font.write_bytes(b"replacement-font-cache-bytes")
+    status, rejected = _request(running_server, "POST", "/api/render-baseline", payload, token)
+    assert status == 502, rejected
+    assert rejected["code"] == "render_failed"
+    assert conversions == 3
+    write_font_receipt()
     status, listed_after_change = _request(
         running_server,
         "GET",
@@ -1184,8 +1236,28 @@ def test_http_libreoffice_render_registers_pdf_after_explicit_baseline(
         f"&baseline_id={project['baseline_id']}",
     )
     assert status == 200
-    assert listed_after_change["font_cache_sha256"] != font_identity
-    assert listed_after_change["derived_renders"] == [rendered]
+    assert listed_after_change == {
+        "project_id": project["project_id"],
+        "baseline_id": project["baseline_id"],
+        "derived_renders": [rendered, newer, replaced],
+    }
+    status, different_font = _request(
+        running_server, "POST", "/api/render-baseline", payload, token
+    )
+    assert status == 200, different_font
+    assert (
+        different_font["manifest"]["render_profile_id"] != replaced["manifest"]["render_profile_id"]
+    )
+    assert conversions == 4
+    status, forced = _request(
+        running_server, "POST", "/api/render-baseline", {**payload, "force": True}, token
+    )
+    assert status == 200, forced
+    assert (
+        forced["manifest"]["render_profile_id"] == different_font["manifest"]["render_profile_id"]
+    )
+    assert forced["bundle_id"] != different_font["bundle_id"]
+    assert conversions == 5
     status, content_type, body = _binary_request(
         running_server,
         f"/api/render?project_id={project['project_id']}"
@@ -1225,7 +1297,6 @@ def test_http_libreoffice_renders_are_serialized_per_workbench_service(
     executable.write_bytes(b"fake LibreOffice")
     executable.chmod(0o755)
     first_started = threading.Event()
-    second_started = threading.Event()
     second_dispatched = threading.Event()
     release_first = threading.Event()
     state_lock = threading.Lock()
@@ -1233,24 +1304,33 @@ def test_http_libreoffice_renders_are_serialized_per_workbench_service(
     maximum_active = 0
     calls = 0
 
-    def render(*args, **kwargs):
+    pdf = (
+        Path(__file__).resolve().parents[2]
+        / "reports/phase0/fixtures/s1-figures-tables/s1-figures-tables.pdf"
+    ).read_bytes()
+
+    def render(command: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0, b"LibreOffice 25.2\n", b"")
         nonlocal active, maximum_active, calls
         with state_lock:
             calls += 1
             active += 1
             maximum_active = max(maximum_active, active)
             current_call = calls
-            (first_started if current_call == 1 else second_started).set()
+            first_started.set()
         try:
             if current_call == 1:
                 assert release_first.wait(5)
         finally:
             with state_lock:
                 active -= 1
-        return {"baseline_id": kwargs["baseline_id"]}
+        output = Path(command[command.index("--outdir") + 1]) / "baseline.pdf"
+        output.write_bytes(pdf)
+        return subprocess.CompletedProcess(command, 0, b"converted", b"")
 
     monkeypatch.setattr(
-        "research_file_workbench.projects.render_service.render_libreoffice_baseline",
+        "research_file_workbench.projects.render_service._run_command",
         render,
     )
     payload = {
@@ -1271,14 +1351,14 @@ def test_http_libreoffice_renders_are_serialized_per_workbench_service(
 
         second = executor.submit(second_request)
         assert second_dispatched.wait(5)
-        assert not second_started.wait(0.25)
         release_first.set()
-        assert second_started.wait(5)
         first_response = first.result(timeout=5)
         second_response = second.result(timeout=5)
 
-    assert first_response[0] == second_response[0] == 200
+    assert first_response == second_response
+    assert first_response[0] == 200
     assert maximum_active == 1
+    assert calls == 1
 
 
 def test_http_render_baseline_reports_missing_libreoffice_without_fallback(
@@ -1328,6 +1408,72 @@ def test_http_render_baseline_reports_missing_libreoffice_without_fallback(
     assert status == 503
     assert result["code"] == "renderer_unavailable"
     assert "error" in result
+
+
+def test_http_render_trial_uses_candidate_bytes_without_committing(
+    running_server, tmp_path, monkeypatch
+):
+    token = running_server.session_token
+    original = template_bytes()
+    status, project = _request(
+        running_server,
+        "POST",
+        "/api/projects",
+        {
+            "name": "Layout trial",
+            "filename": "source.docx",
+            "content_base64": base64.b64encode(original).decode(),
+        },
+        token,
+    )
+    assert status == 200
+    executable = tmp_path / "soffice"
+    executable.write_bytes(b"controlled native executable")
+    executable.chmod(0o755)
+    candidate = docx_bytes("<w:p><w:r><w:t>Checked candidate</w:t></w:r></w:p>")
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf_bytes = pdf.tobytes()
+    captured = []
+
+    def convert(command: list[str], timeout: int) -> subprocess.CompletedProcess[bytes]:
+        if command[1:] == ["--version"]:
+            return subprocess.CompletedProcess(command, 0, b"LibreOffice 25.2\n", b"")
+        captured.append(Path(command[-1]).read_bytes())
+        (Path(command[command.index("--outdir") + 1]) / "baseline.pdf").write_bytes(pdf_bytes)
+        return subprocess.CompletedProcess(command, 0, b"converted", b"")
+
+    monkeypatch.setattr("research_file_workbench.projects.render_service._run_command", convert)
+    payload = {
+        "project_id": project["project_id"],
+        "baseline_id": project["baseline_id"],
+        "libreoffice_executable": executable.as_posix(),
+        "content_base64": base64.b64encode(candidate).decode(),
+    }
+    status, trial = _request(
+        running_server, "POST", "/api/render-trial", payload, token, committed=False
+    )
+    assert status == 200, trial
+    assert set(trial) == {"baseline_id", "manifest"}
+    assert trial["baseline_id"] == project["baseline_id"]
+    assert trial["manifest"]["source_sha256"] == sha256_bytes(candidate)
+    assert "artifacts" not in trial["manifest"]
+    assert captured == [candidate]
+    project_root = running_server.service.project_root(project["project_id"])
+    store = open_project(project_root)
+    assert store.list_derived_renders(project["baseline_id"]) == []
+    assert store.get_baseline()["source_sha256"] == sha256_bytes(original)
+    assert list(project_root.glob("var/libreoffice-render-*")) == []
+    status, conflict = _request(
+        running_server,
+        "POST",
+        "/api/render-trial",
+        {**payload, "baseline_id": "baseline-displaced"},
+        token,
+        committed=False,
+    )
+    assert status == 409 and conflict["code"] == "baseline_conflict"
+    assert captured == [candidate]
 
 
 def test_http_render_page_image_serves_retained_bytes_and_rejects_invalid_selection(

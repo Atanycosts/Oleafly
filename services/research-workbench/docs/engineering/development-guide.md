@@ -70,6 +70,10 @@ enable public Workbench-engine packaging without the release evidence described 
 PyMuPDF is pinned to a minor range because block
 segmentation feeds `journal-pdf-source-1.0.0`; a pymupdf upgrade that changes extraction
 results must bump that method version in the same change.
+Workbench uses FontTools to match private render-cache fonts by localized OpenType
+family names before staging the scoped faces for a document. The current
+[render contract](../../contracts/s1/render-bundle.json) defines the render profile.
+It does not enumerate fonts observed in the PDF or maintain global host-font status.
 
 ```sh
 python -m venv .venv
@@ -97,23 +101,16 @@ application and `oleafly workbench start` supply `OLEAFLY_FONT_DIRS` at launch. 
 downloaded and exact-resolved font-cache roots from the configured Oleafly data directory as an
 `os.pathsep`-separated value. Those launchers own font-directory selection for HTTP and MCP calls.
 
-Every LibreOffice render uses its own temporary profile and stages the current TTF/OTF cache bytes
-into `profile/user/fonts`, deduplicating by SHA-256 and verifying available source receipts.
-`supplied_fonts` records those supplied bytes and hashes; `pdf_font_names` records the names
-observed in the resulting PDF. These are different evidence and neither establishes complete
-font embedding, the version selected in the live editor or visual equivalence. The current
-application retains the exact system faces in `assets/resolved-fonts` before returning their
-bytes to the editor and waits for settled font resolution before requesting the saved PDF.
-Method compatibility excludes earlier renders that predate this supply path. The current
-derived-render response also reports the current cache-content identity, while each render retains
-the identity actually supplied to it. Clients compare those identities after service restart so a
-PDF from an older cache is not reused as current; a historical render without that identity is not
-a current-cache match. The current HTTP method is defined in
-[`contracts/journals/world-contract.json`](../../contracts/journals/world-contract.json). The render HTTP
-request adds no profile, font-directory or cache-identity path fields; the service owns the profile
-location and derives the identity from the configured native cache roots. See
-[`contracts/s1/render-bundle.json`](../../contracts/s1/render-bundle.json) for the authoritative
-method and boundary.
+Every LibreOffice render uses its own temporary profile and stages the document's selected
+TTF/OTF faces into `profile/user/fonts`, deduplicating by SHA-256 and verifying available source
+receipts. The application retains exact system faces in `assets/resolved-fonts` and waits for
+settled font resolution before requesting a saved PDF. Preview and export use the same Workbench
+route. Reuse requires the exact saved baseline and the same render profile. The profile includes
+the stable LibreOffice build, executable or adjacent native program, conversion method and style
+settings, and hashes for the scoped application faces. Older bundles remain readable by exact ID.
+Use **Regenerate PDF preview** after changing an installed system font.
+See the [HTTP contract](../../contracts/journals/world-contract.json) and the
+[render contract](../../contracts/s1/render-bundle.json).
 
 The local LibreOffice 26.8.2.2 profile/font probe succeeded. On 2026-11-13 the final isolated
 macOS app also passed real Chinese/English manuscript acceptance in `run-ilC23E` / `run-oknADL`

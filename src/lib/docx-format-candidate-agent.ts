@@ -16,7 +16,7 @@ export async function runDocxFormatCandidateAgent<Plan, Result>({ journal, effor
     system: [
       "Prepare a Word formatting candidate. The supplied tool works only on a separate copy of the manuscript.",
       "Inspect the template comparison and call apply_template_format to apply all supported, unambiguous differences.",
-      "Also call the tool when inspection reports table pagination changes, even if there are no template differences.",
+      "Call the tool even if there are no template differences so it can check the rendered layout.",
       "Position-specific differences with an uncertain template basis are listed for the author, not guessed.",
       "Do not rewrite text, change formulas or replace images. The tool itself saves and rechecks the candidate.",
     ].join(" "),

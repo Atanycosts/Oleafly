@@ -6,6 +6,7 @@ const enResearchTools = JSON.parse(
   save: string;
   saved: string;
   check: string;
+  checkSaveFirst: string;
   download: string;
   render: { current: string };
   formatCandidate: { download: string; templateLocation: string };

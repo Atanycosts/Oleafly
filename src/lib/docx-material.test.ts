@@ -54,16 +54,17 @@ describe("DOCX material adapter", () => {
 
   it("rejects the frozen annotation when editing changes the session during export", async () => {
     let revision = 4;
-    const editor = {
-      save: vi.fn(async () => {
-        revision = 5;
+    const editor = { captureSnapshot: vi.fn(() => ({
+      revision,
+      bytes: Promise.resolve().then(() => {
+        revision += 1;
         return new Uint8Array([80, 75, 3, 4]).buffer;
       }),
-    } as unknown as Pick<Editor, "save">;
+    })) };
     await expect(captureWorkingDocxMaterial({
       metadata: { projectId: "app-project", documentId: "docx:paper", title: "paper.docx" },
       editor,
       session: { revision: () => revision },
-    })).rejects.toMatchObject({ code: "revision-changed" });
+    })).rejects.toThrow("changed while its annotation copy was being prepared");
   });
 });

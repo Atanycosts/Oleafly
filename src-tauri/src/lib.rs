@@ -538,6 +538,7 @@ pub fn run() {
             journal_workbench::format::journal_format_result,
             journal_workbench::render::journal_docx_renderer,
             journal_workbench::render::journal_docx_render,
+            journal_workbench::render::journal_docx_render_trial,
             journal_workbench::render::journal_docx_pdf,
             journal_workbench::journal_workbench_link,
             journal_workbench::word::journal_word_open,

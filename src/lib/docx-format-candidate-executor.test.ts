@@ -7,7 +7,7 @@ import {
   applyDocxFormatCandidates,
   applyReadyDocxFormatCandidates,
 } from "./docx-format-candidate-executor";
-import { planDocxTablePagination, verifyDocxTablePagination } from "./docx-table-pagination";
+import { planRenderedDocxHeaderRepairs, verifyDocxTablePagination } from "./docx-table-pagination";
 import type {
   ReadyDocxFormatCandidate,
 } from "./docx-format-candidate-plan";
@@ -227,11 +227,13 @@ it.each([
   );
   const bytes = fixtureBytes(`<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Lead-in</w:t></w:r></w:p>${tableXml}`);
   const facts = await openDocxFormatFacts(bytes);
-  const tablePagination = planDocxTablePagination(facts, tableHeaderTemplate);
-  expect(tablePagination.map(({ row, flag }) => [row, flag])).toEqual([
-    [1, "tblHeader"], [2, "cantSplit"], [3, "cantSplit"],
-  ]);
-  expect(verifyDocxTablePagination(facts, tablePagination).map(({ confirmed }) => confirmed)).toEqual([false, false, false]);
+  const target = {
+    part: "/word/document.xml", path: [0, 0, 1], table: 1, row_count: 8, pages: [4, 5],
+    header: { row_count: 1, continuation_pages: [5], verified_pages: [], missing_pages: [5], repairable: true },
+  };
+  const tablePagination = planRenderedDocxHeaderRepairs(facts, [target], tableHeaderTemplate).map(({ change }) => change);
+  expect(tablePagination.map(({ row, flag }) => [row, flag])).toEqual([[1, "tblHeader"]]);
+  expect(verifyDocxTablePagination(facts, tablePagination).map(({ confirmed }) => confirmed)).toEqual([false]);
 
   const lead = facts.snapshot.objects.find(({ kind, text }) => kind === "paragraph" && text === "Lead-in");
   if (!lead) throw new Error("Expected the lead-in paragraph.");
@@ -249,26 +251,15 @@ it.each([
   expect((await validateDocxFormatCandidateBytes(bytes, result.candidateBytes)).status).toBe("accepted");
   const xml = strFromU8(unzipSync(result.candidateBytes)["word/document.xml"]);
   expect(xml).toContain('<w:trPr><w:cantSplit/><w:trHeight w:hRule="atLeast" w:val="320"/><w:tblHeader/></w:trPr>');
-  expect(xml).toContain('<w:trPr><w:cantSplit/><w:trHeight w:hRule="atLeast" w:val="340"/><w:jc w:val="center"/></w:trPr>');
+  expect(xml).toContain('<w:trPr><w:trHeight w:hRule="atLeast" w:val="340"/><w:jc w:val="center"/></w:trPr>');
   expect(xml).toContain('<w:trPr><w:cantSplit w:val="0"/></w:trPr>');
   const saved = await openDocxFormatFacts(result.candidateBytes);
   expect(saved.snapshot.objects.find(({ kind, text }) => kind === "paragraph" && text === "Lead-in"))
     .toMatchObject({ properties: { paragraph: { alignment: editParagraph ? "center" : "left" } } });
   expect(verifyDocxTablePagination(saved, tablePagination)).toMatchObject([
     { confirmed: true, text: "Heading", paraId: expect.any(String) },
-    { confirmed: true, text: "Short", paraId: expect.any(String) },
-    { confirmed: true, text: "Short B", paraId: expect.any(String) },
   ]);
-  expect(planDocxTablePagination(saved, tableHeaderTemplate)).toEqual([]);
-});
-
-it.each([
-  { template: [], first: "", firstRowStyle: true },
-  { template: tableHeaderTemplate, first: "", firstRowStyle: false },
-  { template: tableHeaderTemplate, first: '<w:tblHeader w:val="off"/>', firstRowStyle: true },
-])("does not turn first-row styling or an explicit opt-out into a repeat header", async ({ template, first, firstRowStyle }) => {
-  const facts = await openDocxFormatFacts(fixtureBytes(table(tableRow("Heading", first) + tableRow("Data"), firstRowStyle)));
-  expect(planDocxTablePagination(facts, template).map(({ row, flag }) => [row, flag])).toEqual([[2, "cantSplit"]]);
+  expect(planRenderedDocxHeaderRepairs(saved, [target], tableHeaderTemplate)).toEqual([]);
 });
 
 it("yields after a batch so cancellation prevents the next write", async () => {

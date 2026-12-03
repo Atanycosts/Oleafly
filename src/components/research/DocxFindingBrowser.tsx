@@ -10,6 +10,7 @@ import {
   type DocxFindingGroup,
   type DocxFindingLocation,
   type DocxFindingVerdict,
+  type DocxNumberingSource,
 } from "@/lib/docx-finding-review";
 
 export const DOCX_FINDING_CATEGORY_ORDER: readonly DocxFindingGroup["category"][] = [
@@ -112,6 +113,9 @@ export function DocxFindingBrowser({
       ?? template.formats[propertyPath as keyof typeof template.formats]
       ?? workspace.journalTemplate.formats.other;
   };
+  const numberingSourceLabel = (source: DocxNumberingSource) => source.kind === "paragraph_style"
+    ? t(($) => $.researchTools.docx.findingReview.numberingSources.paragraph_style, { style: source.style_id })
+    : review.numberingSources[source.kind];
   const attributeLabel = (key: string) => {
     const labels: Record<string, string> = {
       alignment: workspace.journalTemplate.attributes.alignment,
@@ -133,9 +137,11 @@ export function DocxFindingBrowser({
   const lineSpacingLabel = (
     value: number,
     finding: DocxFindingDetail,
-    side: "observed" | "expected",
+    side: "observed" | "expected" | "inherited",
   ): string => {
-    const rule = finding.line_spacing_rule?.[side];
+    const rule = side === "inherited"
+      ? finding.observed_origin?.inherited_line_spacing_rule
+      : finding.line_spacing_rule?.[side];
     if (rule === "auto") {
       return value === 240
         ? workspace.journalTemplate.value.lineSpacingSingle
@@ -156,7 +162,7 @@ export function DocxFindingBrowser({
     value: string | number | boolean,
     propertyPath: string,
     finding: DocxFindingDetail,
-    side: "observed" | "expected",
+    side: "observed" | "expected" | "inherited",
   ): string => {
     if (typeof value === "boolean") return value ? template.yes : template.no;
     if (typeof value === "number") {
@@ -261,7 +267,7 @@ export function DocxFindingBrowser({
     value: unknown,
     propertyPath: string,
     finding: DocxFindingDetail,
-    side: "observed" | "expected",
+    side: "observed" | "expected" | "inherited",
   ): string => {
     if (value === null || value === undefined) return template.notRetained;
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
@@ -531,6 +537,7 @@ export function DocxFindingBrowser({
   };
 
   const renderGroup = (group: DocxFindingGroup, nested = false) => {
+    const numbering = selectedLocation?.numbering_binding;
     const expanded = group.id === expandedGroupId;
     return <li key={group.id} className="overflow-hidden rounded border">
       <button
@@ -614,6 +621,15 @@ export function DocxFindingBrowser({
       {expanded && selectedLocation && <div data-testid="docx-finding-details" className="border-t bg-muted/20 p-2.5">
         {detailsFailed && <p role="alert" className="text-destructive">{review.detailsFailed}</p>}
         <div className="space-y-2" aria-busy={detailsBusy}>
+          {numbering && <p className="break-words text-muted-foreground">
+            {numbering.markerText && `${numbering.markerText} · `}
+            {t(($) => $.researchTools.docx.findingReview.numberingBinding, {
+              list: numbering.numId,
+              listSource: numberingSourceLabel(numbering.sources.numId),
+              level: numbering.ilvl + 1,
+              levelSource: numberingSourceLabel(numbering.sources.ilvl),
+            })}
+          </p>}
           {detailsBusy && <Spinner size="sm" role="status" aria-label={review.loadingDetails} className="text-muted-foreground" />}
           {details && <>
             {details.findings.length
@@ -634,6 +650,12 @@ export function DocxFindingBrowser({
                   <p className="break-words">
                     {template.expected}: {valueLabel(finding.expected, finding.property_path, finding, "expected")}
                   </p>
+                  {finding.observed_origin && <p className="break-words text-muted-foreground">
+                    {t(($) => $.researchTools.docx.findingReview.withoutDirectFormatting, {
+                      value: valueLabel(finding.observed_origin.inherited, finding.property_path, finding, "inherited"),
+                      elements: [...new Set(finding.observed_origin.sources.map(({ element }) => element))].join(", "),
+                    })}
+                  </p>}
                   {limitationLabels(finding, group).map((label) => <p
                     key={label}
                     data-testid="docx-finding-limitation"

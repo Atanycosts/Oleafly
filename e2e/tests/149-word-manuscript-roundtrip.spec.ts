@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { DocxRender } from "../../src/lib/docx-render";
 import type { JournalState } from "../../src/lib/journal-workbench";
 import { expect, test } from "../fixtures";
 import { chooseDocxAction, createBlankProject } from "../helpers";
@@ -22,6 +23,7 @@ const ENABLED = process.env.OLEAFLY_WORD_ROUNDTRIP === "1";
 const INPUT_PATH = process.env.OLEAFLY_WORD_ROUNDTRIP_DOCX;
 const EXPECTED_INPUT_SHA = process.env.OLEAFLY_WORD_ROUNDTRIP_SHA256;
 const LABEL = process.env.OLEAFLY_WORD_ROUNDTRIP_LABEL ?? "real";
+const CHECK_PDF = process.env.OLEAFLY_WORD_ROUNDTRIP_PDF === "1";
 const MARKER = ` OLEAFLY_WORD_ROUNDTRIP_${Date.now()}`;
 
 interface PackageComparison {
@@ -304,6 +306,40 @@ test("a real manuscript roundtrip saves and exports exact retained bytes", async
   );
   expect(sha256(await readFile(inputPath))).toBe(sourceSha256);
 
+  let pdf: { path: string; bundleId: string; sha256: string; pages: number; renderer: string } | undefined;
+  if (CHECK_PDF) {
+    await chooseDocxAction(page, "docx-open-pdf");
+    const preview = page.getByTestId("docx-render-preview");
+    const viewer = preview.getByTestId("pdf-renderer");
+    await expect(viewer).toHaveAttribute("data-pdf-state", "ready", { timeout: 120_000 });
+    await expect(viewer.locator("canvas.pdf-canvas").first()).toBeVisible();
+    await expect(preview.getByTestId("docx-render-state")).toHaveAttribute("data-state", "current");
+    const query = new URLSearchParams({ project_id: reopened.workbenchProjectId, baseline_id: reopened.baselineId });
+    const route = `/api/derived-renders?${query}`;
+    const listing = await journalRequest<{ derived_renders: DocxRender[] }>(page, route);
+    expect(listing.derived_renders).toHaveLength(1);
+    const [render] = listing.derived_renders;
+    expect(render.manifest.source_sha256).toBe(reopened.sourceSha256);
+    expect(render.manifest.layout).toBeDefined();
+    const path = resolve(evidenceDir, "saved-export.pdf");
+    await page.evaluate(`window.__e2eSetNextSavePath(${scriptValue(path)})`);
+    await chooseDocxAction(page, "docx-export-pdf");
+    await expect.poll(async () => {
+      try {
+        return sha256(await readFile(path));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+    }, { timeout: 120_000 }).toBe(render.manifest.pdf_sha256);
+    expect((await journalRequest<typeof listing>(page, route)).derived_renders.map(({ bundle_id }) => bundle_id))
+      .toEqual([render.bundle_id]);
+    pdf = {
+      path, bundleId: render.bundle_id, sha256: render.manifest.pdf_sha256,
+      pages: render.manifest.page_count, renderer: render.manifest.render_record.renderer_version,
+    };
+  }
+
   const report = {
     scope:
       "Native WebView edit through the real editor, application Save, toolbar Download with the E2E shell path picker, independent ZIP/XML comparison, close and reopen. No Word/WPS rendering or OS dialog interaction.",
@@ -329,6 +365,7 @@ test("a real manuscript roundtrip saves and exports exact retained bytes", async
     },
     comparison,
     reopened,
+    ...(pdf ? { pdf } : {}),
   };
   await writeFile(reportPath, JSON.stringify(report, null, 2));
 
@@ -337,6 +374,7 @@ test("a real manuscript roundtrip saves and exports exact retained bytes", async
   verify(comparison.outputSha256).toBe(saved.sourceSha256);
   verify(comparison.missingParts).toEqual([]);
   verify(comparison.addedParts).toEqual([]);
+  verify(comparison.changedParts).toEqual(["word/document.xml"]);
   verify(comparison.changedBinaryParts).toEqual([]);
   verify(comparison.changedMedia).toEqual([]);
   verify(comparison.changedRelationships).toEqual([]);

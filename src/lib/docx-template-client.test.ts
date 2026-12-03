@@ -64,7 +64,7 @@ it("sends the exact snapshot identity without registration metadata", async () =
     baseline_id: project.baseline_id,
     source_sha256: "source-digest",
     snapshot_artifact_version_id: "artifact-version-digest",
-    method_version: "docx-core-format-snapshot-1.3.0",
+    method_version: "docx-core-format-snapshot-1.4.0",
   };
   api.request.mockResolvedValueOnce({ ...reference, snapshot_id: "format-snapshot", engine: { name: "docx-core" } });
   const recorded = await recordDocxFormat(project.project_id, project.baseline_id, snapshot);
@@ -104,7 +104,7 @@ it("reads one selected retained template and rejects source hash or world substi
 
 it("recaptures a supported legacy template from its retained DOCX without normalizing a .doc again", async () => {
   const sourceSha256 = Buffer.from(await crypto.subtle.digest("SHA-256", bytes.buffer)).toString("hex");
-  const current = { ...snapshot, source_sha256: sourceSha256, method_version: "docx-core-format-snapshot-1.3.0" };
+  const current = { ...snapshot, source_sha256: sourceSha256, method_version: "docx-core-format-snapshot-1.4.0" };
   const upgraded = { world: { version_id: "world-current" }, refreshed: true };
   api.open.mockResolvedValueOnce({ snapshot: current });
   api.request.mockRejectedValueOnce(new JournalWorkbenchError({ error: "Reader changed", code: "template_snapshot_recapture_required", world_version_id: "world-old" }))

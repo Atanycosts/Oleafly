@@ -1,13 +1,15 @@
 import type { DocxNodeAddress } from "@oleafly/ai-tools";
+import { openDocxFormatFacts } from "./docx-format";
 import type {
+  DocxExportField,
   DocxFormatFacts,
   DocxFormatObject,
   DocxFormatQueryResult,
   DocxFormatRole,
 } from "./docx-format-types";
 import type { DocxInlineAtom, DocxParagraph } from "./docx-session";
+import { isDocxBibliography } from "./docx-story-fields";
 
-const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const CAPTION_NUMBER =
   /^\s*(figure|fig\.?|table|图|表)\s*([0-9]+(?:[.-][0-9]+)*|[一二三四五六七八九十百]+|[IVXLCDM]+)(?=\s|[.:：—–-]|$)/i;
 const STORY_PART: ReadonlyArray<[RegExp, Exclude<ReviewStory, "body" | "textbox" | "other">]> = [
@@ -40,7 +42,7 @@ export interface DocxFormatReviewRecord {
   readonly [key: string]: unknown;
   readonly object_id: string;
   readonly kind: "field" | "caption";
-  readonly category: "reference" | "numbering" | "toc" | "page" | "field" | "caption";
+  readonly category: "reference" | "bibliography" | "numbering" | "toc" | "page" | "field" | "caption";
   readonly part?: string;
   readonly path?: number[];
   readonly story: ReviewStory;
@@ -67,12 +69,39 @@ interface FieldInput {
   readonly object?: DocxFormatObject;
   readonly paragraph?: DocxParagraph;
   readonly atom?: DocxInlineAtom;
-  readonly node?: QueryNode;
+  readonly source?: DocxExportField;
 }
 
 function preview(value: string, limit = 300) {
   const normalized = value.replace(/\s+/g, " ").trim();
   return { text: normalized.slice(0, limit), length: normalized.length, truncated: normalized.length > limit };
+}
+
+function literalPreview(value: string) {
+  return value.length <= 300 ? value : `${value.slice(0, 300).replace(/[\uD800-\uDBFF]$/, "")}…`;
+}
+
+function cachedFieldResult(value: string | undefined, bookmark: DocxExportField["bookmark"]) {
+  if (value === undefined) return { status: "cannot_determine" as const, detail: "No cached result read." };
+  if (value.length && bookmark?.expected_text !== undefined) {
+    return {
+      status: value === bookmark.expected_text ? "text_cache_matches" as const : "stale_text_cache" as const,
+      text_preview: literalPreview(value),
+      expected_text: literalPreview(bookmark.expected_text),
+    };
+  }
+  const result = preview(value);
+  if (!result.length) return { status: "not_present" as const };
+  const expectedNumber = bookmark?.expected_number;
+  if (expectedNumber !== undefined && !result.truncated &&
+      (expectedNumber.startsWith("[") ? /^\[\d+\]$/ : /^\d+$/).test(result.text)) {
+    return {
+      status: result.text === expectedNumber ? "number_cache_matches" as const : "stale_number_cache" as const,
+      text_preview: result.text,
+      expected_text: expectedNumber,
+    };
+  }
+  return { status: "cached_not_recalculated" as const, text_preview: result.text };
 }
 
 function tokens(instruction: string): string[] {
@@ -107,11 +136,11 @@ function categoryOf(kind: string): DocxFormatReviewRecord["category"] {
   return "field";
 }
 
-function targetOf(kind: string, instruction: string): Record<string, unknown> {
-  const name = tokens(instruction).slice(1).find((value) => !value.startsWith("\\"));
+function targetOf(kind: string, instruction: string, bookmark?: DocxExportField["bookmark"]): Record<string, unknown> {
+  const name = bookmark?.name ?? tokens(instruction).slice(1).find((value) => !value.startsWith("\\"));
   if (["REF", "PAGEREF", "NOTEREF"].includes(kind)) {
-    return { kind: "bookmark", status: "cannot_determine", ...(name ? { name } : {}),
-      reason: "Bookmark target and displayed result not verified." };
+    return { kind: "bookmark", status: bookmark?.status ?? "cannot_determine", ...(name ? { name } : {}),
+      ...(bookmark?.paragraph ? { paragraph: bookmark.paragraph } : {}) };
   }
   if (kind === "STYLEREF") {
     return { kind: "style", status: "cannot_determine", ...(name ? { name } : {}),
@@ -166,50 +195,55 @@ function fieldReview() {
 function fieldReviewId(input: FieldInput, part: string | undefined, path: readonly number[] | undefined): string {
   if (input.object && input.atom) return `field:${input.object.object_id}:${input.atom.modelRange.start}`;
   if (input.atom) return `field:${input.atom.objectRef}`;
-  return `field:${part ?? "unknown"}#${(path ?? []).join(".")}`;
+  return `field:${part ?? "unknown"}#${(input.source?.path ?? path ?? []).join(".")}`;
 }
 
 function fieldRecord(input: FieldInput, options: DocxFormatReviewOptions): DocxFormatReviewRecord {
+  const { source, paragraph, atom, object } = input;
   const code = input.code;
   const kind = code ? fieldKindOf(code) : "UNKNOWN";
-  const result = input.result === undefined ? undefined : preview(input.result);
+  const bibliography = code !== undefined && isDocxBibliography(code);
+  const result = cachedFieldResult(input.result, source?.bookmark);
   const target = code
-    ? targetOf(kind, code)
+    ? targetOf(kind, code, source?.bookmark)
     : { kind: "none", status: "cannot_determine", reason: "Field instruction unavailable at this location." };
-  const address = input.object?.node_address ?? input.node?.node_address;
-  const part = input.object?.part ?? input.node?.part;
-  const path = input.object?.path ?? input.node?.path;
-  const route = nodeRead(address, options.revision);
-  const paragraph = input.paragraph;
+  const location = object ?? source;
+  const part = location?.part;
+  const path = location?.path;
+  const route = nodeRead(location?.node_address, options.revision);
+  const sourceLocation = (location: Pick<DocxExportField, "part" | "path" | "node_address">) => ({
+    part: location.part, path: location.path, node_address: location.node_address,
+    read: nodeRead(location.node_address, options.revision),
+  });
   return {
     object_id: fieldReviewId(input, part, path),
     kind: "field",
-    category: categoryOf(kind),
+    category: bibliography ? "bibliography" : categoryOf(kind),
     ...(part !== undefined ? { part } : {}),
     ...(path ? { path: [...path] } : {}),
     story: input.story,
-    ...(input.object?.role ? { role: input.object.role } : {}),
-    ...(paragraph && input.atom ? {
-      paragraph_ref: paragraph.handle.ref,
-      atom_object_ref: input.atom.objectRef,
-      model_range: { ...input.atom.modelRange },
+    ...(object?.role ? { role: object.role } : {}),
+    ...(paragraph ? { paragraph_ref: paragraph.handle.ref } : {}),
+    ...(atom ? {
+      atom_object_ref: atom.objectRef,
+      model_range: { ...atom.modelRange },
     } : {}),
     live_addressing: paragraph ? "paragraphRef" : "unavailable",
     ...paragraphRoute(paragraph, options.revision, options.sessionId, options.readVersion),
+    ...(source ? {
+      field_source: sourceLocation(source),
+      field_span: { paragraph_count: source.paragraph_count, ...(source.end ? { end: sourceLocation(source.end) } : {}) },
+    } : {}),
     field_kind: kind,
     ...(code ? { instruction_preview: preview(code).text } : {}),
     target,
-    result: result === undefined
-      ? { status: "cannot_determine", detail: "No cached result read." }
-      : result.length
-        ? { status: "cached_not_recalculated", text_preview: result.text }
-        : { status: "not_present" },
-    ...(kind === "SEQ" && result?.length ? {
+    result,
+    ...(kind === "SEQ" && result.text_preview ? {
       numbering: {
         status: "not_recalculated",
         evidence: "seq_field",
         ...(typeof target.name === "string" ? { identifier: target.name } : {}),
-        cached_value: result.text,
+        cached_value: result.text_preview,
         detail: "Cached SEQ result only.",
       },
     } : {}),
@@ -218,7 +252,7 @@ function fieldRecord(input: FieldInput, options: DocxFormatReviewOptions): DocxF
     review: fieldReview(),
     ...(route ? { read: route } : {}),
     limitations: [
-      "Live field atom or export XML only; no field reconstruction or target resolution.",
+      "Cache comparisons cover supported single-level decimal REF numbers and switch-free REF fields with plain text in a single-paragraph bookmark.",
       "Evidence locators are not write ranges.",
     ],
   };
@@ -319,19 +353,42 @@ function allNodes(facts: DocxFormatFacts, request: Omit<NodeQuery, "offset" | "l
   }
 }
 
-function attribute(node: QueryNode, localName: string): string | undefined {
-  const attributes = node.node.attributes;
-  if (!Array.isArray(attributes)) return undefined;
-  for (const item of attributes) {
-    if (!item || typeof item !== "object") continue;
-    const record = item as Record<string, unknown>;
-    if (record.localName === localName && typeof record.value === "string") return record.value;
-  }
-  return undefined;
-}
+type ReferenceWarning = {
+  id: string;
+  name: string;
+  paraId?: string;
+  excerpt?: string;
+} & (
+  | { kind: "missing" | "ambiguous"; saved?: string }
+  | { kind: "stale" | "staleText"; saved: string; expected: string }
+);
 
-function reviewablePart(part: string, mainPart: string): boolean {
-  return part === mainPart || STORY_PART.some(([pattern]) => pattern.test(part));
+export async function inspectDocxReferences(bytes: Uint8Array): Promise<ReferenceWarning[]> {
+  const facts = await openDocxFormatFacts(bytes);
+  const paragraphs = new Map(facts.snapshot.objects.filter(({ kind }) => kind === "paragraph")
+    .map((object) => [object.object_id, object] as const));
+  const mainPart = facts.documentPart.name;
+  const textboxes = allNodes(facts, { kind: "nodes", local_name: "txbxContent" });
+  return facts.storyFields().flatMap((field): ReferenceWarning[] => {
+    const bookmark = field.bookmark;
+    if (!bookmark) return [];
+    const result = cachedFieldResult(field.cached_result, bookmark);
+    const stale = result.status === "stale_number_cache" || result.status === "stale_text_cache";
+    if (bookmark.status === "present" && !stale) return [];
+    const objectId = field.paragraph_object_id;
+    const paragraph = objectId ? paragraphs.get(objectId) : undefined;
+    const location = {
+      id: `${field.part}#${field.path.join(".")}`,
+      name: bookmark.name,
+      paraId: objectId && storyOf(field.part, field.path, mainPart, textboxes) === "body"
+        ? facts.addressableParagraphIds.get(objectId) : undefined,
+      excerpt: paragraph?.text ? preview(paragraph.text, 120).text : undefined,
+    };
+    if (bookmark.status !== "present") return [{ ...location, kind: bookmark.status, saved: result.text_preview }];
+    return stale
+      ? [{ ...location, kind: result.status === "stale_text_cache" ? "staleText" : "stale", saved: result.text_preview, expected: result.expected_text }]
+      : [];
+  });
 }
 
 export function buildDocxFormatReview(options: DocxFormatReviewOptions): DocxFormatReviewRecord[] {
@@ -340,20 +397,35 @@ export function buildDocxFormatReview(options: DocxFormatReviewOptions): DocxFor
   const textboxes = allNodes(facts, { kind: "nodes", local_name: "txbxContent" });
   const bodyByObject = new Map(options.bodyParagraphs.flatMap((entry) =>
     entry.object ? [[entry.object.object_id, entry] as const] : []));
+  const mainParagraphByParaId = new Map(facts.snapshot.objects.flatMap((object) => {
+    const paraId = object.part === mainPart && facts.addressableParagraphIds.get(object.object_id);
+    return paraId ? [[paraId, object.object_id] as const] : [];
+  }));
+  const sourceFields = facts.storyFields();
+  const byModelStart = new Map(sourceFields.flatMap((field) =>
+    field.paragraph_object_id && field.model_offset !== undefined
+      ? [[`${field.paragraph_object_id}:${field.model_offset}`, field] as const] : []));
+  const seen = new Set<DocxExportField>();
   const records: DocxFormatReviewRecord[] = [];
 
   for (const entry of options.bodyParagraphs) {
+    // Both reads are bound to this revision. A unique exported w14:paraId is sufficient
+    // to deduplicate an atom even when its live paragraph locator is unavailable.
+    const paragraphId = entry.object?.object_id ?? (entry.paragraph.paraId && mainParagraphByParaId.get(entry.paragraph.paraId));
     for (const atom of entry.atoms) {
       if (atom.kind !== "field") continue;
-      const code = fieldCode(atom);
+      const source = paragraphId ? byModelStart.get(`${paragraphId}:${atom.modelRange.start}`) : undefined;
+      if (source) seen.add(source);
+      const code = source?.instruction || fieldCode(atom);
       records.push(fieldRecord({
         story: "body",
         support: code ? "supported" : "unsupported",
         readStatus: "live_field_atom",
         ...(code ? { code } : {}),
-        result: atom.displayText,
+        result: source ? source.cached_result : atom.displayText,
         paragraph: entry.paragraph,
         atom,
+        source,
         ...(entry.object ? { object: entry.object } : {}),
       }, options));
     }
@@ -366,31 +438,19 @@ export function buildDocxFormatReview(options: DocxFormatReviewOptions): DocxFor
     if (record) records.push(record);
   }
 
-  const simpleFields = allNodes(facts, { kind: "nodes", namespace_uri: W, local_name: "fldSimple" });
-  const complexFields = allNodes(facts, {
-    kind: "nodes",
-    namespace_uri: W,
-    local_name: "fldChar",
-    attribute: { namespace_uri: W, local_name: "fldCharType", value: "begin" },
-  });
-  const seen = new Set<string>();
-  for (const [simple, nodes] of [[true, simpleFields], [false, complexFields]] as const) {
-    for (const node of nodes) {
-      if (!reviewablePart(node.part, mainPart)) continue;
-      if (node.part === mainPart && !textboxes.some((root) =>
-        root.part === node.part && pathStartsWith(node.path, root.path))) continue;
-      const key = `${node.part}\0${node.path.join(".")}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const code = simple ? attribute(node, "instr") : undefined;
-      records.push(fieldRecord({
-        story: storyOf(node.part, node.path, mainPart, textboxes),
-        support: "unsupported",
-        readStatus: simple ? "export_simple_field_node" : "export_field_boundary",
-        node,
-        ...(code ? { code } : {}),
-      }, options));
-    }
+  for (const source of sourceFields) {
+    if (seen.has(source)) continue;
+    const body = source.paragraph_object_id ? bodyByObject.get(source.paragraph_object_id) : undefined;
+    records.push(fieldRecord({
+      story: storyOf(source.part, source.path, mainPart, textboxes),
+      support: source.instruction ? "supported" : "unsupported",
+      readStatus: "export_story_field",
+      source,
+      object: body?.object,
+      paragraph: body?.paragraph,
+      code: source.instruction,
+      result: source.cached_result,
+    }, options));
   }
   return records;
 }

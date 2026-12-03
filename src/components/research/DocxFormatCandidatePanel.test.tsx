@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { strToU8, zipSync } from "fflate";
 import en from "@/i18n/locales/en/researchTools.json";
 import common from "@/i18n/locales/en/common.json";
 import type { CandidateReviewItem } from "@/lib/docx-format-candidate-flow";
 import type { DocxFormatTemplateFinding } from "@/lib/docx-format-candidate-plan";
-import type { DocxFindingGroup } from "@/lib/docx-finding-review";
+import type { DocxFindingDetail, DocxFindingGroup } from "@/lib/docx-finding-review";
 import type { DocxCandidateReviewView } from "@/lib/docx-format-candidate-review";
 import type { FormatCandidateState } from "./DocxFormatCandidatePanel";
 
@@ -108,6 +109,49 @@ function renderCandidate(state: FormatCandidateState | { phase: "ready"; review:
 }
 
 afterEach(cleanup);
+
+it("keeps candidate DOCX and PDF submission findings visible alongside adoption", () => {
+  const bytes = zipSync({ "word/document.xml": strToU8(
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+    '<w:p><w:r><w:t>Results</w:t></w:r><w:commentRangeStart w:id="4"/></w:p></w:body></w:document>',
+  ) });
+  renderCandidate({ phase: "ready", review: review({
+    bytes,
+    layout: { candidate: { findings: [], publication_review: {
+      method_version: "docx-pdf-publication-review-1.0.0",
+      findings: [{ code: "pdf_review_annotations", pages: [2] }],
+    } } },
+  }) });
+
+  expect(screen.getByText(en.docx.publication.docx)).toBeVisible();
+  expect(screen.getByText(en.docx.publication.pdf)).toBeVisible();
+  expect(screen.getByText(en.docx.publication.findings.docx_comments)).toBeInTheDocument();
+  expect(screen.getByText("Pages 2")).toBeInTheDocument();
+  expect(screen.queryByTestId("docx-format-candidate-layout")).not.toBeInTheDocument();
+  expect(screen.getByTestId("docx-adopt-format-candidate")).toBeEnabled();
+});
+
+it("shows the affected PDF pages and jumps to a located table", () => {
+  const { onJump } = renderCandidate({ phase: "ready", review: review({
+    layout: { candidate: { findings: [{
+      code: "table_overflow", table: 9, reason: "The table crosses its column boundary.",
+      pages: [19, 20], para_id: "table-anchor",
+    }] } },
+  }) });
+
+  const finding = within(screen.getByTestId("docx-format-candidate-layout")).getByRole("listitem");
+  expect(finding).toHaveTextContent(en.docx.formatCandidate.layout.findings.table_overflow);
+  expect(finding).toHaveTextContent("Table 9 · Pages 19, 20");
+  fireEvent.click(within(finding).getByRole("button", { name: en.docx.findingReview.openLocation }));
+  expect(onJump).toHaveBeenCalledWith("table-anchor");
+});
+
+it("shows why pagination was not checked when LibreOffice is unavailable", () => {
+  renderCandidate({ phase: "ready", review: review({
+    layout: { issue: "renderer_unavailable" },
+  }) });
+  expect(screen.getByTestId("docx-format-candidate-layout")).toHaveTextContent(en.docx.formatCandidate.layout.issues.renderer_unavailable);
+});
 
 it("groups confirmed writes by paragraph and action and keeps unconfirmed writes separate", () => {
   const onJump = vi.fn();
@@ -322,6 +366,26 @@ it("shows difference and undetermined evidence in the same lazy browser, never m
   expect(await screen.findByText("Manuscript: top")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: en.docx.findingReview.openLocation }));
   expect(onJump).toHaveBeenCalledWith("table-paragraph");
+});
+
+it("shows the inherited line spacing with its own unit in the expanded finding", async () => {
+  const group: DocxFindingGroup = { ...findingGroup, id: "body-spacing", category: "body", action: "line_spacing" };
+  const location = { ...tableLocation, id: "body-location", label: "Body paragraph", para_id: "body-paragraph" };
+  const finding: DocxFindingDetail = {
+    ...tableFinding, kind: "paragraph", role: "body", property_path: "paragraph.lineSpacing.value",
+    observed: 18, expected: 240, line_spacing_rule: { observed: "exact", expected: "auto" },
+    observed_origin: {
+      kind: "direct_formatting", inherited: 276, inherited_line_spacing_rule: "auto",
+      sources: [{ part: "/word/document.xml", path: [0, 0, 2, 0, 0], element: "w:spacing" }],
+    },
+  };
+  api.locations.mockResolvedValue({ locations: [location], total: 1, next_offset: null });
+  api.details.mockResolvedValue({ findings: [finding], total: 1, next_offset: null });
+  renderCandidate({ phase: "ready", review: review({ findingReview: { checkId: "check-one", groups: [group] } }) });
+  fireEvent.click(screen.getByTestId("docx-finding-group-body-spacing"));
+  fireEvent.click(await screen.findByTestId("docx-finding-location-body-location"));
+  expect(await screen.findByText("Manuscript: Exactly 18 pt")).toBeInTheDocument();
+  expect(screen.getByText("1.15× line spacing without direct formatting (w:spacing)")).toBeInTheDocument();
 });
 
 it("keeps only the decision for this candidate beside the review", () => {

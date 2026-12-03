@@ -2884,6 +2884,14 @@
       "previous": "上一页",
       "next": "下一页",
       "languageScope": "仅比较格式",
+      "withoutDirectFormatting": "移除直接格式（{{elements}}）后为 {{value}}",
+      "numberingBinding": "列表 ID {{list}}（{{listSource}}），第 {{level}} 级（{{levelSource}}）",
+      "numberingSources": {
+        "direct": "段落设置",
+        "paragraph_style": "样式 {{style}}",
+        "document_defaults": "文档默认",
+        "default": "默认值"
+      },
       "limitations": {
         "noProfile": "模板中没有对应格式。",
         "tableBands": "请在稿件中核对行列布局。",
@@ -2935,6 +2943,7 @@
     "unsaved": "有未保存更改",
     "saved": "已保存",
     "save": "保存",
+    "checkSaveFirst": "请先保存当前稿件，再检查格式。",
     "checkDraftChanged": "稿件已修改，请重新检查。",
     "checkTemplateChanged": "请选择要使用的模板，再检查格式。",
     "checkWithUpdatedTemplate": "用更新版检查",
@@ -3011,12 +3020,45 @@
       "clearFailed": "稿件已保存，但恢复快照未能清除，仍保留在恢复列表中。"
     },
     "download": "下载 DOCX",
+    "referenceReview": {
+      "title": "待核对的交叉引用",
+      "loading": "正在检查交叉引用",
+      "failed": "无法检查此版本的交叉引用。",
+      "missing": "书签 {{name}} 缺失",
+      "ambiguous": "书签 {{name}} 指向多处",
+      "saved": "保存的结果为 {{value}}",
+      "stale": "保存的编号为 {{saved}}，应为 {{expected}}",
+      "staleText": "保存的文字是“{{saved}}”，书签当前是“{{expected}}”。"
+    },
     "export": {
       "title": "导出",
       "currentDocx": "DOCX · 当前稿件",
       "savedPdf": "PDF · 已保存版本",
       "rendererRequired": "安装 LibreOffice 后可导出 PDF。",
+      "layoutBlocked": "PDF 中有缺失或被裁切的文字。请查看预览中标出的页面。",
       "failed": "导出失败。请换一个文件名再试。"
+    },
+    "publication": {
+      "anonymous": "检查匿名投稿的作者元数据",
+      "docx": "DOCX 投稿检查",
+      "pdf": "PDF 投稿检查",
+      "docxHelp": "投稿前请在 Word 中处理修订和批注，并对单独的投稿副本运行“检查文档”。",
+      "pdfHelp": "投稿前请核对标出的页面和 PDF 属性。需要清理时，请处理单独的投稿副本，再重新生成 PDF。",
+      "confirmPdf": "PDF 含有需要核对的信息",
+      "exportAnyway": "仍然导出 PDF",
+      "cancel": "取消",
+      "findings": {
+        "docx_revisions": "修订标记",
+        "docx_comments": "Word 批注或批注记录",
+        "docx_hidden_text": "Word 隐藏文字或隐藏文字样式",
+        "docx_xml_markup": "XML 注释或处理指令",
+        "docx_author_metadata": "DOCX 中的作者或组织字段",
+        "docx_review_unverified": "DOCX 的部分或全部内容未能检查",
+        "pdf_review_annotations": "PDF 中嵌入的批注",
+        "pdf_deleted_revision_text": "在 PDF 文本层找到了已删除修订中的文字",
+        "pdf_author_metadata": "PDF 元数据中的作者字段",
+        "pdf_review_unverified": "PDF 投稿检查不完整或不可用"
+      }
     },
     "check": "检查格式",
     "checked": "格式检查",
@@ -3086,12 +3128,16 @@
       "unavailable": "安装 LibreOffice 后可预览 PDF。",
       "rendering": "正在生成 PDF…",
       "refresh": "重试预览",
+      "regenerate": "重新生成 PDF 预览",
       "open": "预览 PDF",
       "current": "已保存稿件",
       "stale": "上次导出",
       "unsaved": "预览为上次保存的版本",
       "pages": "页",
       "loading": "正在打开 PDF…",
+      "layoutFindings": "PDF 版面异常",
+      "header": "页眉",
+      "footer": "页脚",
       "help": "LibreOffice 只渲染已保存版本。排版可能与 Word 或 WPS 不同，页面也不会定位到原文。"
     },
     "restore": "继续编辑",
@@ -3116,6 +3162,29 @@
       "reviewIntended": "拟写入值",
       "reviewUnavailable": "未读到实际值",
       "shortRowBasis": "表格正文行较短",
+      "layout": {
+        "title": "PDF 版面",
+        "pages": "第 {{pages}} 页",
+        "repairedRow": "重渲染确认此行完整落在一页",
+        "repairedHeader": "重渲染确认表头已在续页重复显示",
+        "issues": {
+          "renderer_unavailable": "未找到 LibreOffice，未验证分页。",
+          "render_failed": "未能检查 PDF 版面。",
+          "repair_not_applied": "试修未通过版面复查，保留相关表格行的设置。"
+        },
+        "findings": {
+          "table_row_split": "同一表格行被跨页拆开",
+          "table_row_overlap": "相邻行内容重叠",
+          "table_header_missing": "续页缺少表头",
+          "table_overflow": "表格超出可用栏宽",
+          "section_geometry": "渲染页尺寸或方向与节设置不一致",
+          "section_body_overflow": "正文超出本节版心",
+          "section_furniture_mismatch": "渲染的页眉或页脚与本节引用不符",
+          "body_line_overlap": "固定行距造成相邻正文行叠压",
+          "container_text_missing": "渲染结果缺少容器内的文字",
+          "container_overflow": "文字超出文本容器"
+        }
+      },
       "locations": "展开位置",
       "ambiguous": "模板依据不足，原样保留。",
       "conflicting": "模板示例不一致：",

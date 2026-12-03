@@ -1,0 +1,583 @@
+diff --git a/packages/core/src/binding/tree-session.ts b/packages/core/src/binding/tree-session.ts
+index 938d59d..7ee34fd 100644
+--- a/packages/core/src/binding/tree-session.ts
++++ b/packages/core/src/binding/tree-session.ts
+@@ -70,6 +70,7 @@ import {
+   type TreeModelChange,
+ } from '@docx-editor.dev/core/store';
+ import { headerFooterPartsFromResolution } from '../store/package/hf-references.ts';
++import { isNotesIdentityPart } from '../store/package/para-id.ts';
+ import {
+   collectDocumentFonts,
+   collectDocumentStyles,
+@@ -523,8 +524,8 @@ export function openTreeSessionFromPackage(
+    *
+    * Memoized on the part's identity: parts are immutable, so one normalization per part is
+    * always enough, and without the memo every revision would rebuild every furniture part in a
+-   * document that has several. The result never reaches the package — the store mints its own
+-   * on open, deterministically and identically.
++   * document that has several. The result never reaches the package. Stores mint the same ids
++   * deterministically when furniture opens or notes are edited.
+    */
+   const normalizedForRead = (part: OoxmlPart): OoxmlPart => {
+     const cached = readNormalizedParts.get(part);
+@@ -533,6 +534,10 @@ export function openTreeSessionFromPackage(
+     readNormalizedParts.set(part, normalized);
+     return normalized;
+   };
++  const openAnchorParts = (): readonly OoxmlPart[] =>
++    packageStore
++      .openStoryParts()
++      .map((part) => (isNotesIdentityPart(part.root) ? normalizedForRead(part) : part));
+ 
+   const paragraphAnchors = (): ParagraphAnchorIndex => {
+     // Keyed on the PACKAGE revision, because the index now spans every story: a split in a
+@@ -550,27 +555,17 @@ export function openTreeSessionFromPackage(
+     // only ~7% off).
+     //
+     const revision = packageStore.packageRevision;
+-    // AND which stories are open. Opening one mints its paraIds without publishing an edit, so
+-    // the package revision does not move and an index built a moment earlier would be served
+-    // for the rest of the session — which is what a host reading `snapshot()` on mount does.
++    // Opening a header or footer can mint paraIds without advancing the package revision.
+     const openStories = packageStore.openStoryToken();
+     if (
+       !anchorsCache ||
+       anchorsCache.revision !== revision ||
+       anchorsCache.openStories !== openStories
+     ) {
+-      // Open story stores FIRST, so their live parts win the dedupe below. `w14:paraId` is
+-      // minted when a story store opens and only reaches the coordinator's package on the
+-      // first commit — so a header the reader has entered but not yet typed in carries none
+-      // in the package copy, and indexing that copy could not address it.
+-      const open = packageStore.openStoryParts();
++      // Prefer live stores and normalize a read-only copy of notes even after opening or undo.
++      const open = openAnchorParts();
+       const seen = new Set(open.map((part) => part.name));
+-      // And an UNOPENED story is normalized on the way in, for the same reason from the other
+-      // side: a header nobody has entered carries no `w14:paraId` at all, so indexing the
+-      // package copy verbatim left every one of its paragraphs unaddressable until the reader
+-      // happened to click into it. Minting is deterministic and seeded by the structural node
+-      // id, so the ids computed here are the ones the store will mint when the story does
+-      // open — the same paraId before and after, which is what makes an anchor durable.
++      // Minting on the same structural node id keeps anchors stable across the first edit.
+       const rest = furnitureAndNoteParts()
+         .filter((part) => !seen.has(part.name))
+         .map(normalizedForRead);
+@@ -937,7 +932,7 @@ export function openTreeSessionFromPackage(
+       paraIdOf: (nodeId) =>
+         directParaIdOf(nodeId, {
+           body: bodyStore().part,
+-          openStories: packageStore.openStoryParts(),
++          openStories: openAnchorParts(),
+           otherStories: furnitureAndNoteParts(),
+           normalize: normalizedForRead,
+         }),
+diff --git a/packages/core/src/editor/__tests__/story-parity-scope-transitions.test.ts b/packages/core/src/editor/__tests__/story-parity-scope-transitions.test.ts
+index efc0f25..1f02582 100644
+--- a/packages/core/src/editor/__tests__/story-parity-scope-transitions.test.ts
++++ b/packages/core/src/editor/__tests__/story-parity-scope-transitions.test.ts
+@@ -9,8 +9,28 @@ import { GlobalRegistrator } from '@happy-dom/global-registrator';
+ if (!GlobalRegistrator.isRegistered) GlobalRegistrator.register();
+ 
+ import { describe, expect, test } from 'bun:test';
+-import { FOOTNOTE_SCOPE_ID, HEADER_R_ID, FOOTER_R_ID, PROBE } from './story-parity-fixture.ts';
+-import { openStory, PART_OF_STORY, partOfNodeId, savedParts } from './story-parity-harness.ts';
++import { unzipSync } from 'fflate';
++import {
++  findNoteById,
++  isValidParaId,
++  paraIdOf,
++  readOoxmlPackage,
++  storyParagraphs,
++} from '@docx-editor.dev/core/store';
++import {
++  FOOTNOTE_SCOPE_ID,
++  HEADER_R_ID,
++  FOOTER_R_ID,
++  PROBE,
++  storyParityDocx,
++} from './story-parity-fixture.ts';
++import {
++  caretIn,
++  openStory,
++  PART_OF_STORY,
++  partOfNodeId,
++  savedParts,
++} from './story-parity-harness.ts';
+ 
+ /** Type into whatever story is open and report which part actually changed. */
+ async function typeAndSeeWhereItLands(
+@@ -26,6 +46,78 @@ async function typeAndSeeWhereItLands(
+ }
+ 
+ describe('a caret and its scope agree across a story change', () => {
++  test('reading notes during layout and editing the body preserves both note entries', async () => {
++    const bytes = storyParityDocx();
++    const original = unzipSync(bytes);
++    const open = openStory('body', bytes);
++    const { editor, surface } = open;
++    try {
++      expect(surface.layout().pages.length).toBeGreaterThan(0);
++      for (const noteKind of ['footnote', 'endnote'] as const) {
++        const scope = { kind: 'notesPart', noteKind } as const;
++        expect(surface.session.partFor(scope)?.name).toBe(`/${PART_OF_STORY[noteKind]}`);
++        expect(surface.session.storyText(scope)).toContain('Beta');
++        expect(surface.session.revisionFor(scope)).toBe(0);
++      }
++      expect(surface.session.packageRevision()).toBe(0);
++      caretIn(open, PROBE.plain);
++      surface.type('BODY');
++      const saved = unzipSync(new Uint8Array(await editor.save()));
++      expect(saved[PART_OF_STORY.body]).not.toEqual(original[PART_OF_STORY.body]);
++      for (const noteKind of ['footnote', 'endnote'] as const) {
++        const name = PART_OF_STORY[noteKind];
++        expect(saved[name], name).toEqual(original[name]);
++      }
++    } finally {
++      open.destroy();
++    }
++  });
++
++  test('editing an existing footnote assigns identities and undo restores its original entry', async () => {
++    const bytes = storyParityDocx();
++    const original = unzipSync(bytes);
++    const open = openStory('body', bytes);
++    const { editor, surface } = open;
++    try {
++      expect(surface.enterNote(FOOTNOTE_SCOPE_ID)).toBe(true);
++      const paragraphId = surface.state().selection.head.paragraphId;
++      const anchor = surface.session.paraIdOf(paragraphId);
++      expect(anchor).not.toBeNull();
++      expect(surface.session.paragraphAnchors().paraIdByNode.get(paragraphId)).toBe(anchor!);
++      surface.type('EDIT');
++      const saved = new Uint8Array(await editor.save());
++      const reopened = readOoxmlPackage(saved);
++      if (!reopened.ok) throw new Error(reopened.reason);
++      const footnotes = reopened.package.parts.get(`/${PART_OF_STORY.footnote}`)!;
++      const note = findNoteById(footnotes.root, 1)!;
++      const ids = storyParagraphs(note).map((node) => paraIdOf(node));
++      expect(ids).toHaveLength(5);
++      expect(ids.every((id) => id !== null && isValidParaId(id))).toBe(true);
++      expect(new Set(ids).size).toBe(ids.length);
++      expect(ids[0]).toBe(anchor);
++      for (const id of [-1, 0]) {
++        const separator = findNoteById(footnotes.root, id)!;
++        expect(storyParagraphs(separator).map((node) => paraIdOf(node))).toEqual([null]);
++      }
++      const parts = unzipSync(saved);
++      expect(parts[PART_OF_STORY.footnote]).not.toEqual(original[PART_OF_STORY.footnote]);
++      expect(parts[PART_OF_STORY.endnote]).toEqual(original[PART_OF_STORY.endnote]);
++      expect(surface.session.storyText({ kind: 'notesPart', noteKind: 'footnote' })).toContain(
++        'EDIT'
++      );
++      surface.undo();
++      const undone = unzipSync(new Uint8Array(await editor.save()));
++      expect(undone[PART_OF_STORY.footnote]).toEqual(original[PART_OF_STORY.footnote]);
++      expect(surface.session.paraIdOf(paragraphId)).toBe(anchor);
++      expect(surface.session.paragraphAnchors().paraIdByNode.get(paragraphId)).toBe(anchor!);
++      surface.redo();
++      const redone = unzipSync(new Uint8Array(await editor.save()));
++      expect(redone[PART_OF_STORY.footnote]).toEqual(parts[PART_OF_STORY.footnote]);
++    } finally {
++      open.destroy();
++    }
++  });
++
+   test('entering a note from an open header closes the header', async () => {
+     const open = openStory('header');
+     try {
+diff --git a/packages/core/src/editor/paginated-surface.ts b/packages/core/src/editor/paginated-surface.ts
+index 27d0e5a..299428b 100644
+--- a/packages/core/src/editor/paginated-surface.ts
++++ b/packages/core/src/editor/paginated-surface.ts
+@@ -3728,18 +3728,14 @@ export function mountPaginatedSurface(
+     const pinned = activatedReviewItem();
+     if (pinned) return resolveReviewThread(pinned);
+     if (!selection) return null;
+-    // An empty queue still builds the order index. NOT gated: the index's `partFor` reads are
+-    // what durably open the note stores on first render, and skipping them moved paraId
+-    // minting into the first note edit — where undo can no longer unwind it to opening bytes
+-    // (`story-parity-scope-transitions.test.ts`). The retention above makes the build a
+-    // once-per-structural-change cost rather than a per-keystroke one, which is the part that
+-    // was worth having.
++    const items = visibleReviewItems();
++    if (items.length === 0) return null;
+     // The covering items, innermost first, minus the one the reader dismissed. Returning
+     // null for a dismissed innermost item hid every item under it too: dismissing a comment
+     // that wraps a revision meant the revision could never become active either.
+     // A range selection activates only what it shares characters with (see the helper).
+     const covering = reviewItemsAtSelection(
+-      visibleReviewItems(),
++      items,
+       selection.anchor,
+       selection.head,
+       reviewOrderIndex()
+diff --git a/packages/core/src/store/__tests__/note-lifecycle.test.ts b/packages/core/src/store/__tests__/note-lifecycle.test.ts
+index dd7655d..7333097 100644
+--- a/packages/core/src/store/__tests__/note-lifecycle.test.ts
++++ b/packages/core/src/store/__tests__/note-lifecycle.test.ts
+@@ -15,6 +15,7 @@ import {
+   noteIdOf,
+   noteKindOf,
+   noteReferenceKindOf,
++  paraIdOf,
+   readOoxmlPackage,
+   readOoxmlPart,
+   resolveNotesPart,
+@@ -34,6 +35,10 @@ import {
+   settingsPartOf,
+ } from '../package/note-properties.ts';
+ import { collectSectionPropertyNodes } from '../package/hf-references.ts';
++import {
++  captureOneJournal,
++  replayAndCompare,
++} from './canonical-primitive-journal-coverage-support.ts';
+ 
+ const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+@@ -136,6 +141,22 @@ const seededNotes =
+   `<w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t>one</w:t></w:r></w:p></w:footnote>` +
+   `<w:footnote w:id="3"><w:p><w:r><w:t>three</w:t></w:r></w:p></w:footnote>`;
+ 
++function noteParagraph(part: OoxmlPart, noteId: number) {
++  return findNoteById(part.root, noteId)!.children.find((child) => child.kind === 'paragraph')!;
++}
++
++function editFootnote(store: TreePackageStore): string {
++  const scope = { kind: 'notesPart', noteKind: 'footnote' } as const;
++  const paragraph = noteParagraph(store.partFor(scope)!, 1);
++  const result = store.transact(scope, (ctx) => {
++    ctx.apply({ op: 'insertText', paragraphId: paragraph.id, offset: 1, text: 'edited ' });
++  });
++  if (!result.ok) throw new Error(result.reason);
++  const id = paraIdOf(noteParagraph(store.partFor(scope)!, 1));
++  if (!id) throw new Error('edited footnote has no paragraph identity');
++  return id;
++}
++
+ /** The ancestors of the first footnote citation under `root`, or null when there is none. */
+ function citationAncestors(root: OoxmlNode): OoxmlNode[] | null {
+   const path: OoxmlNode[] = [];
+@@ -306,11 +327,10 @@ describe('deleteNote / convertNote / cascade', () => {
+     expect(noteReferenceKindOf(refNode)).toBe('endnote');
+   });
+ 
+-  test('convertNote from an opened notes store keeps paragraph identity', () => {
+-    // Opening the notes store mints paraIds under a prefix only the source root declares.
++  test('convertNote after editing the source keeps paragraph identity', () => {
+     const body = `<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`;
+     const store = openStore(build({ body, footnotes: seededNotes }));
+-    store.partFor({ kind: 'notesPart', noteKind: 'footnote' });
++    const id = editFootnote(store);
+     const result = store.applyLifecycleOp({
+       op: 'convertNote',
+       fromKind: 'footnote',
+@@ -319,8 +339,9 @@ describe('deleteNote / convertNote / cascade', () => {
+     if (!result.ok) throw new Error(`${result.reason} ${result.detail ?? ''}`);
+     const end = resolveNotesPart(store.currentPackage(), 'endnote')!;
+     const xml = serializeOoxmlPart(end);
+-    expect(xml).toContain('paraId');
+-    expect(readOoxmlPart(xml, { name: end.name, contentType: end.contentType }).ok).toBe(true);
++    const reopened = readOoxmlPart(xml, { name: end.name, contentType: end.contentType });
++    if (!reopened.ok) throw new Error(reopened.reason);
++    expect(paraIdOf(noteParagraph(reopened.part, 1))).toBe(id);
+   });
+ 
+   test('convertNote keeps paragraph identity when the target binds its prefix elsewhere', () => {
+@@ -340,7 +361,7 @@ describe('deleteNote / convertNote / cascade', () => {
+         .replace('<w:endnotes ', '<w:endnotes xmlns:w14="urn:other" ')
+     );
+     const store = openStore(zipSync(entries));
+-    store.partFor({ kind: 'notesPart', noteKind: 'footnote' });
++    const id = editFootnote(store);
+     const result = store.applyLifecycleOp({
+       op: 'convertNote',
+       fromKind: 'footnote',
+@@ -350,8 +371,9 @@ describe('deleteNote / convertNote / cascade', () => {
+     const end = resolveNotesPart(store.currentPackage(), 'endnote')!;
+     const xml = serializeOoxmlPart(end);
+     expect(xml).toContain('"urn:other"');
+-    expect(xml).toContain('paraId');
+-    expect(readOoxmlPart(xml, { name: end.name, contentType: end.contentType }).ok).toBe(true);
++    const reopened = readOoxmlPart(xml, { name: end.name, contentType: end.contentType });
++    if (!reopened.ok) throw new Error(reopened.reason);
++    expect(paraIdOf(noteParagraph(reopened.part, 1))).toBe(id);
+   });
+ 
+   test('deleteNote on missing id fails closed', () => {
+@@ -699,7 +721,7 @@ describe('setNoteProperties', () => {
+ });
+ 
+ describe('D9 note fingerprint / digest', () => {
+-  test('unedited note parts fingerprint round-trip; edit changes digest', () => {
++  test('untouched note fingerprints survive save and the first edit replays', () => {
+     const bytes = build({
+       body: `<w:p><w:r><w:t>A</w:t><w:footnoteReference w:id="1"/><w:t>Z</w:t></w:r></w:p>`,
+       footnotes: seededNotes,
+@@ -718,17 +740,16 @@ describe('D9 note fingerprint / digest', () => {
+     const note = findNoteById(resolveNotesPart(store.currentPackage(), 'footnote')!.root, 1)!;
+     const para = note.children.find((c) => c.kind === 'paragraph')!;
+     const text = paragraphTextOf(resolveNotesPart(store.currentPackage(), 'footnote')!, para.id)!;
+-    const ok = store.transact({ kind: 'notesPart', noteKind: 'footnote' }, (ctx) => {
+-      ctx.apply({
+-        op: 'insertText',
+-        paragraphId: para.id,
+-        offset: text.length,
+-        text: 'X',
+-      });
+-    });
+-    expect(ok.ok).toBe(true);
++    const captured = captureOneJournal(store, () =>
++      store.transact({ kind: 'notesPart', noteKind: 'footnote' }, (ctx) => {
++        ctx.apply({ op: 'insertText', paragraphId: para.id, offset: text.length, text: 'X' });
++      })
++    );
++    if (!captured.result.ok) throw new Error(captured.result.reason);
++    if (!captured.journal) throw new Error('the note edit did not publish a journal');
+     const edited = resolveNotesPart(store.currentPackage(), 'footnote')!;
+     expect(diffSemanticDigests(beforeDigest, semanticDigest([edited])).length).toBeGreaterThan(0);
++    replayAndCompare(openStore(bytes), store, captured.journal);
+   });
+ });
+ 
+diff --git a/packages/core/src/store/package/para-id.ts b/packages/core/src/store/package/para-id.ts
+index 5c7ff25..b20960d 100644
+--- a/packages/core/src/store/package/para-id.ts
++++ b/packages/core/src/store/package/para-id.ts
+@@ -24,6 +24,7 @@ import type { OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml
+ import { validateOoxmlPart } from './ooxml-validate.ts';
+ import { createSubtreeAggregateMemo, keepsSubtreeMemo } from './subtree-memo-policy.ts';
+ import { createRecentRootCache } from '../store/recent-root-cache.ts';
++import { noteKindOf, noteTypeOf } from './note-nodes.ts';
+ 
+ const PARA_ID_PATTERN = /^[0-9A-Fa-f]{8}$/;
+ 
+@@ -264,16 +265,39 @@ function isWmlParagraphElement(node: OoxmlNode): node is OoxmlElement {
+   );
+ }
+ 
+-/** Document-order WML `<w:p>` elements at any depth — typed AND demoted-generic (a demoted `w:p` is still a paragraph to Word), including paragraphs nested in table cells, SDTs and textbox content. */
+-function collectWmlParagraphs(root: OoxmlElement): OoxmlElement[] {
++/** WML paragraphs include demoted nodes and paragraphs in tables, SDTs and textboxes. */
++function collectWmlParagraphs(root: OoxmlElement): {
++  paragraphs: OoxmlElement[];
++  reserved: Set<string>;
++} {
+   const paragraphs: OoxmlElement[] = [];
+-  const visit = (node: OoxmlNode): void => {
++  const reserved = new Set<string>();
++  const notes = isNotesIdentityPart(root);
++  const visit = (node: OoxmlNode, separator: boolean): void => {
+     if (node.kind === 'textValue') return;
+-    if (isWmlParagraphElement(node)) paragraphs.push(node);
+-    for (const child of node.children) visit(child);
++    if (notes && !separator && noteKindOf(node)) {
++      const type = noteTypeOf(node);
++      separator = type === 'separator' || type === 'continuationSeparator';
++    }
++    if (isWmlParagraphElement(node)) {
++      if (separator) {
++        const value = paraIdOf(node);
++        if (value !== null && isValidParaId(value)) reserved.add(value.toUpperCase());
++      } else {
++        paragraphs.push(node);
++      }
++    }
++    for (const child of node.children) visit(child, separator);
+   };
+-  visit(root);
+-  return paragraphs;
++  visit(root, false);
++  return { paragraphs, reserved };
++}
++
++export function isNotesIdentityPart(root: OoxmlElement): boolean {
++  return (
++    root.namespaceUri === WML_NAMESPACE_URI &&
++    (root.localName === 'footnotes' || root.localName === 'endnotes')
++  );
+ }
+ 
+ function isIdentityAttribute(attribute: OoxmlAttribute): boolean {
+@@ -318,7 +342,7 @@ function freezeElement(element: OoxmlElement): OoxmlElement {
+ }
+ 
+ /**
+- * Load-time paragraph-identity normalization for a session's main part.
++ * Assign stable paragraph identities to a story part. In notes, preserve separator paragraphs.
+  *
+  * Keeps every valid, first-seen paraId verbatim; mints (deterministically, seeded
+  * by the paragraph's structural node id) for paragraphs whose id is missing,
+@@ -334,12 +358,11 @@ function freezeElement(element: OoxmlElement): OoxmlElement {
+  * must never become unopenable over an identity enhancement.
+  */
+ export function normalizeParagraphIdentity(part: OoxmlPart): OoxmlPart {
+-  const paragraphs = collectWmlParagraphs(part.root);
++  const { paragraphs, reserved: seen } = collectWmlParagraphs(part.root);
+   // Collision universe: PARAGRAPH ids only — MS-DOCX scopes uniqueness to paragraphs,
+   // so a paraId planted on some other element (attacker noise) neither blocks a mint
+   // nor gets deduplicated. The split path's `usedParaIds` walks the whole tree and is
+   // therefore strictly wider; both guarantee paragraph-level uniqueness.
+-  const seen = new Set<string>();
+   const toMint: OoxmlElement[] = [];
+   let keptAny = false;
+   for (const paragraph of paragraphs) {
+diff --git a/packages/core/src/store/store/tree-package-store.ts b/packages/core/src/store/store/tree-package-store.ts
+index a7bdff2..4256082 100644
+--- a/packages/core/src/store/store/tree-package-store.ts
++++ b/packages/core/src/store/store/tree-package-store.ts
+@@ -352,12 +352,19 @@ export class TreePackageStore {
+ 
+   /** Current part for a scope, or null when the target is refused. */
+   partFor(scope: StoryScope): OoxmlPart | null {
++    if (scope.kind === 'notesPart') {
++      return this.notesPartFor(scope.noteKind);
++    }
+     const resolved = this.resolveStory(scope);
+     return resolved.ok ? resolved.store.part : null;
+   }
+ 
+   /** Per-story revision, or null when the target is refused. */
+   revisionFor(scope: StoryScope): number | null {
++    if (scope.kind === 'notesPart') {
++      const part = this.notesPartFor(scope.noteKind);
++      return part ? (this.stories.get(part.name)?.revision ?? 0) : null;
++    }
+     const resolved = this.resolveStory(scope);
+     return resolved.ok ? resolved.store.revision : null;
+   }
+@@ -1123,8 +1130,13 @@ export class TreePackageStore {
+     }
+   }
+ 
++  private notesPartFor(noteKind: NoteKind): OoxmlPart | null {
++    if (noteKind !== 'footnote' && noteKind !== 'endnote') return null;
++    return resolveNotesPart(this.currentPackage(), noteKind);
++  }
++
+   private openNotesPartStore(noteKind: NoteKind): StoryResolveResult {
+-    const part = resolveNotesPart(this.currentPackage(), noteKind);
++    const part = this.notesPartFor(noteKind);
+     if (!part) {
+       return { ok: false, reason: 'missing-part', detail: noteKind };
+     }
+@@ -1146,18 +1158,14 @@ export class TreePackageStore {
+         detail: String(this.maxEditableStoryParts),
+       };
+     }
+-    const normalized = normalizeParagraphIdentity(part);
+-    const store = new TreeDocumentStore(normalized, this.storyStoreOptions());
++    const store = new TreeDocumentStore(part, this.storyStoreOptions());
+     const story: TreeStoryRef = {
+       kind: 'notesPart',
+-      partName: normalized.name,
++      partName: part.name,
+       noteKind,
+     };
+     store.setStoryRef(story);
+-    this.stories.set(normalized.name, store);
+-    if (normalized !== part) {
+-      this.pkg = withPart(this.pkg, normalized);
+-    }
++    this.stories.set(part.name, store);
+     return { ok: true, story, store };
+   }
+ 
+diff --git a/packages/core/src/store/store/tree-store.ts b/packages/core/src/store/store/tree-store.ts
+index f666720..db5e23d 100644
+--- a/packages/core/src/store/store/tree-store.ts
++++ b/packages/core/src/store/store/tree-store.ts
+@@ -28,6 +28,12 @@ import { singlePartPackage, withPart, type OoxmlPackage } from '../package/ooxml
+ import { validatePackageInvariants } from '../package/package-edit.ts';
+ import { settingsPartOf } from '../package/note-properties.ts';
+ import { placeholderTextOf } from '../package/building-blocks.ts';
++import { captureReplaceNode } from '../package/canonical-primitive-lower.ts';
++import {
++  journalCaptureMark,
++  truncateJournalCapture,
++} from '../package/canonical-primitive-capture.ts';
++import { isNotesIdentityPart, normalizeParagraphIdentity } from '../package/para-id.ts';
+ import { documentProtectionRefusal, lifecycleProtectionRefusal } from './forms-protection.ts';
+ import { isCommentPackageEdit } from './comment-package-edit.ts';
+ import { isPackageEditRefusal } from './package-edit-refusal.ts';
+@@ -182,6 +188,8 @@ const IMPACT_RANK: Record<ImpactClass, number> = {
+   global: 3,
+ };
+ 
++const identifiedNoteParts = new WeakSet<OoxmlPart>();
++
+ /**
+  * Opaque document+history checkpoint for package-coordinator rollback.
+  * Used when a story mutation may promote to a package undo unit (note-ref cascade).
+@@ -550,19 +558,17 @@ export class TreeDocumentStore {
+     let fillingField: { partName: string; paragraphId: string; fieldNodeId: string } | null = null;
+     const applyToPart = (partName: string, op: TreeDocOp): boolean => {
+       if (failure) return false;
+-      const target = working.parts.get(partName);
+-      if (!target) {
++      const current = working.parts.get(partName);
++      if (!current) {
+         failure = { reason: 'unknown-part', detail: partName };
+         return false;
+       }
+-      op = retainFormControl(target, this.settingsPartOverride?.() ?? settingsPartOf(working), op);
+-      // Forms protection lives in `settings.xml`, one part up from the op, so it is resolved
+-      // HERE rather than in the per-part applier: a part alone cannot see whether the document
+-      // it belongs to is protected.
++      op = retainFormControl(current, this.settingsPartOverride?.() ?? settingsPartOf(working), op);
++      // The transaction can read protection settings that the part applier cannot see.
+       const protection =
+         documentProtectionRefusal(this.settingsPartOverride?.() ?? settingsPartOf(working), op) ??
+         formsProtectionRefusal(
+-          target,
++          current,
+           this.settingsPartOverride?.() ?? settingsPartOf(working),
+           op,
+           fillingField?.partName === partName &&
+@@ -575,10 +581,13 @@ export class TreeDocumentStore {
+         failure = { reason: protection };
+         return false;
+       }
+-      // Validation of the whole part is DEFERRED to the commit below: per-op it made a
+-      // many-op transaction quadratic in document size, and nothing between here and the
+-      // commit can observe the intermediate parts. Op-level input validation still runs
+-      // inside `applyTreeOp` before any tree work.
++      // In the working edit, assign note ids for splits and preserve the original part for undo.
++      const notes = isNotesIdentityPart(current.root);
++      const target =
++        notes && !identifiedNoteParts.has(current) ? normalizeParagraphIdentity(current) : current;
++      const identityMark = target === current ? undefined : journalCaptureMark();
++      if (target !== current) captureReplaceNode(current.root, null, target.root);
++      // The commit validates each touched part once. `applyTreeOp` still validates each op.
+       const revisionIds = sharedRevisionIds(op, target);
+       const trackedRevisionIds = trackedRevisionIdsFor(op, target);
+       const settings = this.settingsPartOverride?.() ?? settingsPartOf(working);
+@@ -614,12 +623,8 @@ export class TreeDocumentStore {
+         failure = { reason: result.reason, ...(result.detail ? { detail: result.detail } : {}) };
+         return false;
+       }
+-      // AFTER an importing op, not only before it: the op writes a wrapper of its own, so it
+-      // re-establishes the counter while it runs — against the part as it stood before its
+-      // own content arrived. Left standing, the next op would mint from a walk that never saw
+-      // the ids that came in with it.
++      // Reset the counters after import so the next op sees the incoming revision IDs.
+       if (IMPORTS_REVISION_IDS.has(op.op)) resetRevisionCounters();
+-      working = withPart(working, result.part);
+       const identityNoOp =
+         result.part === target &&
+         result.effect.dirty.length === 0 &&
+@@ -629,7 +634,12 @@ export class TreeDocumentStore {
+         (result.effect.splits === undefined || result.effect.splits.length === 0) &&
+         result.effect.join === undefined &&
+         result.effect.caret === undefined;
+-      if (identityNoOp) return true;
++      if (identityNoOp) {
++        if (identityMark !== undefined) truncateJournalCapture(identityMark);
++        return true;
++      }
++      if (notes) identifiedNoteParts.add(result.part);
++      working = withPart(working, result.part);
+       touched.add(partName);
+       applied += 1;
+       for (const id of result.effect.dirty) dirty.add(id);

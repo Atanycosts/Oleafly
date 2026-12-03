@@ -21,7 +21,6 @@ vi.mock("@/lib/docx-recovery", () => ({ docxContentSha256: api.digest }));
 import {
   loadCandidateReviewView,
   readCandidateReview,
-  readCandidateSummary,
   retainedReviewItems,
   saveCandidateReview,
 } from "./docx-format-candidate-review";
@@ -111,24 +110,15 @@ beforeEach(() => {
   api.digest.mockResolvedValue(SHA);
 });
 
-it("builds bounded candidate-summary and review requests", async () => {
+it("keeps the expected check ID when saving a pending review", async () => {
   const review = record();
   api.request.mockResolvedValue({ review });
 
   await readCandidateReview("candidate-project");
-  await readCandidateSummary("candidate-project");
-  await readCandidateSummary("candidate-project", {
-    checkId: "candidate-check",
-    collection: "remaining",
-    offset: 0,
-    limit: 20,
-  });
   await saveCandidateReview("candidate-project", null, review);
 
   expect(api.request.mock.calls.map(([path]) => path)).toEqual([
     "/api/template-candidate-review?project_id=candidate-project",
-    "/api/template-candidate-summary?project_id=candidate-project",
-    "/api/template-candidate-summary?project_id=candidate-project&check_id=candidate-check&collection=remaining&offset=0&limit=20",
     "/api/template-candidate-review",
   ]);
   expect(api.request).toHaveBeenLastCalledWith("/api/template-candidate-review", {

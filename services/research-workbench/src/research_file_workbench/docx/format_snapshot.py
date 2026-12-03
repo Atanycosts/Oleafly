@@ -2,9 +2,12 @@
 
 from research_file_workbench.common.json_io import JsonObject
 
-FORMAT_SNAPSHOT_METHOD_VERSION = "docx-core-format-snapshot-1.3.0"
+FORMAT_SNAPSHOT_METHOD_VERSION = "docx-core-format-snapshot-1.4.0"
 LEGACY_FORMAT_SNAPSHOT_METHOD_VERSION = "docx-core-format-snapshot-1.0.0"
-RECAPTUREABLE_SNAPSHOT_METHODS = {"docx-core-format-snapshot-1.2.0"}
+RECAPTUREABLE_SNAPSHOT_METHODS = {
+    "docx-core-format-snapshot-1.2.0",
+    "docx-core-format-snapshot-1.3.0",
+}
 HISTORICAL_ALL_DECLARED_STYLE_METHODS = RECAPTUREABLE_SNAPSHOT_METHODS
 
 

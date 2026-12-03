@@ -314,6 +314,11 @@ def review_snapshots(content):
             "rule": "auto",
             "value": 240,
         }
+    template_by_id[review_object_id([0, 9])]["properties"]["paragraph"]["listItem"] = {
+        "numId": "4",
+        "ilvl": 0,
+        "numFmt": "decimal",
+    }
     manuscript = deepcopy(template)
     by_id = {item["object_id"]: item for item in manuscript["objects"]}
     by_id[review_object_id([0, 0, 0])]["properties"]["run"]["fontSizePt"] = 12
@@ -323,11 +328,46 @@ def review_snapshots(content):
         "rule": "exact",
         "value": None,
     }
+    body_two = by_id[review_object_id([0, 3])]
+    body_two["properties"]["paragraph"]["lineSpacing"] = {"rule": "exact", "value": 18}
+    spacing_source = {"part": "/word/document.xml", "path": [0, 3, 0, 0], "element": "w:spacing"}
+    body_two["evidence"]["direct_formatting"] = {
+        "paragraph.lineSpacing.rule": {
+            "effective": "exact",
+            "inherited": "auto",
+            "sources": [spacing_source],
+        },
+        "paragraph.lineSpacing.value": {
+            "effective": 18,
+            "inherited": 276,
+            "sources": [spacing_source],
+        },
+    }
     by_id[review_object_id([0, 5])]["properties"]["paragraph"]["alignment"] = "left"
     by_id[review_object_id([0, 6])]["properties"]["paragraph"]["alignment"] = "left"
     by_id[review_object_id([0, 7, 0])]["properties"]["run"]["fontSizePt"] = 14
     by_id[review_object_id([0, 8, 0])]["properties"]["drawing"]["widthPt"] = 120
-    by_id[review_object_id([0, 9])]["properties"]["paragraph"]["alignment"] = "both"
+    reference = by_id[review_object_id([0, 9])]
+    reference["properties"]["paragraph"]["alignment"] = "both"
+    reference["properties"]["paragraph"]["listItem"] = {
+        "numId": "6",
+        "ilvl": 1,
+        "numFmt": "lowerRoman",
+    }
+    reference["evidence"]["numbering_binding"] = {
+        **reference["properties"]["paragraph"]["listItem"],
+        "abstractNumId": "2",
+        "markerText": "i.",
+        "sources": {
+            "numId": {
+                "kind": "paragraph_style",
+                "style_id": "References",
+                "part": "/word/styles.xml",
+                "path": [0, 2, 1, 0, 0],
+            },
+            "ilvl": {"kind": "direct", "part": "/word/document.xml", "path": [0, 9, 0, 0, 0]},
+        },
+    }
     by_id[table]["properties"]["table"]["alignment"] = "left"
     by_id[review_object_id([0, 10, 0])]["properties"]["row"]["height"] = 24
     by_id[review_object_id([0, 10, 1])]["properties"]["row"]["height"] = 20
@@ -1292,9 +1332,7 @@ def test_finding_groups_locations_and_details_share_the_checked_projection(runni
     assert status == 400, refused
 
 
-def test_grouped_details_attach_line_spacing_rule_from_the_same_retained_object(
-    running_server,
-):
+def test_grouped_details_return_line_spacing_rules_and_direct_origin(running_server):
     _, _, _, _, checked = setup_review_comparison(
         running_server,
         request_id="line-spacing-review",
@@ -1339,6 +1377,28 @@ def test_grouped_details_attach_line_spacing_rule_from_the_same_retained_object(
         "observed": "exact",
         "expected": "auto",
     }
+    body_two = next(item for item in locations["locations"] if item["label"] == "Body two")
+    status, details = post(
+        running_server,
+        "/api/docx-query",
+        {
+            "target": target,
+            "operation": "findings",
+            "group_id": line_spacing["id"],
+            "location_id": body_two["id"],
+            "property_path": "paragraph.lineSpacing.value",
+            "verdict": "cannot_determine",
+        },
+    )
+    assert status == 200, details
+    (finding,) = details["findings"]
+    assert finding["observed"] == 18
+    assert finding["observed_origin"] == {
+        "kind": "direct_formatting",
+        "inherited": 276,
+        "inherited_line_spacing_rule": "auto",
+        "sources": [{"part": "/word/document.xml", "path": [0, 3, 0, 0], "element": "w:spacing"}],
+    }
 
 
 def test_grouped_locations_use_the_reader_method_captured_by_the_check(running_server):
@@ -1375,6 +1435,30 @@ def test_grouped_locations_use_the_reader_method_captured_by_the_check(running_s
     )
     assert status == 200, locations
     assert locations["locations"][0]["para_id"] == "11111111"
+    assert "numbering_binding" not in locations["locations"][0]
+
+    numbering = finding_group(review["groups"], category="references", action="numbering")
+    status, locations = post(
+        running_server,
+        "/api/docx-query",
+        {
+            "target": target,
+            "operation": "finding_locations",
+            "group_id": numbering["id"],
+            "verdict": "observed_difference",
+        },
+    )
+    assert status == 200, locations
+    (location,) = locations["locations"]
+    assert location["para_id"] == "aaaaaaaa"
+    binding = location["numbering_binding"]
+    assert (binding["numId"], binding["ilvl"], binding["markerText"]) == ("6", 1, "i.")
+    assert binding["sources"]["numId"]["style_id"] == "References"
+    assert binding["sources"]["ilvl"] == {
+        "kind": "direct",
+        "part": "/word/document.xml",
+        "path": [0, 9, 0, 0, 0],
+    }
 
 
 def test_candidate_findings_and_verification_return_only_recorded_evidence(running_server):

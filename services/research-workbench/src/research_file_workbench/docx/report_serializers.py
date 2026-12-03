@@ -1,9 +1,9 @@
 """JSON serializers for the immutable observations returned by the DOCX reader.
 
 Each serializer preserves source observations and explicitly records the
-limitations of any projection.  Report assembly and coverage accounting live
+limitations of any projection. Report assembly and read-range projection live
 in :mod:`research_file_workbench.docx.report` and
-:mod:`research_file_workbench.docx.report_coverage` respectively.
+:mod:`research_file_workbench.docx.report_read_ranges` respectively.
 """
 
 from __future__ import annotations

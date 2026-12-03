@@ -2918,6 +2918,14 @@
       "previous": "Previous",
       "next": "Next",
       "languageScope": "Formatting only",
+      "withoutDirectFormatting": "{{value}} without direct formatting ({{elements}})",
+      "numberingBinding": "List ID {{list}} ({{listSource}}), level {{level}} ({{levelSource}})",
+      "numberingSources": {
+        "direct": "set on paragraph",
+        "paragraph_style": "style {{style}}",
+        "document_defaults": "document defaults",
+        "default": "default"
+      },
       "limitations": {
         "noProfile": "No matching format in the template.",
         "tableBands": "Review this row or column layout in the manuscript.",
@@ -2969,6 +2977,7 @@
     "unsaved": "Unsaved changes",
     "saved": "Saved",
     "save": "Save",
+    "checkSaveFirst": "Save the current draft before checking its format.",
     "checkDraftChanged": "The draft changed. Check format again.",
     "checkTemplateChanged": "Check format again with the template you want to use.",
     "checkWithUpdatedTemplate": "Check with updated template",
@@ -3045,12 +3054,45 @@
       "clearFailed": "The manuscript was saved, but its recovery checkpoint could not be cleared. It remains available in the recovery list."
     },
     "download": "Download DOCX",
+    "referenceReview": {
+      "title": "Cross-references to review",
+      "loading": "Checking cross-references",
+      "failed": "Cross-references could not be checked for this version.",
+      "missing": "Bookmark {{name}} is missing",
+      "ambiguous": "Bookmark {{name}} has more than one target",
+      "saved": "Saved result {{value}}",
+      "stale": "Saved number {{saved}}, expected {{expected}}",
+      "staleText": "Saved text “{{saved}}”. Bookmark text “{{expected}}”."
+    },
     "export": {
       "title": "Export",
       "currentDocx": "DOCX · Current draft",
       "savedPdf": "PDF · Saved version",
       "rendererRequired": "Install LibreOffice to export a PDF.",
+      "layoutBlocked": "The rendered PDF has missing or clipped text. See the affected pages in the preview.",
       "failed": "Export failed. Try again with a new filename."
+    },
+    "publication": {
+      "anonymous": "Check author metadata for anonymous review",
+      "docx": "DOCX submission review",
+      "pdf": "PDF submission review",
+      "docxHelp": "Before submitting, review changes and comments in Word. Use Inspect Document on a separate submission copy.",
+      "pdfHelp": "Review the indicated pages and PDF properties before submitting. If needed, prepare a separate submission DOCX and render it again.",
+      "confirmPdf": "Review information in the PDF",
+      "exportAnyway": "Export PDF anyway",
+      "cancel": "Cancel",
+      "findings": {
+        "docx_revisions": "Tracked-change markup",
+        "docx_comments": "Word comments or comment records",
+        "docx_hidden_text": "Hidden text or hidden-text styles in Word",
+        "docx_xml_markup": "XML comments or processing instructions",
+        "docx_author_metadata": "Author or organization fields in the DOCX",
+        "docx_review_unverified": "Some or all DOCX parts could not be checked",
+        "pdf_review_annotations": "Annotations embedded in the PDF",
+        "pdf_deleted_revision_text": "Distinctive text from deleted revisions found in the PDF text layer",
+        "pdf_author_metadata": "Author fields in PDF metadata",
+        "pdf_review_unverified": "PDF submission review is incomplete or unavailable"
+      }
     },
     "check": "Check format",
     "checked": "Format check",
@@ -3122,12 +3164,16 @@
       "unavailable": "Install LibreOffice to preview the PDF.",
       "rendering": "Preparing PDF…",
       "refresh": "Retry preview",
+      "regenerate": "Regenerate PDF preview",
       "open": "Preview PDF",
       "current": "Saved draft",
       "stale": "Previous export",
       "unsaved": "Preview is from the last save",
       "pages": "pages",
       "loading": "Opening PDF…",
+      "layoutFindings": "PDF layout findings",
+      "header": "Header",
+      "footer": "Footer",
       "help": "LibreOffice renders the saved version only. Layout can differ in Word or WPS, and pages don't link to the source text."
     },
     "restore": "Resume editing",
@@ -3152,6 +3198,29 @@
       "reviewIntended": "Intended value",
       "reviewUnavailable": "Value unavailable",
       "shortRowBasis": "Short body row",
+      "layout": {
+        "title": "PDF layout",
+        "pages": "Pages {{pages}}",
+        "repairedRow": "The rendered row now fits on one page",
+        "repairedHeader": "The rendered table header now repeats on continuation pages",
+        "issues": {
+          "renderer_unavailable": "LibreOffice is unavailable. Pagination was not checked.",
+          "render_failed": "Could not check the rendered layout.",
+          "repair_not_applied": "The trial did not pass the layout check. The affected row settings were kept."
+        },
+        "findings": {
+          "table_row_split": "One table row is split across pages",
+          "table_row_overlap": "Adjacent rows overlap",
+          "table_header_missing": "A continuation page is missing the table header",
+          "table_overflow": "The table extends beyond the available column width",
+          "section_geometry": "Rendered page size or orientation differs from the section settings",
+          "section_body_overflow": "Body text extends beyond the section margins",
+          "section_furniture_mismatch": "The painted header or footer differs from the section reference",
+          "body_line_overlap": "Body lines overlap at the fixed line height",
+          "container_text_missing": "Text is missing from the rendered container",
+          "container_overflow": "Text extends beyond its container"
+        }
+      },
       "locations": "Show locations",
       "ambiguous": "Not enough template evidence. Left unchanged.",
       "conflicting": "Template examples disagree:",

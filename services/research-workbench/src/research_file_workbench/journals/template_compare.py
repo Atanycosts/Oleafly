@@ -833,6 +833,40 @@ def _case_id(obj: JsonObject, property_path: str) -> str:
     return f"case-{hashlib.sha256(identity).hexdigest()}"
 
 
+def _observed_origin(obj: JsonObject, property_path: str, observed: object) -> JsonObject | None:
+    evidence = obj.get("evidence")
+    declarations = evidence.get("direct_formatting") if isinstance(evidence, dict) else None
+    if not isinstance(declarations, dict):
+        return None
+    origin = declarations.get(property_path)
+    if (
+        not isinstance(origin, dict)
+        or "inherited" not in origin
+        or origin.get("effective") != observed
+    ):
+        return None
+    sources = origin.get("sources")
+    if not isinstance(sources, list) or not sources:
+        return None
+    result: JsonObject = {
+        "kind": "direct_formatting",
+        "inherited": origin["inherited"],
+        "sources": sources,
+    }
+    if property_path == "paragraph.lineSpacing.value":
+        rule = declarations.get("paragraph.lineSpacing.rule")
+        paragraph = _properties(obj).get("paragraph")
+        spacing = paragraph.get("lineSpacing") if isinstance(paragraph, dict) else None
+        result["inherited_line_spacing_rule"] = (
+            rule["inherited"]
+            if isinstance(rule, dict) and "inherited" in rule
+            else spacing.get("rule")
+            if isinstance(spacing, dict)
+            else None
+        )
+    return result
+
+
 def _finding(
     obj: JsonObject,
     *,
@@ -867,6 +901,9 @@ def _finding(
         result["region"] = obj["region"]
     if "table_context" in obj:
         result["table_context"] = obj["table_context"]
+    origin = _observed_origin(obj, property_path, observed)
+    if origin is not None:
+        result["observed_origin"] = origin
     node_address = obj.get("node_address")
     if isinstance(node_address, dict):
         result["node_address"] = {

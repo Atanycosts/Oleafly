@@ -35,7 +35,7 @@
 | `docx/parsing/text.py`, `tables.py`, `references.py` | Focused text, table and relationship/reference parsing; `content.py` retains paragraph-scope coordination | `common`, `docx` |
 | `docx/reader.py` | Source consistency, ZIP entry and parsing coordination | `common`, `docx` |
 | `docx/report.py` | Structure report envelope and model collection coordination | `common`, `docx` |
-| `docx/report_serializers.py`, `report_coverage.py` | Observation serialization, explicit coverage limits and actual read ranges | `common`, `docx` |
+| `docx/report_serializers.py`, `report_read_ranges.py` | Observation serialization and actual read ranges | `common`, `docx` |
 | `docx/mapping_candidates.py` | Bounded source-locator matching | `common`, `docx` |
 | `docx/page_mapping.py` | Independent annotation join and mapping status | `common`, `docx` |
 | `docx/query.py` | Query request validation, selection orchestration and response assembly | `common`, `docx` |

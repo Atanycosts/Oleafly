@@ -51,14 +51,18 @@ function fixture(body: string, options: FixtureOptions = {}) {
       return ops === null ? { committed: false, rejected: true, opCount: 0 } : tree.applyTreeOps(ops);
     },
     editingMode: () => "edit", collaborationSession: () => null, revisionDisplayMode: () => "allMarkup",
+    replacementLanding: () => null,
     save: () => writeOoxmlPackage(tree.currentPackage()),
   };
   const session = createDocxSession({ surface, exec: () => ({ ok: true }), on: () => () => {}, can: () => ({ ok: false }) } as unknown as DocxEditorInstance);
-  const exportBytes = vi.fn(async (): Promise<Uint8Array | null> => writeOoxmlPackage(tree.currentPackage()));
+  const captureSnapshot = vi.fn(() => ({
+    revision: session.revision(),
+    bytes: Promise.resolve(new Uint8Array(writeOoxmlPackage(tree.currentPackage())).buffer),
+  }));
   const openFacts = vi.fn(openDocxFormatFacts);
-  const read = createDocxFormatReader({ session, exportBytes, openFacts,
+  const read = createDocxFormatReader({ session, captureSnapshot, openFacts,
     document: () => ({ sessionId: "live", filename: "test.docx", baselineId: "saved-baseline", savedRevision: 0 }) });
-  return { session, tree, read, exportBytes, openFacts };
+  return { session, tree, read, captureSnapshot, openFacts };
 }
 
 describe("live DOCX format reader", () => {
@@ -206,7 +210,7 @@ describe("live DOCX format reader", () => {
     const first = await f.read({ kind: "objects", objectKind: "alt_chunk" });
     const address = docxFormatQuery(first.objects?.[0]?.readSource);
     expect((await f.read(address)).nodes?.[0]).toMatchObject({ node: { localName: "altChunk" } });
-    expect(f.exportBytes).toHaveBeenCalledTimes(1);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(1);
 
     expect(f.tree.ensureHyperlinkRelationship("https://example.invalid/new-relationship")).toBeTruthy();
     expect(f.session.revision()).toBe(first.revision);
@@ -215,7 +219,7 @@ describe("live DOCX format reader", () => {
     expect(current.sourceSha256).not.toBe(first.sourceSha256);
     expect((await f.read(docxFormatQuery(current.objects?.[0]?.readSource))).nodes?.[0])
       .toMatchObject({ node: { localName: "altChunk" } });
-    expect(f.exportBytes).toHaveBeenCalledTimes(2);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(2);
   });
 
   it("keeps paragraph identities across a filtered branch and exposes branch-dependent text as read-only", async () => {
@@ -314,7 +318,7 @@ describe("live DOCX format reader", () => {
     expect(styles.styles?.[0]).toMatchObject({ style_id: "Unused" });
     expect(list).not.toHaveBeenCalled();
     expect(locate).not.toHaveBeenCalled();
-    expect(f.exportBytes).toHaveBeenCalledTimes(1);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(1);
     expect(f.openFacts).toHaveBeenCalledTimes(1);
   });
 
@@ -389,7 +393,7 @@ describe("live DOCX format reader", () => {
     await f.read({ kind: "paragraphs", part: "/word/document.xml", offset: 1, limit: 1 });
     expect(list).toHaveBeenCalledTimes(2);
     expect(locate).toHaveBeenCalledTimes(4);
-    expect(f.exportBytes).toHaveBeenCalledTimes(2);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(2);
     expect(f.openFacts).toHaveBeenCalledTimes(2);
   });
 
@@ -512,7 +516,7 @@ describe("live DOCX format reader", () => {
     expect(header.paragraphs?.[0]).toMatchObject({ text: "Header text", liveAddressing: "unavailable", textProjection: "export_text" });
     expect(header.paragraphs?.[0]).not.toHaveProperty("modelText");
     expect((await f.read({ kind: "paragraphs", role: "footnote" })).paragraphs?.[0]).toMatchObject({ text: "Note text" });
-    expect(f.exportBytes).toHaveBeenCalledTimes(1);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(1);
     expect(f.openFacts).toHaveBeenCalledTimes(1);
   });
 
@@ -623,7 +627,7 @@ describe("live DOCX format reader", () => {
     expect(readOnly.paragraphs?.[0]).not.toHaveProperty("modelText");
   });
 
-  it("projects live field atoms and caption evidence without resolving targets or sequence indexes", async () => {
+  it("preserves live field handles and pairs cached results with exact field and bookmark locations", async () => {
     const field = (instruction: string, result: string) =>
       `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>${instruction}</w:instrText></w:r>` +
       `<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${result}</w:t></w:r>` +
@@ -665,7 +669,7 @@ describe("live DOCX format reader", () => {
     expect(byKind("REF")).toMatchObject({
       category: "reference",
       support: "supported",
-      target: { name: "Figure_1", status: "cannot_determine" },
+      target: { name: "Figure_1", status: "present", paragraph: { node_address: { source_sha256: first.sourceSha256 } } },
       result: { status: "cached_not_recalculated", text_preview: "1" },
       paragraph_ref: expect.any(String),
       atom_object_ref: expect.any(String),
@@ -676,15 +680,15 @@ describe("live DOCX format reader", () => {
       review: { status: "not_performed", applications: ["Microsoft Word", "WPS Office"],
         detail: expect.stringContaining("Update fields") },
     });
-    expect(byKind("PAGEREF")).toMatchObject({ target: { name: "Figure_1", status: "cannot_determine" },
+    expect(byKind("PAGEREF")).toMatchObject({ target: { name: "Figure_1", status: "present" },
       result: { status: "cached_not_recalculated" } });
-    expect(byKind("NOTEREF")).toMatchObject({ target: { name: "Figure_1", status: "cannot_determine" } });
+    expect(byKind("NOTEREF")).toMatchObject({ target: { name: "Figure_1", status: "present" } });
     const headingStyle = fields.find((record) => record.field_kind === "STYLEREF" &&
       (record.target as Record<string, unknown>).name === "Heading 1");
     expect(headingStyle).toMatchObject({ target: { kind: "style", status: "cannot_determine" } });
     expect(headingStyle).not.toHaveProperty("target.read");
     expect(fields.find((record) => record.target && (record.target as Record<string, unknown>).name === "Missing_Bookmark"))
-      .toMatchObject({ target: { status: "cannot_determine" } });
+      .toMatchObject({ target: { status: "missing" }, result: { status: "cached_not_recalculated", text_preview: "?" } });
     expect(byKind("SEQ")).toMatchObject({
       category: "numbering",
       target: { name: "Figure", status: "present" },
@@ -693,9 +697,9 @@ describe("live DOCX format reader", () => {
     expect(JSON.stringify(byKind("SEQ"))).not.toContain("observed_sequence_index");
     expect(byKind("TOC")).toMatchObject({ category: "toc", target: { status: "not_applicable" } });
     expect(byKind("PAGE")).toMatchObject({ category: "page", story: "header",
-      support: "unsupported", read_status: "export_simple_field_node",
+      support: "supported", read_status: "export_story_field",
       live_addressing: "unavailable", target: { status: "not_applicable" },
-      result: { status: "cannot_determine" } });
+      result: { status: "cached_not_recalculated", text_preview: "7" } });
     expect(records.filter((record) => record.kind === "caption")).toEqual(expect.arrayContaining([
       expect.objectContaining({ caption: expect.objectContaining({ label: "figure", number_text: "1",
           role_evidence_scope: "style_evidence_not_constraint",
@@ -725,6 +729,8 @@ describe("live DOCX format reader", () => {
     expect(source.nodes).toHaveLength(1);
     expect(source.sourceSha256).toBe(first.sourceSha256);
     expect(source.nodes?.[0]).toMatchObject({ node: { localName: "p" } });
+    const refSource = byKind("REF")?.field_source as { read: unknown };
+    expect((await f.read(docxFormatQuery(refSource.read))).nodes?.[0]).toMatchObject({ node: { localName: "fldChar" } });
     const headerRoute = byKind("PAGE")?.read;
     const headerSource = await f.read(docxFormatQuery(headerRoute));
     expect(headerSource.nodes?.[0]).toMatchObject({
@@ -733,7 +739,7 @@ describe("live DOCX format reader", () => {
     });
   });
 
-  it("reports a textbox field once as an exact unsupported export location", async () => {
+  it("reports a textbox field once with a bookmark and cache, bound to its export location", async () => {
     const field = (instruction: string, result: string) =>
       `<w:r><w:fldChar w:fldCharType="begin"/><w:instrText>${instruction}</w:instrText>` +
       `<w:fldChar w:fldCharType="separate"/><w:t>${result}</w:t><w:fldChar w:fldCharType="end"/></w:r>`;
@@ -757,11 +763,11 @@ describe("live DOCX format reader", () => {
     expect(fields).toHaveLength(1);
     expect(fields[0]).toMatchObject({
       story: "textbox",
-      field_kind: "UNKNOWN",
-      support: "unsupported",
-      read_status: "export_field_boundary",
-      target: { status: "cannot_determine" },
-      result: { status: "cannot_determine" },
+      field_kind: "REF",
+      support: "supported",
+      read_status: "export_story_field",
+      target: { name: "TextboxTarget", status: "present" },
+      result: { status: "cached_not_recalculated", text_preview: "1" },
       live_addressing: "unavailable",
       read: { kind: "nodes", node_address: { part: "/word/document.xml" } },
     });
@@ -850,7 +856,7 @@ describe("live DOCX format reader", () => {
     expect(headerOnly.review?.some((record) => record.field_kind === "PAGE")).toBe(true);
     const headerUnknown = headerOnly.review?.find((record) => record.field_kind === "UNKNOWN");
     expect(headerUnknown).toMatchObject({
-      story: "header", support: "unsupported", read_status: "export_simple_field_node",
+      story: "header", support: "unsupported", read_status: "export_story_field",
       target: { status: "cannot_determine" },
     });
     expect(headerUnknown).not.toHaveProperty("instruction_preview");
@@ -930,7 +936,7 @@ describe("live DOCX format reader", () => {
     expect(record).toMatchObject({ field_kind: "REF", target: { name: target } });
   });
 
-  it("keeps live field review addresses distinct when the export cannot identify their paragraph", async () => {
+  it("keeps live field review addresses distinct when the live paragraph locator is unavailable", async () => {
     const field = (name: string) => `<w:fldSimple w:instr="REF ${name}"><w:r><w:t>1</w:t></w:r></w:fldSimple>`;
     const fixtureDoc = fixture(`<w:p>${field("FirstBookmark")}${field("SecondBookmark")}</w:p>`);
     fixtureDoc.session.paragraphLocator = () => null;
@@ -941,9 +947,108 @@ describe("live DOCX format reader", () => {
     expect(first).toMatchObject({ object_id: expect.any(String), target: { name: "FirstBookmark" } });
     expect(second).toMatchObject({ object_id: expect.any(String), target: { name: "SecondBookmark" } });
     expect(first.object_id).not.toBe(second.object_id);
-    expect(first).not.toHaveProperty("read");
+    expect(first).toHaveProperty("read.node_address.source_sha256", page.sourceSha256);
     const selected = await fixtureDoc.read(docxFormatQuery({ kind: "review", object_id: second.object_id }));
     expect(selected.review).toEqual([second]);
+  });
+
+  it("reports a cross-paragraph bibliography once and recomputes number references after deleting an item", async () => {
+    const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const code = (instruction: string) => `<w:r><w:instrText>${instruction}</w:instrText></w:r>`;
+    const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
+    const link = (name: string, cached: string) => mark("begin") + code(`REF ${name} \\r \\h`) + mark("separate") + run(cached) + mark("end");
+    const entry = (id: string, bookmarkId: number, name: string) => `<w:p w14:paraId="${id}"><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>` +
+      `<w:bookmarkStart w:id="${bookmarkId}" w:name="${name}"/>${run(name)}<w:bookmarkEnd w:id="${bookmarkId}"/></w:p>`;
+    const f = fixture(
+      `<w:p>${link("FirstItem", "[1]")}${link("SecondItem", "[2]")}${link("Repeated", "[3]")}</w:p>` +
+      entry("10000001", 1, "FirstItem") + entry("10000002", 2, "SecondItem") +
+      entry("10000003", 3, "Repeated") + entry("10000004", 4, "Repeated") +
+      `<w:p>${mark("begin")}${code("ADDIN EN.")}${code("REFLIST")}${mark("separate")}${run("First bibliography entry")}</w:p>` +
+      `<w:p>${run("Middle entry")}</w:p><w:p>${run("Final entry")}${mark("end")}</w:p>`,
+      {
+        relationships: `<Relationship Id="numbering" Type="${R}/numbering" Target="numbering.xml"/>`,
+        parts: { "word/numbering.xml": strToU8(`<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="1">` +
+          '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="[%1]"/></w:lvl>' +
+          '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>') },
+      },
+    );
+    const review = async (text: string) => (await f.read({ kind: "review", text, objectKind: "field" })).review;
+    const bibliography = await review("EN.REFLIST");
+    expect(bibliography).toHaveLength(1);
+    expect(bibliography?.[0]).toMatchObject({
+      category: "bibliography", read_status: "export_story_field", field_span: { paragraph_count: 3 },
+      result: { status: "cached_not_recalculated", text_preview: "First bibliography entry Middle entry Final entry" },
+    });
+    expect(bibliography?.[0]).not.toHaveProperty("model_range");
+    const bibliographyRecord = bibliography?.[0];
+    assert(bibliographyRecord);
+    const end = (bibliographyRecord.field_span as { end: { read: unknown } }).end;
+    const endingNode = await f.read(docxFormatQuery(end.read));
+    expect(endingNode.nodes?.[0]).toMatchObject({ node: { localName: "fldChar", attributes: [{ localName: "fldCharType", value: "end" }] } });
+    expect(await review("SecondItem")).toMatchObject([{
+      target: { status: "present" }, result: { status: "number_cache_matches", text_preview: "[2]", expected_text: "[2]" },
+    }]);
+    expect(await review("Repeated")).toMatchObject([{ target: { status: "ambiguous" } }]);
+
+    const firstItem = f.tree.nodeIdOf("10000001");
+    assert(firstItem);
+    expect(f.tree.applyTreeOps([{ op: "deleteBlock", blockId: firstItem }]).committed).toBe(true);
+    expect(await review("FirstItem")).toMatchObject([{ target: { status: "missing" }, result: { text_preview: "[1]" } }]);
+    expect(await review("SecondItem")).toMatchObject([{
+      target: { status: "present" }, result: { status: "stale_number_cache", text_preview: "[2]", expected_text: "[1]" },
+    }]);
+    await expect(f.read(docxFormatQuery(end.read))).rejects.toThrow("continuation is stale");
+  });
+
+  it("reports stale plain REF text after editing an existing bookmark and reopening the saved DOCX", async () => {
+    const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const start = (id: number, name: string) => `<w:bookmarkStart w:id="${id}" w:name="${name}"/>`;
+    const end = (id: number) => `<w:bookmarkEnd w:id="${id}"/>`;
+    const savedText = "Joint strength at failure";
+    const expectedText = "Joint stiffness at failure";
+    const f = fixture(
+      `<w:p>${mark("begin")}<w:r><w:instrText> REF jointlabel </w:instrText></w:r>${mark("separate")}${run(savedText)}${mark("end")}</w:p>` +
+      `<w:p w14:paraId="12345678">${run("Figure 2. ")}${start(1, "JointLabel")}${run("Joint ")}${run("strength at failure")}${end(1)}${run(" (specimen A)")}</w:p>` +
+      `<w:p><w:fldSimple w:instr="REF JointLabel \\h">${run(savedText)}</w:fldSimple>` +
+      `<w:fldSimple w:instr="REF BlockRange">${run("Saved caption")}</w:fldSimple>` +
+      `<w:fldSimple w:instr="REF JointLabel"><w:del w:id="5">` +
+      `<w:r><w:delText>Deleted result</w:delText></w:r></w:del>${run(savedText)}</w:fldSimple></w:p>` +
+      `<w:p>${start(2, "BlockRange")}${run("Current caption")}</w:p>${end(2)}`,
+    );
+    const review = async (resultStatus: string, expected: string) => {
+      let page = await f.read({ kind: "review", objectKind: "field" });
+      expect(page.total).toBe(4);
+      const records = [...(page.review ?? [])];
+      while (page.nextQuery) {
+        page = await f.read(docxFormatQuery(page.nextQuery));
+        records.push(...(page.review ?? []));
+      }
+      expect(records).toEqual(expect.arrayContaining([
+        expect.objectContaining({ instruction_preview: "REF jointlabel", target: expect.objectContaining({ status: "present" }),
+          result: { status: resultStatus, text_preview: savedText, expected_text: expected } }),
+        expect.objectContaining({ instruction_preview: "REF JointLabel \\h",
+          result: { status: "cached_not_recalculated", text_preview: savedText } }),
+        expect.objectContaining({ instruction_preview: "REF BlockRange", target: expect.objectContaining({ status: "present" }),
+          result: { status: "cached_not_recalculated", text_preview: "Saved caption" } }),
+        expect.objectContaining({ instruction_preview: "REF JointLabel",
+          result: { status: "cached_not_recalculated", text_preview: `Deleted result${savedText}` } }),
+      ]));
+    };
+    await review("text_cache_matches", savedText);
+
+    const paragraph = f.session.listParagraphs().find(({ paraId }) => paraId === "12345678");
+    assert(paragraph);
+    const offset = "Figure 2. Joint ".length;
+    expect(f.session.replaceParagraphRange({ paragraphRef: paragraph.handle.ref, expectedRevision: 0,
+      modelRange: { start: offset, end: offset + "strength".length }, expectedText: "strength", text: "stiffness",
+    })).toMatchObject({ ok: true, changed: true, revision: 1 });
+    await review("stale_text_cache", expectedText);
+
+    const saved = await openDocxFormatFacts(writeOoxmlPackage(f.tree.currentPackage()));
+    expect(saved.storyFields().find(({ instruction }) => instruction === "REF jointlabel")).toMatchObject({
+      cached_result: savedText, bookmark: { status: "present", expected_text: expectedText },
+    });
   });
 
   it("recomputes live export after mutation and rejects in-flight stale revisions", async () => {
@@ -956,12 +1061,14 @@ describe("live DOCX format reader", () => {
     expect(changed.paragraphs?.[0]).toMatchObject({ modelText: "Before", properties: { paragraph: { keepNext: true } } });
     expect(changed.document.dirty).toBe(true);
     expect(f.openFacts).toHaveBeenCalledTimes(2);
-    let complete!: (bytes: Uint8Array) => void;
-    const stale = createDocxFormatReader({ session: f.session, exportBytes: () => new Promise((resolve) => { complete = resolve; }),
+    let complete!: (bytes: ArrayBuffer) => void;
+    const stale = createDocxFormatReader({ session: f.session, captureSnapshot: () => ({
+      revision: f.session.revision(), bytes: new Promise((resolve) => { complete = resolve; }),
+    }),
       document: () => changed.document });
     const pending = stale({ kind: "overview" });
     f.session.formatParagraph?.(paragraph.handle, f.session.revision(), { paragraph: { keepNext: false } });
-    complete(new Uint8Array());
+    complete(new ArrayBuffer(0));
     await expect(pending).rejects.toThrow("session changed");
   });
 
@@ -980,7 +1087,7 @@ describe("live DOCX format reader", () => {
     expect(replayed.paragraphs?.[0]).toMatchObject({ modelText: "Same" });
     const paragraph = f.session.listParagraphs()[0];
     expect(f.session.formatParagraph?.(paragraph.handle, first.revision, { paragraph: { keepNext: true } })?.ok).toBe(true);
-    const exportsBeforeRejection = f.exportBytes.mock.calls.length;
+    const exportsBeforeRejection = f.captureSnapshot.mock.calls.length;
     const continuation = {
       kind: "paragraphs",
       text: "Same",
@@ -989,11 +1096,11 @@ describe("live DOCX format reader", () => {
       expectedRevision: Number(first.nextQuery?.expected_revision),
     } satisfies DocxFormatReadQuery;
     await expect(f.read(continuation)).rejects.toThrow("Start a fresh format query without the old nextQuery");
-    expect(f.exportBytes).toHaveBeenCalledTimes(exportsBeforeRejection);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(exportsBeforeRejection);
     const current = await f.read({ kind: "paragraphs", limit: 1, expectedRevision: 1 });
     expect(current.revision).toBe(1);
     expect(current.paragraphs?.[0]).toMatchObject({ modelText: "Same", properties: { paragraph: { keepNext: true } } });
-    expect(f.exportBytes).toHaveBeenCalledTimes(exportsBeforeRejection + 1);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(exportsBeforeRejection + 1);
   });
 
   it("bounds text with exact UTF16 continuation and bounds raw node trees", async () => {
@@ -1036,16 +1143,16 @@ describe("live DOCX format reader", () => {
   ])("rejects an invalid live read window before exporting (%j)", async (query, message) => {
     const f = fixture(p("Text"));
     await expect(f.read(query as DocxFormatReadQuery)).rejects.toThrow(message);
-    expect(f.exportBytes).not.toHaveBeenCalled();
+    expect(f.captureSnapshot).not.toHaveBeenCalled();
     expect(f.openFacts).not.toHaveBeenCalled();
   });
 
-  it("reports a missing live export and retries after a later successful export", async () => {
+  it("reports a failed snapshot and retries after a later successful snapshot", async () => {
     const f = fixture(p("Text"));
-    f.exportBytes.mockResolvedValueOnce(null);
-    await expect(f.read({ kind: "overview" })).rejects.toThrow("did not export its live content");
+    f.captureSnapshot.mockImplementationOnce(() => { throw new Error("Document unavailable"); });
+    await expect(f.read({ kind: "overview" })).rejects.toThrow("Document unavailable");
     expect((await f.read({ kind: "overview" })).overview).toMatchObject({ counts: expect.any(Object) });
-    expect(f.exportBytes).toHaveBeenCalledTimes(2);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(2);
     expect(f.openFacts).toHaveBeenCalledOnce();
   });
 
@@ -1054,7 +1161,7 @@ describe("live DOCX format reader", () => {
     f.openFacts.mockRejectedValueOnce(new Error("temporary package failure"));
     await expect(f.read({ kind: "overview" })).rejects.toThrow("temporary package failure");
     expect((await f.read({ kind: "overview" })).overview).toMatchObject({ counts: expect.any(Object) });
-    expect(f.exportBytes).toHaveBeenCalledTimes(2);
+    expect(f.captureSnapshot).toHaveBeenCalledTimes(2);
     expect(f.openFacts).toHaveBeenCalledTimes(2);
   });
 

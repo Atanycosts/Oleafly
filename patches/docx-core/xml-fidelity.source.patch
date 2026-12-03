@@ -1,0 +1,996 @@
+diff --git a/packages/core/src/store/package/__tests__/original-entry-reuse.test.ts b/packages/core/src/store/package/__tests__/original-entry-reuse.test.ts
+index d0de9ae..d19e15a 100644
+--- a/packages/core/src/store/package/__tests__/original-entry-reuse.test.ts
++++ b/packages/core/src/store/package/__tests__/original-entry-reuse.test.ts
+@@ -7,13 +7,14 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+ import { openTreeSession } from '../../../binding/tree-session.ts';
+ import { normalizeParagraphIdentity } from '../para-id.ts';
+ import { withoutPart } from '../package-edit.ts';
++import { readOoxmlPartSteps, setSteppedPartReadForTest } from '../ooxml-part-steps.ts';
+ import {
+   readOoxmlPackage,
+   withPart,
+   writeOoxmlPackage,
+   type OoxmlPackage,
+ } from '../ooxml-package.ts';
+-import { serializeOoxmlPart, type OoxmlPart } from '../ooxml-tree.ts';
++import { readOoxmlPart, serializeOoxmlPart, type OoxmlPart } from '../ooxml-tree.ts';
+ 
+ const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+ const W14 = 'http://schemas.microsoft.com/office/word/2010/wordml';
+@@ -62,8 +63,16 @@ const COMMENTS =
+ interface BuildOptions {
+   readonly validIdentity?: boolean;
+   readonly duplicateNoteProperties?: boolean;
++  readonly lexical?: boolean;
+ }
+ 
++const BEFORE_ROOT = '<?mso-application progid="Word.Document"?>';
++const BEFORE_BODY = '<!--body\r\n note with &literal; -->';
++const BEFORE_RUN = "<?author use ' and <as-is>?>";
++const BETWEEN_TEXT = '<!--original text boundary-->';
++const EMPTY_CHILD = '<?author empty run properties?>';
++const AFTER_ROOT = '<!--after document-->';
++
+ function documentXml(options: BuildOptions = {}): string {
+   const paragraph = options.validIdentity
+     ? '<w:p w14:paraId="4C000001" w14:textId="4C000001">'
+@@ -75,11 +84,18 @@ function documentXml(options: BuildOptions = {}): string {
+       '</w:sectPr>'
+     : '';
+   return (
+-    `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><!--main XML comment--><w:body>` +
++    (options.lexical ? BEFORE_ROOT : '') +
++    `<w:document xmlns:w="${W}" xmlns:w14="${W14}"><!--main XML comment-->` +
++    (options.lexical ? BEFORE_BODY : '') +
++    '<w:body>' +
+     paragraph +
+-    '<w:r><w:t>hello</w:t></w:r></w:p>' +
++    (options.lexical ? BEFORE_RUN : '') +
++    (options.lexical
++      ? `<w:r><w:rPr>${EMPTY_CHILD}</w:rPr><w:t>hel${BETWEEN_TEXT}lo</w:t></w:r></w:p>`
++      : '<w:r><w:t>hello</w:t></w:r></w:p>') +
+     duplicateNoteProperties +
+-    '</w:body></w:document>'
++    '</w:body></w:document>' +
++    (options.lexical ? AFTER_ROOT : '')
+   );
+ }
+ 
+@@ -155,9 +171,7 @@ describe('original XML entry reuse', () => {
+       const part = pkg.parts.get(name);
+       expect(part, name).toBeDefined();
+       if (!part) continue;
+-      expect(strFromU8(canonicalBytes(part)), `${name} XML comment`).not.toContain(
+-        '<!--'
+-      );
++      expect(strFromU8(canonicalBytes(part)), `${name} XML comment`).toContain('<!--');
+     }
+   });
+ 
+@@ -172,6 +186,7 @@ describe('original XML entry reuse', () => {
+     const saved = unzipSync(session.save());
+     expect(saved['word/document.xml']).not.toEqual(source.entries['word/document.xml']);
+     expect(strFromU8(saved['word/document.xml']!)).toContain('X-hello');
++    expect(strFromU8(saved['word/document.xml']!)).toContain('<!--main XML comment-->');
+     expectEntryBytes(saved, source.entries, [
+       '[Content_Types].xml',
+       '_rels/.rels',
+@@ -182,6 +197,82 @@ describe('original XML entry reuse', () => {
+     ]);
+   });
+ 
++  test('an edited DOCX keeps source comments and instructions in the same XML slots', () => {
++    const source = docx({ validIdentity: true, lexical: true });
++    const restore = setSteppedPartReadForTest(1, 16);
++    try {
++      const addresses = (bytes: Uint8Array) => {
++        const found: unknown[] = [];
++        const result = readOoxmlPackage(bytes, {}, (part, id, path) =>
++          found.push([part, id, path])
++        );
++        if (!result.ok) throw new Error(result.reason);
++        return found;
++      };
++      const stripped = { ...source.entries };
++      stripped['word/document.xml'] = strToU8(
++        strFromU8(stripped['word/document.xml']!).replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g, '')
++      );
++      expect(addresses(source.bytes)).toEqual(addresses(zipSync(stripped)));
++
++      const session = open(source.bytes);
++      expect(
++        session.applyTreeOps([
++          { op: 'insertText', paragraphId: session.paragraphIds()[0]!, offset: 0, text: 'X-' },
++        ]).committed
++      ).toBe(true);
++      const bytes = session.save();
++      const saved = unzipSync(bytes);
++      const main = 'word/document.xml';
++      const xml = strFromU8(saved[main]!);
++      expect(xml.startsWith(BEFORE_ROOT)).toBe(true);
++      expect(xml).toContain(`${BEFORE_BODY}<w:body>`);
++      expect(xml).toContain(`${BEFORE_RUN}<w:r><w:rPr>${EMPTY_CHILD}</w:rPr>`);
++      expect(xml).toContain(`<w:t>X-hel${BETWEEN_TEXT}lo</w:t>`);
++      expect(xml.endsWith(AFTER_ROOT)).toBe(true);
++      expectEntryBytes(
++        saved,
++        source.entries,
++        Object.keys(source.entries).filter((name) => name !== main)
++      );
++      expect(addresses(bytes)).toEqual(addresses(source.bytes));
++    } finally {
++      restore();
++    }
++  });
++
++  test('one-shot and stepped reads report the exact XML tokens in source order', () => {
++    const xml = `<?xml version="1.0"?>${documentXml({ validIdentity: true, lexical: true })}`;
++    const expected = [
++      BEFORE_ROOT,
++      '<!--main XML comment-->',
++      BEFORE_BODY,
++      BEFORE_RUN,
++      EMPTY_CHILD,
++      BETWEEN_TEXT,
++      AFTER_ROOT,
++    ];
++    const restore = setSteppedPartReadForTest(1, 16);
++    try {
++      const observed: (readonly string[])[] = [];
++      const metadata = {
++        name: '/word/document.xml',
++        contentType: 'application/xml',
++        onXmlMisc: (found: readonly string[]) => {
++          observed.push(found);
++        },
++      };
++      expect(readOoxmlPart(xml, metadata).ok).toBe(true);
++      const steps = readOoxmlPartSteps(xml, metadata);
++      let next = steps.next();
++      while (!next.done) next = steps.next();
++      expect(next.value.ok).toBe(true);
++      expect(observed).toEqual([expected, expected]);
++    } finally {
++      restore();
++    }
++  });
++
+   test('undo restores the original entry when the loaded root becomes current again', () => {
+     const source = docx({ validIdentity: true });
+     const session = open(source.bytes);
+diff --git a/packages/core/src/store/package/ooxml-part-steps.ts b/packages/core/src/store/package/ooxml-part-steps.ts
+index d456f52..da07323 100644
+--- a/packages/core/src/store/package/ooxml-part-steps.ts
++++ b/packages/core/src/store/package/ooxml-part-steps.ts
+@@ -10,10 +10,12 @@
+ 
+ import { fastReadXmlSteps } from './xml-fast-read.ts';
+ import {
++  appendXmlNodes,
+   checkXmlSize,
+   preflightXmlSteps,
+   readCheckedXml,
+   readXmlFragment,
++  replaceXmlElement,
+   validateWholeXml,
+   type XmlElementBudget,
+   type XmlLimits,
+@@ -75,7 +77,7 @@ export function* readOoxmlPartSteps(
+   const sized = checkXmlSize(xml, limits);
+   if (!sized.ok) return sized;
+   const fast = yield* fastReadXmlSteps(xml, sized.maxElements, fragmentChars);
+-  if (fast !== null) return yield* convertRootSteps(fast[0] as XmlElement, metadata);
++  if (fast !== null) return yield* convertRootSteps(fast[0] as XmlElement, metadata, fast);
+   const checked = yield* preflightXmlSteps(xml, limits);
+   if (!checked.ok) return checked;
+   yield;
+@@ -103,7 +105,7 @@ export function* readOoxmlPartSteps(
+       if (item.start === item.end) continue;
+       const run = readXmlFragment(xml.slice(item.start, item.end), 2, budget);
+       if (!run.ok) return readOoxmlPart(xml, metadata, limits);
+-      for (const node of run.nodes) content.push(node);
++      appendXmlNodes(content, run.nodes);
+       continue;
+     }
+     // A wide child of the body: its tags as an empty element, then its content in runs.
+@@ -119,27 +121,28 @@ export function* readOoxmlPartSteps(
+       yield;
+       const run = readXmlFragment(xml.slice(item.cuts[index]!, item.cuts[index + 1]!), 3, budget);
+       if (!run.ok) return readOoxmlPart(xml, metadata, limits);
+-      for (const node of run.nodes) children.push(node);
++      appendXmlNodes(children, run.nodes);
+     }
+     content.push({ ...shell.nodes[0]!, children });
+   }
+   const body: XmlElement = { ...bodies[0]!, children: content };
+   const root: XmlElement = {
+     ...roots[0]!,
+-    children: roots[0]!.children.map((node) => (node === bodies[0] ? body : node)),
++    children: replaceXmlElement(roots[0]!.children, bodies[0]!, body),
+   };
+-  return yield* convertRootSteps(root, metadata);
++  return yield* convertRootSteps(root, metadata, wrapper.nodes, roots[0]!);
+ }
+ 
+ /** The part tree of `root`, converting a wide element child by child between yields. */
+ function* convertRootSteps(
+   root: XmlElement,
+-  metadata: OoxmlPartMetadata
++  metadata: OoxmlPartMetadata,
++  source: readonly XmlNode[],
++  sourceRoot: XmlElement = root
+ ): Generator<void, OoxmlReadResult> {
+   try {
+     const readMetadata = new OoxmlReadMetadata(metadata.onElementSource);
+-    const sourcePath =
+-      metadata.onElementSource === undefined ? undefined : Object.freeze([0]);
++    const sourcePath = metadata.onElementSource === undefined ? undefined : Object.freeze([0]);
+     const opened = openElement(
+       root,
+       readMetadata,
+@@ -155,12 +158,18 @@ function* convertRootSteps(
+     const converted = yield* closeSteps(opened);
+     return {
+       ok: true,
+-      part: Object.freeze({
+-        id: `part:${metadata.name}`,
+-        name: metadata.name,
+-        contentType: metadata.contentType,
+-        root: deepFreezeNode(converted) as OoxmlElement,
+-      }),
++      part: readMetadata.finishPart(
++        {
++          id: `part:${metadata.name}`,
++          name: metadata.name,
++          contentType: metadata.contentType,
++          root: deepFreezeNode(converted) as OoxmlElement,
++        },
++        source,
++        sourceRoot,
++        metadata.onXmlMisc,
++        root
++      ),
+     };
+   } catch (error) {
+     return { ok: false, reason: error instanceof TreeReadError ? error.reason : 'parse-error' };
+diff --git a/packages/core/src/store/package/ooxml-read-metadata.ts b/packages/core/src/store/package/ooxml-read-metadata.ts
+index 1ba557a..0c83fc0 100644
+--- a/packages/core/src/store/package/ooxml-read-metadata.ts
++++ b/packages/core/src/store/package/ooxml-read-metadata.ts
+@@ -3,12 +3,45 @@ import type {
+   OoxmlElementSource,
+   OoxmlNamespaceBinding,
+   OoxmlNode,
++  OoxmlPart,
+ } from './ooxml-tree.ts';
++import { xmlMiscOf, type XmlNode } from './xml-reader.ts';
+ 
+ const EMPTY_ATTRIBUTES: readonly OoxmlAttribute[] = Object.freeze([]);
+ export const EMPTY_NAMESPACE_BINDINGS: readonly OoxmlNamespaceBinding[] = Object.freeze([]);
+ export const EMPTY_NODE_CHILDREN: readonly OoxmlNode[] = Object.freeze([]);
+ 
++export interface OoxmlMiscSlot {
++  readonly markup: string;
++  readonly before?: string;
++  readonly after?: string;
++  readonly text?: { readonly value: string; readonly offset: number };
++}
++
++export interface OoxmlPartMisc {
++  readonly beforeRoot: readonly string[];
++  readonly afterRoot: readonly string[];
++  readonly children: ReadonlyMap<string, readonly OoxmlMiscSlot[]>;
++}
++
++const PART_MISC = Symbol('part source comments and processing instructions');
++type PartWithMisc = OoxmlPart & { readonly [PART_MISC]?: OoxmlPartMisc };
++
++export function partMiscOf(part: OoxmlPart): OoxmlPartMisc | undefined {
++  return (part as PartWithMisc)[PART_MISC];
++}
++
++function collectXmlMisc(children: readonly XmlNode[], markup: string[]): void {
++  const slots = xmlMiscOf(children) ?? [];
++  let next = 0;
++  for (let index = 0; index < children.length; index += 1) {
++    while (slots[next]?.before === index) markup.push(slots[next++]!.markup);
++    const child = children[index]!;
++    if (child.type === 'element') collectXmlMisc(child.children, markup);
++  }
++  for (; next < slots.length; next += 1) markup.push(slots[next]!.markup);
++}
++
+ const MAX_ENTRIES = 2_048;
+ const MAX_KEY_BYTES = 1024 * 1024;
+ 
+@@ -38,6 +71,59 @@ export class OoxmlReadMetadata {
+     object,
+     { readonly bindings: ReadonlyMap<string, string>; readonly read: unknown }
+   >();
++  private readonly childMisc = new Map<string, readonly OoxmlMiscSlot[]>();
++
++  rememberChildMisc(id: string, raw: readonly XmlNode[], converted: readonly OoxmlNode[]): void {
++    const misc = xmlMiscOf(raw);
++    if (!misc) return;
++    this.childMisc.set(
++      id,
++      misc.map(({ before, markup, offset }) => {
++        const next = converted[before];
++        return {
++          markup,
++          ...(next && { before: next.id }),
++          ...(converted[before - 1] && { after: converted[before - 1]!.id }),
++          ...(offset !== undefined &&
++            next?.kind === 'textValue' && { text: { value: next.value, offset } }),
++        };
++      })
++    );
++  }
++
++  finishPart(
++    part: OoxmlPart,
++    source: readonly XmlNode[],
++    root: Extract<XmlNode, { type: 'element' }>,
++    onXmlMisc?: (markup: readonly string[]) => void,
++    contentRoot = root
++  ): OoxmlPart {
++    const misc = xmlMiscOf(source);
++    if (this.childMisc.size === 0 && !misc) {
++      onXmlMisc?.([]);
++      return Object.freeze(part);
++    }
++    const beforeRoot: string[] = [];
++    const afterRoot: string[] = [];
++    if (misc) {
++      const rootIndex = source.indexOf(root);
++      for (const { before, markup } of misc) {
++        (before <= rootIndex ? beforeRoot : afterRoot).push(markup);
++      }
++    }
++    if (onXmlMisc) {
++      const markup = [...beforeRoot];
++      collectXmlMisc(contentRoot.children, markup);
++      for (const token of afterRoot) markup.push(token);
++      onXmlMisc(markup);
++    }
++    // The symbol follows immutable part spreads without adding a public or canonical field.
++    const withMisc: PartWithMisc = {
++      ...part,
++      [PART_MISC]: { beforeRoot, afterRoot, children: this.childMisc },
++    };
++    return Object.freeze(withMisc);
++  }
+ 
+   /**
+    * The read of the authored attribute `record` in scope `bindings`, remembered. Only a frozen
+diff --git a/packages/core/src/store/package/ooxml-serialize-cache.ts b/packages/core/src/store/package/ooxml-serialize-cache.ts
+index 3a0a6aa..1472a79 100644
+--- a/packages/core/src/store/package/ooxml-serialize-cache.ts
++++ b/packages/core/src/store/package/ooxml-serialize-cache.ts
+@@ -18,6 +18,7 @@
+ // The memos are weakly keyed. A block that leaves the document and every undo state takes
+ // its entries with it.
+ 
++import type { OoxmlPartMisc } from './ooxml-read-metadata.ts';
+ import type { OoxmlNode, OoxmlParagraphNode, OoxmlTableRowNode } from './ooxml-tree.ts';
+ 
+ /** A node whose output and namespace summaries are memoized. */
+@@ -93,14 +94,22 @@ export function memoizedNonEmptyPrefixUris(
+ 
+ /** Serialized markup as UTF-8, per block and serialization context. */
+ const serializedMarkup = new WeakMap<MemoizedBlock, ContextualEntry<Uint8Array>>();
++const miscKeys = new WeakMap<OoxmlPartMisc, number>();
++let lastMiscKey = 0;
+ 
+ /** The context a block serializes in. `prefixesKey` identifies the part's prefix map. */
+ export function serializationContext(
+   prefixesKey: string,
+   bindings: ReadonlyMap<string, string>,
+-  preserve: boolean
++  preserve: boolean,
++  misc?: OoxmlPartMisc
+ ): string {
+-  return `${prefixesKey}\u0003${bindingsKey(bindings)}\u0003${preserve ? 1 : 0}`;
++  let miscKey = misc && miscKeys.get(misc);
++  if (misc && miscKey === undefined) {
++    miscKey = ++lastMiscKey;
++    miscKeys.set(misc, miscKey);
++  }
++  return `${prefixesKey}\u0003${bindingsKey(bindings)}\u0003${preserve ? 1 : 0}\u0003${miscKey ?? ''}`;
+ }
+ 
+ export function cachedMarkup(node: MemoizedBlock, context: string): Uint8Array | undefined {
+diff --git a/packages/core/src/store/package/ooxml-serialize-steps.ts b/packages/core/src/store/package/ooxml-serialize-steps.ts
+index b7828c9..586f477 100644
+--- a/packages/core/src/store/package/ooxml-serialize-steps.ts
++++ b/packages/core/src/store/package/ooxml-serialize-steps.ts
+@@ -24,6 +24,7 @@ import {
+   type MarkupChunk,
+ } from './ooxml-serialize.ts';
+ import type { OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
++import { partMiscOf } from './ooxml-read-metadata.ts';
+ 
+ type BlockVisitor = (
+   block: MemoizedBlock,
+@@ -81,8 +82,9 @@ export function* serializeOoxmlPartSteps(part: OoxmlPart): Generator<void, Uint8
+   yield;
+   const { rootBindings } = rootSerializationScope(prefixes);
+   const scratch: MarkupChunk[] = [];
++  const misc = partMiscOf(part);
+   yield* visitBlocks(part.root, rootBindings, false, (block, bindings, preserve) => {
+-    serializeNode(block, prefixes, bindings, preserve, '', scratch);
++    serializeNode(block, prefixes, bindings, preserve, '', scratch, misc);
+     scratch.length = 0;
+   });
+   const chunks = serializeOoxmlPartChunks(part);
+diff --git a/packages/core/src/store/package/ooxml-serialize.ts b/packages/core/src/store/package/ooxml-serialize.ts
+index c5a2fac..f6a8968 100644
+--- a/packages/core/src/store/package/ooxml-serialize.ts
++++ b/packages/core/src/store/package/ooxml-serialize.ts
+@@ -39,6 +39,7 @@ import {
+ } from './ooxml-serialize-namespaces.ts';
+ import type { OoxmlAttribute, OoxmlElement, OoxmlNode, OoxmlPart } from './ooxml-tree.ts';
+ import { serializedPropertyOrder } from './ooxml-property-order.ts';
++import { partMiscOf, type OoxmlMiscSlot, type OoxmlPartMisc } from './ooxml-read-metadata.ts';
+ 
+ export interface ControlledPrefixes {
+   /** Element-name prefixes; may map a root-default URI to `''`. */
+@@ -295,7 +296,8 @@ export function serializeNode(
+   inheritedPreserve: boolean,
+   rootDeclarations: string,
+   /** Output accumulator — one flat join at the end beats per-element string assembly. */
+-  out: MarkupChunk[]
++  out: MarkupChunk[],
++  misc?: OoxmlPartMisc
+ ): void {
+   serializeNodeVisits += 1;
+   if (node.kind === 'textValue') {
+@@ -303,7 +305,7 @@ export function serializeNode(
+     return;
+   }
+   if (rootDeclarations === '' && insideMemoizedBlock === 0 && isMemoizedBlock(node)) {
+-    const context = serializationContext(prefixes.key, inheritedBindings, inheritedPreserve);
++    const context = serializationContext(prefixes.key, inheritedBindings, inheritedPreserve, misc);
+     const cached = cachedMarkup(node, context);
+     if (cached !== undefined) {
+       out.push(cached);
+@@ -313,7 +315,15 @@ export function serializeNode(
+     const own: string[] = [];
+     insideMemoizedBlock += 1;
+     try {
+-      serializeElement(node, prefixes, inheritedBindings, inheritedPreserve, rootDeclarations, own);
++      serializeElement(
++        node,
++        prefixes,
++        inheritedBindings,
++        inheritedPreserve,
++        rootDeclarations,
++        own,
++        misc
++      );
+     } finally {
+       insideMemoizedBlock -= 1;
+     }
+@@ -322,7 +332,15 @@ export function serializeNode(
+     out.push(markup);
+     return;
+   }
+-  serializeElement(node, prefixes, inheritedBindings, inheritedPreserve, rootDeclarations, out);
++  serializeElement(
++    node,
++    prefixes,
++    inheritedBindings,
++    inheritedPreserve,
++    rootDeclarations,
++    out,
++    misc
++  );
+ }
+ 
+ function serializeElement(
+@@ -331,7 +349,8 @@ function serializeElement(
+   inheritedBindings: ReadonlyMap<string, string>,
+   inheritedPreserve: boolean,
+   rootDeclarations: string,
+-  out: MarkupChunk[]
++  out: MarkupChunk[],
++  misc?: OoxmlPartMisc
+ ): void {
+   // Copy-on-write: most nodes declare no namespaces, and copying the inherited map (plus the
+   // sort/dedup scaffolding) per node dominated serialization cost on long documents.
+@@ -386,15 +405,81 @@ function serializeElement(
+     );
+   }
+   const children = serializedPropertyOrder(node, significantChildren(node, preserve));
+-  if (children.length === 0) {
++  const slots = misc?.children.get(node.id);
++  if (children.length === 0 && !slots) {
+     out.push('/>');
+     return;
+   }
+   out.push('>');
+-  for (const child of children) serializeNode(child, prefixes, bindings, preserve, '', out);
++  const lexical = slots && lexicalPositions(slots, children);
++  for (const [index, child] of children.entries()) {
++    const tokens = lexical?.get(index);
++    if (tokens && child.kind === 'textValue') {
++      serializeTextWithMisc(child.value, tokens, out);
++      continue;
++    }
++    if (tokens) for (const { markup } of tokens) out.push(markup);
++    serializeNode(child, prefixes, bindings, preserve, '', out, misc);
++  }
++  const trailing = lexical?.get(children.length);
++  if (trailing) for (const { markup } of trailing) out.push(markup);
+   out.push(`</${name}>`);
+ }
+ 
++/** Prefer the surviving next source child. If it was removed, use the preceding one. */
++function lexicalPositions(
++  slots: readonly OoxmlMiscSlot[],
++  children: readonly OoxmlNode[]
++): ReadonlyMap<number, readonly OoxmlMiscSlot[]> {
++  const positions = new Map(children.map((child, index) => [child.id, index]));
++  const result = new Map<number, OoxmlMiscSlot[]>();
++  for (const slot of slots) {
++    const before = slot.before === undefined ? undefined : positions.get(slot.before);
++    const after = slot.after === undefined ? undefined : positions.get(slot.after);
++    const index = before ?? (after === undefined ? children.length : after + 1);
++    const entries = result.get(index) ?? [];
++    entries.push(before === undefined ? { markup: slot.markup } : slot);
++    result.set(index, entries);
++  }
++  return result;
++}
++
++function serializeTextWithMisc(
++  value: string,
++  slots: readonly OoxmlMiscSlot[],
++  out: MarkupChunk[]
++): void {
++  let start = 0;
++  for (const { markup, text } of slots) {
++    let end = text ? Math.max(start, editedTextOffset(text.value, value, text.offset)) : start;
++    // Keep an astral scalar together if the edited text's nearest slot is inside it.
++    const code = value.charCodeAt(end);
++    if (code >= 0xdc00 && code <= 0xdfff) end += 1;
++    if (start < end) out.push(escapeXmlChecked(value.slice(start, end), 'OOXML text'));
++    out.push(markup);
++    start = end;
++  }
++  if (start < value.length) out.push(escapeXmlChecked(value.slice(start), 'OOXML text'));
++}
++
++/** Keep a token in unchanged text when a simple edit moves the adjoining characters. */
++function editedTextOffset(original: string, current: string, offset: number): number {
++  if (original === current) return offset;
++  const trimmedStart = original.indexOf(current);
++  if (trimmedStart >= 0) return Math.max(0, Math.min(current.length, offset - trimmedStart));
++  let prefix = 0;
++  while (prefix < offset && original[prefix] === current[prefix]) prefix += 1;
++  if (prefix === offset) return offset;
++  let suffix = 0;
++  while (
++    suffix < original.length - prefix &&
++    suffix < current.length - prefix &&
++    original[original.length - suffix - 1] === current[current.length - suffix - 1]
++  )
++    suffix += 1;
++  return offset >= original.length - suffix ? current.length - (original.length - offset) : prefix;
++}
++
+ function formatNamespaceDeclaration(namespaceUri: string, prefix: string): string {
+   if (prefix === '') return ` xmlns="${escapeXmlChecked(namespaceUri, 'xmlns')}"`;
+   return ` xmlns:${prefix}="${escapeXmlChecked(namespaceUri, `namespace ${prefix}`)}"`;
+@@ -423,8 +508,10 @@ export function serializeOoxmlPart(part: OoxmlPart): string {
+ export function serializeOoxmlPartChunks(part: OoxmlPart): MarkupChunk[] {
+   const prefixes = controlledPrefixMap(part.root);
+   const { rootBindings, declarations } = rootSerializationScope(prefixes);
+-  const out: MarkupChunk[] = [];
+-  serializeNode(part.root, prefixes, rootBindings, false, declarations, out);
++  const misc = partMiscOf(part);
++  const out: MarkupChunk[] = misc ? [...misc.beforeRoot] : [];
++  serializeNode(part.root, prefixes, rootBindings, false, declarations, out, misc);
++  if (misc) for (const markup of misc.afterRoot) out.push(markup);
+   return out;
+ }
+ 
+diff --git a/packages/core/src/store/package/ooxml-text-children.ts b/packages/core/src/store/package/ooxml-text-children.ts
+index 83bd788..40000c4 100644
+--- a/packages/core/src/store/package/ooxml-text-children.ts
++++ b/packages/core/src/store/package/ooxml-text-children.ts
+@@ -1,6 +1,6 @@
+ // Which raw text children an element keeps, shared by the one-shot and the stepped part read.
+ 
+-import type { XmlNode } from './xml-reader.ts';
++import { rememberXmlMisc, xmlMiscOf, type XmlMisc, type XmlNode } from './xml-reader.ts';
+ 
+ /** Text that is insignificant between children when no `xml:space="preserve"` is in scope. */
+ export const BLANK_TEXT = /^\s*$/;
+@@ -36,9 +36,26 @@ export function canonicalLegacyChildren(
+       !blank.test(child.value)
+   );
+   const merged: XmlNode[] = [];
++  const misc = xmlMiscOf(children);
++  let tokenIndex = 0;
++  let sourceIndex = 0;
++  const slots: XmlMisc[] = [];
+   for (const child of retained) {
+     const previous = merged[merged.length - 1];
+-    if (child.type === 'text' && previous?.type === 'text') {
++    const merge = child.type === 'text' && previous?.type === 'text';
++    if (misc) {
++      sourceIndex = children.indexOf(child, sourceIndex);
++      while (misc[tokenIndex] && misc[tokenIndex]!.before <= sourceIndex) {
++        const { markup } = misc[tokenIndex++]!;
++        slots.push(
++          merge
++            ? { markup, before: merged.length - 1, offset: previous.value.length }
++            : { markup, before: merged.length }
++        );
++      }
++      sourceIndex += 1;
++    }
++    if (merge) {
+       merged[merged.length - 1] = {
+         type: 'text',
+         value: previous.value + child.value,
+@@ -47,5 +64,10 @@ export function canonicalLegacyChildren(
+       merged.push(child);
+     }
+   }
++  if (misc) {
++    for (let index = tokenIndex; index < misc.length; index += 1)
++      slots.push({ markup: misc[index]!.markup, before: merged.length });
++    rememberXmlMisc(merged, slots);
++  }
+   return merged;
+ }
+diff --git a/packages/core/src/store/package/ooxml-tree.ts b/packages/core/src/store/package/ooxml-tree.ts
+index 6af4dd1..b0cbeb9 100644
+--- a/packages/core/src/store/package/ooxml-tree.ts
++++ b/packages/core/src/store/package/ooxml-tree.ts
+@@ -5,7 +5,7 @@
+ // and the name/namespace machinery all three share in ooxml-shared.ts — everything is
+ // re-exported from here, so importers keep one module to reach for.
+ 
+-import { readXml, type XmlLimits, type XmlNode, type XmlRejection } from './xml-reader.ts';
++import { readXmlForPart, type XmlLimits, type XmlNode, type XmlRejection } from './xml-reader.ts';
+ import { noteKindCompatible } from './ooxml-note-kinds.ts';
+ import {
+   BLANK_TEXT,
+@@ -1369,6 +1369,8 @@ export interface OoxmlPartMetadata {
+   readonly name: string;
+   readonly contentType: string;
+   readonly onElementSource?: OoxmlElementSource;
++  /** Receives exact source comments and processing instructions in document order. */
++  readonly onXmlMisc?: (markup: readonly string[]) => void;
+ }
+ 
+ /**
+@@ -1940,6 +1942,7 @@ export function convertChildOf(opened: OpenedElement, child: XmlNode, index: num
+ /** @internal The kind checks and the node of `opened`, over its converted children. */
+ export function closeElement(opened: OpenedElement, converted: readonly OoxmlNode[]): OoxmlElement {
+   const id = nodeId(opened.partName, opened.path);
++  opened.metadata.rememberChildMisc(id, opened.retainedChildren, converted);
+   const onElementSource = opened.metadata.onElementSource;
+   if (onElementSource !== undefined) {
+     onElementSource(opened.partName, id, opened.sourcePath!);
+@@ -2036,34 +2039,30 @@ export function readOoxmlPart(
+   metadata: OoxmlPartMetadata,
+   limits?: XmlLimits
+ ): OoxmlReadResult {
+-  const result = readXml(xml, limits);
++  const result = readXmlForPart(xml, limits);
+   if (!result.ok) return result;
+   const roots = result.nodes.filter((node): node is LegacyElement => node.type === 'element');
+   if (roots.length === 0) return { ok: false, reason: 'missing-root' };
+   if (roots.length !== 1) return { ok: false, reason: 'multiple-roots' };
+   try {
+     const readMetadata = new OoxmlReadMetadata(metadata.onElementSource);
+-    const sourcePath =
+-      metadata.onElementSource === undefined ? undefined : Object.freeze([0]);
++    const sourcePath = metadata.onElementSource === undefined ? undefined : Object.freeze([0]);
+     const root = deepFreezeNode(
+-      convertElement(
+-        roots[0],
+-        readMetadata,
+-        rootBindings(),
+-        metadata.name,
+-        '0',
+-        false,
+-        sourcePath
+-      )
++      convertElement(roots[0], readMetadata, rootBindings(), metadata.name, '0', false, sourcePath)
+     ) as OoxmlElement;
+     return {
+       ok: true,
+-      part: Object.freeze({
+-        id: `part:${metadata.name}`,
+-        name: metadata.name,
+-        contentType: metadata.contentType,
+-        root,
+-      }),
++      part: readMetadata.finishPart(
++        {
++          id: `part:${metadata.name}`,
++          name: metadata.name,
++          contentType: metadata.contentType,
++          root,
++        },
++        result.nodes,
++        roots[0],
++        metadata.onXmlMisc
++      ),
+     };
+   } catch (error) {
+     return {
+diff --git a/packages/core/src/store/package/xml-reader.ts b/packages/core/src/store/package/xml-reader.ts
+index 121d067..03f974a 100644
+--- a/packages/core/src/store/package/xml-reader.ts
++++ b/packages/core/src/store/package/xml-reader.ts
+@@ -5,10 +5,11 @@
+ // coercion, and preserves significant child order, attributes, whitespace, and
+ // raw lexical values. Output is ordered and every attribute record has a null prototype.
+ 
+-import { XMLParser, XMLValidator } from 'fast-xml-parser';
++import { XMLParser, XMLValidator, type X2jOptions } from 'fast-xml-parser';
+ import { decodeXmlEntities, ownString, validateXmlText } from './xml-text.ts';
+ import { fastReadXml } from './xml-fast-read.ts';
+ import { DEFAULT_LIMITS, HARD_CEILINGS } from '../runtime/limits.ts';
++import { isXmlNCName } from './qname.ts';
+ 
+ /**
+  * One parsed XML node, preserving significant order, whitespace and raw lexical values.
+@@ -73,8 +74,10 @@ function validLimit(value: number): boolean {
+   return Number.isFinite(value) && Number.isInteger(value) && value >= 0;
+ }
+ 
++type VisitMisc = (start: number, end: number, comment: boolean) => void;
++
+ /** Reject active declarations/references while treating CDATA, comments, and PIs as literal. */
+-function preflightForbiddenXml(xml: string): XmlRejection | undefined {
++function preflightForbiddenXml(xml: string, visitMisc?: VisitMisc): XmlRejection | undefined {
+   for (let i = 0; i < xml.length; i += 1) {
+     // Everything this preflight can object to starts at '<' or '&'; skipping every other
+     // character keeps the scan linear without per-character slicing on multi-megabyte parts.
+@@ -94,12 +97,14 @@ function preflightForbiddenXml(xml: string): XmlRejection | undefined {
+     if (xml.startsWith('<!--', i)) {
+       const end = xml.indexOf('-->', i + 4);
+       if (end < 0) return 'parse-error';
++      visitMisc?.(i, end + 3, true);
+       i = end + 2;
+       continue;
+     }
+     if (xml.startsWith('<?', i)) {
+       const end = xml.indexOf('?>', i + 2);
+       if (end < 0) return 'parse-error';
++      visitMisc?.(i, end + 2, false);
+       i = end + 1;
+       continue;
+     }
+@@ -244,7 +249,7 @@ export interface XmlLimits {
+   readonly maxElements?: number;
+ }
+ 
+-const parser = new XMLParser({
++const parserOptions: X2jOptions = {
+   preserveOrder: true,
+   ignoreAttributes: false,
+   attributeNamePrefix: '@_',
+@@ -259,7 +264,80 @@ const parser = new XMLParser({
+   // No callback reads a tag path. The default built one string per element and attribute
+   // list, a noticeable share of reading a long part.
+   jPath: false,
+-});
++};
++const parser = new XMLParser(parserOptions);
++const MISC_MARKER = '#source-misc';
++const miscParser = new XMLParser({ ...parserOptions, commentPropName: MISC_MARKER });
++
++export interface XmlMisc {
++  readonly before: number;
++  readonly markup: string;
++  /** Position inside adjacent character data which the canonical reader merged. */
++  readonly offset?: number;
++}
++
++// Lexical content travels beside parsed children, outside the semantic XML nodes and budgets.
++const miscByChildren = new WeakMap<readonly XmlNode[], XmlMisc[]>();
++
++export function xmlMiscOf(children: readonly XmlNode[]): readonly XmlMisc[] | undefined {
++  return miscByChildren.get(children);
++}
++
++export function rememberXmlMisc(children: readonly XmlNode[], misc: XmlMisc[]): void {
++  miscByChildren.set(children, misc);
++}
++
++/** Append a balanced fragment to its siblings, retaining its lexical slots. */
++export function appendXmlNodes(target: XmlNode[], source: readonly XmlNode[]): void {
++  const misc = xmlMiscOf(source);
++  if (misc) {
++    const offset = target.length;
++    const entries = miscByChildren.get(target) ?? [];
++    for (const token of misc) entries.push({ ...token, before: token.before + offset });
++    rememberXmlMisc(target, entries);
++  }
++  for (const node of source) target.push(node);
++}
++
++/** Replace an element from a stepped read without moving the sibling slots. */
++export function replaceXmlElement(
++  children: readonly XmlNode[],
++  original: XmlNode,
++  replacement: XmlNode
++): readonly XmlNode[] {
++  const next = children.map((child) => (child === original ? replacement : child));
++  const misc = miscByChildren.get(children);
++  if (misc) rememberXmlMisc(next, misc);
++  return next;
++}
++
++/** Give the ordered parser positions for exact source markup, including free-form PI data. */
++function maskXmlMisc(xml: string): { readonly xml: string; readonly markup: readonly string[] } {
++  if (!xml.includes('<!--') && !xml.includes('<?')) return { xml, markup: [] };
++  const pieces: string[] = [];
++  const markup: string[] = [];
++  let at = 0;
++  const error = preflightForbiddenXml(xml, (start, end, comment) => {
++    const content = xml.slice(start + (comment ? 4 : 2), end - (comment ? 3 : 2));
++    if (comment) {
++      if (content.includes('--') || content.endsWith('-')) throw new Error('invalid XML comment');
++    } else {
++      const target = content.split(/[\t\r\n ]/, 1)[0]!;
++      // XML's declaration is written according to the output encoding. Other PIs are opaque.
++      if (target === 'xml' && (start === 0 || (start === 1 && xml.charCodeAt(0) === 0xfeff)))
++        return;
++      if (target.toLowerCase() === 'xml' || !isXmlNCName(target.replace(/:/g, '_')))
++        throw new Error('invalid processing instruction target');
++    }
++    markup.push(ownString(validateXmlText(xml.slice(start, end))));
++    pieces.push(xml.slice(at, start), '<!-- -->');
++    at = end;
++  });
++  if (error) throw new Error(error);
++  if (!markup.length) return { xml, markup };
++  pieces.push(xml.slice(at));
++  return { xml: pieces.join(''), markup };
++}
+ 
+ /** What the whole-part checks leave a read: the element budget, or a rejection. */
+ export type XmlChecked =
+@@ -348,13 +426,25 @@ export function readXml(
+   xml: string,
+   limits: XmlLimits = { maxBytes: XML_HARD_MAX_BYTES }
+ ): XmlResult {
++  return readXmlMode(xml, limits, false);
++}
++
++/** @internal The same read with lexical comments and processing instructions retained. */
++export function readXmlForPart(
++  xml: string,
++  limits: XmlLimits = { maxBytes: XML_HARD_MAX_BYTES }
++): XmlResult {
++  return readXmlMode(xml, limits, true);
++}
++
++function readXmlMode(xml: string, limits: XmlLimits, keepMisc: boolean): XmlResult {
+   // A part in the plain subset reads in one pass (`xml-fast-read.ts`); anything else, and
+   // every refusal, takes the full bounded read below.
+   const sized = checkXmlSize(xml, limits);
+   if (!sized.ok) return sized;
+   const fast = fastReadXml(xml, sized.maxElements);
+   if (fast !== null) return { ok: true, nodes: fast };
+-  return readXmlBounded(xml, limits);
++  return readXmlBounded(xml, limits, keepMisc);
+ }
+ 
+ /**
+@@ -364,12 +454,13 @@ export function readXml(
+  */
+ export function readXmlBounded(
+   xml: string,
+-  limits: XmlLimits = { maxBytes: XML_HARD_MAX_BYTES }
++  limits: XmlLimits = { maxBytes: XML_HARD_MAX_BYTES },
++  keepMisc = false
+ ): XmlResult {
+   const checked = preflightXml(xml, limits);
+   if (!checked.ok) return checked;
+   if (!validateWholeXml(xml)) return { ok: false, reason: 'parse-error' };
+-  return parseChecked(xml, 0, { count: 0, maxElements: checked.maxElements }, false);
++  return parseChecked(xml, 0, { count: 0, maxElements: checked.maxElements }, false, keepMisc);
+ }
+ 
+ /**
+@@ -388,7 +479,7 @@ export function readXmlFragment(
+   // The parser builds a tree from an unbalanced run without complaint, so a cut in the wrong
+   // place must fail here rather than read as different content.
+   if (XMLValidator.validate(wrapped) !== true) return { ok: false, reason: 'parse-error' };
+-  return parseChecked(wrapped, depth, budget, true);
++  return parseChecked(wrapped, depth, budget, true, true);
+ }
+ 
+ /**
+@@ -398,18 +489,26 @@ export function readXmlFragment(
+  * @internal For reading a long part in tasks of its own.
+  */
+ export function readCheckedXml(xml: string, budget: XmlElementBudget): XmlResult {
+-  return parseChecked(xml, 0, budget, false);
++  return parseChecked(xml, 0, budget, false, true);
+ }
+ 
+ function parseChecked(
+   xml: string,
+   depth: number,
+   budget: XmlElementBudget,
+-  wrapped: boolean
++  wrapped: boolean,
++  keepMisc: boolean
+ ): XmlResult {
+   let raw: unknown;
++  let tokens: XmlMiscTokens | undefined;
+   try {
+-    raw = parser.parse(xml);
++    const masked = keepMisc ? maskXmlMisc(xml) : undefined;
++    if (masked?.markup.length) {
++      tokens = { markup: masked.markup, index: 0 };
++      raw = miscParser.parse(masked.xml);
++    } else {
++      raw = parser.parse(xml);
++    }
+   } catch {
+     return { ok: false, reason: 'parse-error' };
+   }
+@@ -420,7 +519,9 @@ function parseChecked(
+       if (!Array.isArray(wrapper)) return { ok: false, reason: 'parse-error' };
+       items = wrapper as FxpNode[];
+     }
+-    return { ok: true, nodes: convert(items, depth, budget) };
++    const nodes = convert(items, depth, budget, tokens);
++    if (tokens && tokens.index !== tokens.markup.length) throw new Error('missing XML markup');
++    return { ok: true, nodes };
+   } catch (e) {
+     return {
+       ok: false,
+@@ -456,10 +557,27 @@ function cdataText(value: unknown): string {
+     .join('');
+ }
+ 
+-function convert(items: FxpNode[], depth: number, budget: XmlElementBudget): XmlNode[] {
++interface XmlMiscTokens {
++  readonly markup: readonly string[];
++  index: number;
++}
++
++function convert(
++  items: FxpNode[],
++  depth: number,
++  budget: XmlElementBudget,
++  tokens?: XmlMiscTokens
++): XmlNode[] {
+   if (depth > MAX_DEPTH) throw new DepthError();
+   const out: XmlNode[] = [];
++  let misc: XmlMisc[] | undefined;
+   for (const item of items) {
++    if (tokens && MISC_MARKER in item) {
++      const markup = tokens.markup[tokens.index++];
++      if (markup === undefined) throw new Error('unexpected XML markup');
++      (misc ??= []).push({ before: out.length, markup });
++      continue;
++    }
+     if ('#text' in item) {
+       out.push({
+         type: 'text',
+@@ -500,8 +618,9 @@ function convert(items: FxpNode[], depth: number, budget: XmlElementBudget): Xml
+       type: 'element',
+       name: tagKey,
+       attributes,
+-      children: convert((item[tagKey] as FxpNode[]) ?? [], depth + 1, budget),
++      children: convert((item[tagKey] as FxpNode[]) ?? [], depth + 1, budget, tokens),
+     });
+   }
++  if (misc) miscByChildren.set(out, misc);
+   return out;
+ }

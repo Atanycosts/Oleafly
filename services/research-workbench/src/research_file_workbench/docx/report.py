@@ -12,7 +12,7 @@ from research_file_workbench.common.json_io import JsonObject
 from research_file_workbench.docx.models import (
     DocxReadResult,
 )
-from research_file_workbench.docx.report_coverage import actual_read_ranges, coverage
+from research_file_workbench.docx.report_read_ranges import actual_read_ranges
 from research_file_workbench.docx.report_serializers import (
     _break_to_json,
     _complex_object_to_json,
@@ -31,7 +31,7 @@ from research_file_workbench.docx.report_serializers import (
 )
 from research_file_workbench.docx.report_style_serializers import style_to_json
 
-REPORT_VERSION = "1.0.0"
+REPORT_VERSION = "1.1.0"
 READER_VERSION = "s1-readonly-reader-1.7.0"
 
 # The reader declares unconditional limits (unsupported constructs, part-level regions, no
@@ -45,10 +45,10 @@ COVERAGE_STATUS = "partial"
 def docx_read_result_to_report(result: DocxReadResult, *, for_query: bool = False) -> JsonObject:
     """Convert a :class:`DocxReadResult` into a JSON-compatible S1 report.
 
-    Every extracted collection is present even when it has no observations.  A
-    missing observation is represented by an explicit coverage status or
-    limitation; no empty object is used to claim successful parsing. The versioned content
-    query has its own text projection; structural reports and source evidence keep the raw facts.
+    Every extracted collection is present even when it has no observations. Missing
+    observations remain explicit through object-level statuses, the report-level partial
+    status and limitations. The versioned content query has its own text projection;
+    structural reports and source evidence keep the raw facts.
     """
 
     limitations = _unique(
@@ -100,7 +100,6 @@ def docx_read_result_to_report(result: DocxReadResult, *, for_query: bool = Fals
         "unsupported_records": [
             _unsupported_record_to_json(item) for item in result.unsupported_records
         ],
-        "coverage": coverage(result),
         "limitations": limitations,
         "issues": list(result.issues),
         "actual_read_ranges": actual_read_ranges(result),

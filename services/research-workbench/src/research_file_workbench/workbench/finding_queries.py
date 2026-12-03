@@ -412,6 +412,33 @@ class _ObjectIndex:
         return result
 
 
+def render_finding_anchors(snapshot: JsonObject, findings: list[JsonObject]) -> list[str | None]:
+    """Resolve physical render locations to paragraphs in the exact retained snapshot."""
+    if not findings:
+        return []
+    objects = cast(list[JsonObject], snapshot["objects"])
+    semantic = _ObjectIndex(snapshot)
+    by_address: dict[str, JsonObject] = {}
+    for obj in objects:
+        address = obj.get("node_address")
+        if isinstance(address, dict):
+            path = ".".join(map(str, address["path"]))
+            by_address[f"{address['part']}#{path}"] = obj
+
+    result: list[str | None] = []
+    for finding in findings:
+        item = by_address.get(_text(finding.get("object_id")))
+        if item is None:
+            result.append(None)
+        elif item.get("kind") in _TABLE_KINDS:
+            result.append(_para_id(semantic.first_table_paragraph(_text(item.get("object_id")))))
+        elif item.get("kind") == "section":
+            result.append(semantic.section_para(_text(item.get("object_id")))[0] or None)
+        else:
+            result.append(semantic.meta(item).para_id)
+    return result
+
+
 def build_finding_query_view(
     check: JsonObject, snapshot: JsonObject, findings: list[JsonObject]
 ) -> FindingQueryView:
@@ -509,6 +536,14 @@ def build_finding_query_view(
                 record["row"] = row
             if column is not None:
                 record["column"] = column
+            if action == "numbering" and meta.kind == "paragraph":
+                paragraph = index.anchor_object(meta.object_id)
+                evidence = _record(paragraph.get("evidence")) if paragraph is not None else None
+                binding = (
+                    _record(evidence.get("numbering_binding")) if evidence is not None else None
+                )
+                if binding is not None:
+                    record["numbering_binding"] = binding
             existing = _LocationState(
                 record=record,
                 counts=_counts_ref(record),
@@ -1132,6 +1167,7 @@ __all__ = [
     "finding_groups_result",
     "finding_locations_result",
     "finding_verification_result",
+    "render_finding_anchors",
     "with_line_spacing_rules",
     "validate_pagination",
     "validate_verification_targets",

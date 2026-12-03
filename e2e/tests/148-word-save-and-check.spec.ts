@@ -143,7 +143,7 @@ function checkHistory(page: Page, projectId: string) {
   );
 }
 
-test("Word saves a real WebView edit before checking and reuses the current check", async ({
+test("Word checks an explicitly saved WebView edit and reuses the current check", async ({
   tauriPage: page,
 }) => {
   test.skip(
@@ -251,6 +251,14 @@ test("Word saves a real WebView edit before checking and reuses the current chec
   await expect(check).toHaveAttribute("data-check-state", "earlier");
   await expect(check).toBeEnabled();
 
+  await check.click();
+  await expect(page.getByTestId("docx-workspace").getByRole("alert").filter({ hasText: DOCX_TEXT.checkSaveFirst })).toBeVisible();
+  await expect(saveState).toHaveText(UNSAVED);
+  expect((await latestCheck(page, opened.workbenchProjectId))?.check_id).toBe(first!.check_id);
+  expect((await live(page)).document.baselineId).toBe(opened.baselineId);
+  await save.click();
+  await expect(saveState).toHaveText(DOCX_TEXT.saved, { timeout: 300_000 });
+  await expect(check).toBeEnabled({ timeout: 30_000 });
   await check.click();
   await expect.poll(async () => {
     const result = await latestCheck(page, opened.workbenchProjectId);

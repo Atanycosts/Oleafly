@@ -5,8 +5,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { DocxEditorRef } from "@docx-editor.dev/react";
 import { WordDocument, type WordDocumentRef } from "./WordDocument";
 
-type SavedEditor = Pick<NonNullable<ReturnType<DocxEditorRef["getEditor"]>>, "save">;
-const engine = vi.hoisted(() => ({ editor: null as SavedEditor | null, rootProps: vi.fn() }));
+type Editor = ReturnType<DocxEditorRef["getEditor"]>;
+const engine = vi.hoisted(() => ({ editor: null as Editor, rootProps: vi.fn() }));
 
 vi.mock("@docx-editor.dev/react", () => ({
   useDocxEditor: () => engine.editor,
@@ -31,20 +31,14 @@ it("provides the public ref before the engine is ready and refreshes it when the
   const title = "Working paper";
   const rendered = render(<WordDocument ref={ref} title={title} />);
   expect(ref.current?.getEditor()).toBeNull();
-  await expect(ref.current?.save()).resolves.toBeNull();
-  const saved = new Uint8Array([80, 75]).buffer;
-  const save = vi.fn(async () => saved);
-  engine.editor = { save };
+  const first = {} as NonNullable<Editor>;
+  engine.editor = first;
   rendered.rerender(<WordDocument ref={ref} title={title} />);
-  expect(ref.current?.getEditor()).toBe(engine.editor);
-  await expect(ref.current?.save()).resolves.toBe(saved);
-  expect(save).toHaveBeenCalledOnce();
-  const failure = new Error("Working document could not be serialized");
-  const nextSave = vi.fn<SavedEditor["save"]>().mockRejectedValue(failure);
-  engine.editor = { save: nextSave };
+  expect(ref.current?.getEditor()).toBe(first);
+  const second = {} as NonNullable<Editor>;
+  engine.editor = second;
   rendered.rerender(<WordDocument ref={ref} title={title} />);
-  await expect(ref.current?.save()).rejects.toBe(failure);
-  expect(save).toHaveBeenCalledOnce();
+  expect(ref.current?.getEditor()).toBe(second);
   rendered.unmount();
   expect(ref.current).toBeNull();
 });

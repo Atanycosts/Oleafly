@@ -2519,7 +2519,7 @@ export function createDocxTools(
     },
     read_docx_format: {
       description:
-        "Read live Word formatting. Use overview for coverage, paragraphs with paragraph_ref for effective formatting, and styles with style_id for the definition and display name. Pass nextQuery unchanged as query. For an exact node use node_address without part or path. XML evidence is not a write address. Use review for fields, cross-references and numbering to check in Word/WPS; it does not update them.",
+        "Read live Word formatting. Use overview for coverage, paragraphs with paragraph_ref for effective formatting, direct declarations and numbering bindings, and styles with style_id for the definition and display name. Pass nextQuery unchanged as query. Use node_address alone to read an exact evidence node. Review lists field locations, bibliography spans, bookmark status and stored REF results that differ from supported single-level decimal list numbers or plain text in a single-paragraph bookmark for a switch-free REF. Verify and update field results in Word or WPS.",
       inputSchema: {
         type: "object" as const,
         properties: {

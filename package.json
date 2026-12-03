@@ -13,6 +13,7 @@
   "scripts": {
     "gen:conversion-matrix": "node scripts/generate-conversion-matrix.mjs",
     "docx:notices": "node scripts/sync-docx-notices.mjs",
+    "test:docx:journal-regression": "bun scripts/docx-journal-regression.ts",
     "dev": "vite",
     "build": "tsc -b && node scripts/build-frontend.mjs",
     "check:performance": "node scripts/check-performance-budget.mjs",
@@ -169,6 +170,7 @@
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
+    "saxes": "6.0.0",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.0",
     "tiptap-markdown": "^0.9.0",

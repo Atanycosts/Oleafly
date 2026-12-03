@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlparse
 
@@ -156,6 +157,7 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 "/api/read": self._read_manuscript,
                 "/api/render-bundle": self._register_render_bundle,
                 "/api/render-baseline": self._render_baseline,
+                "/api/render-trial": self._render_trial,
             }
             route = routes.get(parsed.path)
             if route is not None:
@@ -217,7 +219,9 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
             self._json_error(
                 HTTPStatus.CONFLICT,
                 "论文版本已变化，请重新读取当前状态。",
-                code="baseline_conflict" if template_transition else None,
+                code="baseline_conflict"
+                if template_transition or parsed.path == "/api/render-trial"
+                else None,
                 result=exc.result,
             )
         except ManuscriptUpdateRefused as exc:
@@ -495,13 +499,31 @@ class WorkbenchRequestHandler(BaseHTTPRequestHandler):
                 "reason",
                 "libreoffice_executable",
             },
+            {"force"},
         )
+        force = payload.get("force", False)
+        if not isinstance(force, bool):
+            raise ValueError("Render force must be a boolean.")
         self._json(
             self.server.service.render_baseline(
                 text(payload, "project_id"),
                 text(payload, "baseline_id"),
                 libreoffice_executable=text(payload, "libreoffice_executable"),
                 reason=text(payload, "reason"),
+                force=force,
+            )
+        )
+
+    def _render_trial(self, payload: dict[str, object]) -> None:
+        require_keys(
+            payload, {"project_id", "baseline_id", "libreoffice_executable", "content_base64"}
+        )
+        self._json(
+            self.server.service.render_trial(
+                text(payload, "project_id"),
+                text(payload, "baseline_id"),
+                executable=Path(text(payload, "libreoffice_executable")),
+                candidate=captured_bytes(payload),
             )
         )
 

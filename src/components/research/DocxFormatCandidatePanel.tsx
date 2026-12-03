@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, Crosshair, Square, X } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -7,12 +7,14 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { CandidateReviewItem } from "@/lib/docx-format-candidate-flow";
 import type { DocxCandidateReviewRecord, DocxCandidateReviewView } from "@/lib/docx-format-candidate-review";
 import type { DocxSource } from "@/lib/docx-workbench";
+import { inspectDocxPublicationReview } from "@/lib/docx-publication-review";
 import type {
   DocxFindingGroup,
   DocxFindingLocation,
   DocxFindingVerdict,
 } from "@/lib/docx-finding-review";
 import { DOCX_FINDING_CATEGORY_ORDER, DocxFindingBrowser } from "./DocxFindingBrowser";
+import { DocxPublicationNotice } from "./DocxPublicationNotice";
 
 interface FormatCandidateAdoption {
   captured: DocxSource;
@@ -101,10 +103,11 @@ function groupTableChanges(locations: readonly ChangeLocationGroup[]): TableChan
       - (right.objectNumber ?? Number.MAX_SAFE_INTEGER));
 }
 
-export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJump, onAdopt, onStop, onClose, onReformat }: {
+export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, anonymous = false, onJump, onAdopt, onStop, onClose, onReformat }: {
   state: FormatCandidateState;
   adopting: boolean;
   adoptDisabled?: boolean;
+  anonymous?: boolean;
   onJump(paraId: string): void;
   onAdopt(): void;
   onStop(): void;
@@ -116,8 +119,13 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
   const text = t(($) => $.researchTools.docx.formatCandidate, { returnObjects: true });
   const findingText = t(($) => $.researchTools.docx.findingReview, { returnObjects: true });
   const template = t(($) => $.researchTools.journal.template, { returnObjects: true });
+  const renderText = t(($) => $.researchTools.docx.render, { returnObjects: true });
   const { attributes, value: formatValues } = t(($) => $.researchTools.workspace.journalTemplate, { returnObjects: true });
   const review = "review" in state ? state.review : null;
+  const layout = review?.layout;
+  const layoutFindings = layout?.candidate?.findings;
+  const candidateBytes = review?.bytes;
+  const publicationFindings = useMemo(() => candidateBytes ? inspectDocxPublicationReview(candidateBytes) : [], [candidateBytes]);
   const roleLabel = (role: string) => template.roles[role as keyof typeof template.roles]
     ?? role.replaceAll("_", " ");
   const humanizeIdentifier = (value: string) => value
@@ -272,7 +280,8 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
                         {text.templateLocation} · {entry.templateLocation}
                       </p>}
                       {!entry.templateObjectId && !entry.templateLocation && entry.property === "row.cantSplit" &&
-                        <p className="text-muted-foreground">{text.shortRowBasis}</p>}
+                        <p className="text-muted-foreground">{entry.basis === "rendered_split" ? text.layout.repairedRow : text.shortRowBasis}</p>}
+                      {entry.basis === "rendered_header" && <p className="text-muted-foreground">{text.layout.repairedHeader}</p>}
                     </div>
                     {category === "table" && entry.paraId && renderJump(entry.paraId)}
                   </div>
@@ -361,6 +370,42 @@ export function DocxFormatCandidatePanel({ state, adopting, adoptDisabled, onJum
       {state.phase === "unchanged" && <p role="status" className="border-b p-3 text-muted-foreground">{text.unchanged}</p>}
       {state.phase === "adopted" && <p role="status" data-testid="docx-format-candidate-adopted" className="flex gap-1.5 border-b p-3"><Check className="size-3.5" />{text.adopted}</p>}
       <div className="min-h-0 flex-1 overflow-y-auto" data-docx-history="field">
+        {!!(publicationFindings.length || layout?.candidate?.publication_review?.findings.length) && <div className="space-y-1 px-3 py-2">
+          <DocxPublicationNotice findings={publicationFindings} format="docx" anonymous={anonymous} />
+          {layout?.candidate?.publication_review && <DocxPublicationNotice
+            findings={layout.candidate.publication_review.findings} format="pdf" anonymous={anonymous} />}
+        </div>}
+        {(layout?.issue || !!layoutFindings?.length) && <section data-testid="docx-format-candidate-layout">
+          <h4 className="sticky top-0 z-10 border-b bg-muted px-3 py-1.5 font-medium">{text.layout.title}</h4>
+          {layout?.issue && <p className="px-3 py-2 text-amber-900 dark:text-amber-200">{text.layout.issues[layout.issue]}</p>}
+          {!!layoutFindings?.length && <ul className="divide-y">
+            {layoutFindings.map((item) => {
+              const label = item.label === "header" || item.label === "footer"
+                ? renderText[item.label]
+                : item.label ?? (item.table === undefined ? undefined : t(($) => $.researchTools.docx.findingReview.table, { number: item.table }));
+              const row = item.row === undefined ? undefined : t(($) => $.researchTools.docx.findingReview.row, { row: item.row });
+              const pages = t(($) => $.researchTools.docx.formatCandidate.layout.pages, { pages: item.pages.join(", ") });
+              const description = text.layout.findings[item.code as keyof typeof text.layout.findings] ?? item.reason;
+              const target = item.para_id;
+              return <li key={`${item.code}:${item.object_id}:${item.label}:${item.pages.join(",")}:${item.bbox?.join(",")}`} className="flex items-start gap-2 px-3 py-2">
+                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                  <p>{description}</p>
+                  <p className="text-muted-foreground">{[label, row, pages].filter(Boolean).join(" · ")}</p>
+                </div>
+                {target && <Tooltip label={findingText.openLocation}>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 shrink-0"
+                    aria-label={findingText.openLocation}
+                    onClick={() => onJump(target)}
+                  ><Crosshair aria-hidden="true" className="size-3.5" /></Button>
+                </Tooltip>}
+              </li>;
+            })}
+          </ul>}
+        </section>}
         {review.changes.length > 0 && <section data-testid="docx-format-candidate-changes">
           <h4 className="sticky top-0 z-10 border-b bg-muted px-3 py-1.5 font-medium">{text.changes} · {review.changes.length}</h4>
           {renderChangeGroups(changeSections)}

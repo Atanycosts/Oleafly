@@ -152,7 +152,7 @@ def test_a_version_1_project_is_upgraded_in_place_and_keeps_its_rows(
     for table, rows in before.items():
         assert after[table] == rows, table
     with sqlite3.connect(database_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
 
 
 def test_a_newer_storage_version_is_refused_instead_of_interpreted(
@@ -178,7 +178,7 @@ def test_an_opener_holding_the_old_version_survives_another_opener_upgrading_it(
         # The same gate `connect_project` runs, with the version read before the upgrade committed.
         project_database._migrate(stale, 1)
 
-        assert stale.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert stale.execute("PRAGMA user_version").fetchone()[0] == 5
     assert ProjectStore(database_path).list_author_decisions() == []
 
 

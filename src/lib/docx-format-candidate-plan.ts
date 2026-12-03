@@ -219,7 +219,7 @@ const RUN_FONT_FIELDS: Readonly<
 };
 
 export const DOCX_CANDIDATE_WRITE_PROPERTIES = [
-  ...Object.keys(PARAGRAPH_POINT_FIELDS), "paragraph.alignment", ...Object.keys(RUN_FONT_FIELDS),
+  ...Object.keys(PARAGRAPH_POINT_FIELDS), "paragraph.indent.hanging", "paragraph.alignment", ...Object.keys(RUN_FONT_FIELDS),
 ];
 
 function stableKey(value: unknown): string {
@@ -294,8 +294,14 @@ function mapFinding(
 ):
   | { ok: true; application: PlannedApplication }
   | { ok: false; reason: DocxFormatUnresolvedReason; detail: string } {
-  const property = finding.property_path;
-  const expected = finding.expected;
+  const { property_path: property, role, observed, expected } = finding;
+  if (
+    property === "paragraph.indent.hanging" && role === "reference" &&
+    isFiniteNumber(observed) && observed > 0 && isFiniteNumber(expected) && expected > 0
+  ) {
+    // The paragraph writer converts a negative first-line offset to w:hanging.
+    return { ok: true, application: { scope: "paragraph", fields: [["firstLineIndent", -expected]] } };
+  }
   const pointField = PARAGRAPH_POINT_FIELDS[property];
   if (pointField) {
     return isFiniteNumber(expected)

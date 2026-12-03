@@ -65,6 +65,9 @@ import { isDocxAlternateContent } from "./docx-markup-compatibility";
 import { readDocxMathPayload } from "./docx-math";
 import { readDocxEquationSource, equationOfAtom, writeDocxEquation, type DocxEquationWriteRequest } from "./docx-equations";
 import type { CompiledDocxEquation } from "./docx-equation-conversion";
+import { bibliographyEditRefusal, bibliographyOverlaps, guardDocxBibliography, readDocxStoryFields } from "./docx-story-fields";
+
+export type DocxSnapshot = ReturnType<DocxEditorInstance["captureSnapshot"]>;
 
 export interface DocxParagraph {
   readonly handle: AutomationHandle<"paragraph">;
@@ -395,7 +398,10 @@ function canonicalParagraph(
   const part = session.part();
   const node = findParagraph(part.root, nodeId);
   if (node?.kind !== "paragraph") return null;
-  return inspectDocxParagraph(node);
+  const inspection = inspectDocxParagraph(node);
+  return readDocxStoryFields(part.root).bibliographyRanges.has(node.id)
+    ? { ...inspection, supported: false }
+    : inspection;
 }
 
 export function inspectDocxParagraph(
@@ -1155,13 +1161,14 @@ function liveSemantics(
     modelText: read.modelText,
     displayText: projectedDisplay,
     atoms: allAtoms,
-    editableRanges: editableRanges(node, segments),
+    editableRanges: editableRanges(node, segments, readDocxStoryFields(tree.part().root).bibliographyRanges.get(node.id)),
   };
 }
 
 function editableRanges(
   paragraph: OoxmlParagraphNode,
   segments: ReturnType<typeof segmentsOf>,
+  bibliography?: readonly DocxModelRange[],
 ): readonly DocxModelRange[] {
   const index = paragraphOffsetIndex(paragraph);
   const protectedRanges: DocxModelRange[] = [];
@@ -1201,6 +1208,7 @@ function editableRanges(
     if (segment.node.kind !== "textValue" || segment.end <= segment.start)
       continue;
     if (
+      bibliographyOverlaps(bibliography, segment.start, segment.end) ||
       protectedRanges.some((protectedRange) =>
         rangesOverlap(range(segment.start, segment.end), protectedRange),
       )
@@ -1531,8 +1539,11 @@ function replaceParagraphRange(
   const nodeId = semantics.paraId
     ? tree.nodeIdOf(semantics.paraId)
     : null;
-  const node = nodeId ? findParagraph(tree.part().root, nodeId) : null;
+  const root = tree.part().root;
+  const node = nodeId ? findParagraph(root, nodeId) : null;
   if (!node) return staleTarget(host.revision());
+  if (bibliographyOverlaps(readDocxStoryFields(root).bibliographyRanges.get(node.id), modelRange.start, modelRange.end))
+    return { ok: false, code: "atomic-overlap", message: bibliographyEditRefusal, revision: semantics.revision, changed: false };
   const failure = safeRangeFailure(node, modelRange);
   if (failure)
     return rangeFailure(
@@ -2588,14 +2599,20 @@ export function openDocxFormatSession(bytes: Uint8Array) {
       save: () => tree.save(),
     },
   });
-  const formatSession: Pick<DocxSession, "revision" | "listParagraphs" | "formatBatch" | "dispose"> = session;
+  const formatSession: Pick<DocxSession, "revision" | "listParagraphs" | "formatBatch" | "dispose" |
+    "readParagraph" | "replaceParagraphRange" | "captureTarget" | "applySuggestion"> = session;
   return { tree, session: formatSession };
 }
 
 export function createDocxSession(editor: DocxEditorInstance): DocxSession {
   const { host, session } = bindDocxFormatSession(editor);
+  const releaseBibliographyGuard = editor.surface && guardDocxBibliography(editor.surface.session);
   return {
     ...session,
+    dispose() {
+      releaseBibliographyGuard?.();
+      session.dispose();
+    },
     isEditing: () => editor.surface?.editingMode() === "edit",
     subscribeEditingMode(listener) {
       let mode = editor.getEditingMode();

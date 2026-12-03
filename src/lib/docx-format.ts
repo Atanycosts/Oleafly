@@ -8,6 +8,7 @@ import {
   isValidStyleId,
   parseSectionProperties,
   paragraphBreaksBefore,
+  parseRefInstruction,
   readTableStructure,
   resolveParagraphLayoutInputs,
   resolveRunStyle,
@@ -20,20 +21,27 @@ import {
 } from "@docx-editor.dev/core/layout";
 import {
   openHeadlessDocument,
+  bookmarkNameKey,
+  listBookmarks,
   paraIdOf,
+  paragraphOffsetIndex,
   readOoxmlPart,
   relationshipsOf,
   resolveContentTypeOf,
   resolveRelationship,
+  type BookmarkRecord,
   type OoxmlElement,
   type OoxmlNode,
   type OoxmlProperty,
 } from "@docx-editor.dev/core/store";
 import corePackage from "@docx-editor.dev/core/package.json";
 import type { DocxNodeAddress } from "@oleafly/ai-tools";
+import { directFormatEvidence, numberingBindingEvidence } from "./docx-format-evidence";
 import { missingAlternateContentBranch, projectDocxMarkupCompatibility } from "./docx-markup-compatibility";
+import { readDocxStoryFields, readPlainBookmarkText } from "./docx-story-fields";
 import type {
   DocxEmbeddedReadGap,
+  DocxExportField,
   DocxFormatFacts,
   DocxFormatJson,
   DocxFormatObject,
@@ -53,7 +61,7 @@ export type * from "./docx-format-types";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OFFICE = "urn:schemas-microsoft-com:office:office";
 const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const METHOD_VERSION = "docx-core-format-snapshot-1.3.0";
+const METHOD_VERSION = "docx-core-format-snapshot-1.4.0";
 const NODE_ADDRESS_VERSION = "xml-element-path-1";
 const STORY_NAMES = new Set(["document", "hdr", "ftr", "footnote", "endnote"]);
 const STRUCTURAL_NAMES = new Set(["tbl", "tr", "tc", "sectPr", "drawing", "pict", "object", "sdt", "txbxContent", "footnotes", "endnotes", "comment"]);
@@ -104,6 +112,13 @@ function effectiveParagraphFlags(props: readonly OoxmlProperty[]): DocxFormatPro
     pageBreakBefore: paragraphBreaksBefore(props),
     framePresent: props.some((prop) => prop.localName === "framePr"),
   };
+}
+
+function paragraphEvidenceValues(layout: ParagraphLayoutInputs): DocxFormatProperties {
+  const { alignment, spacing, lineSpacing, indent, outlineLevel, contextualSpacing, borders, shading, tabStops } = layout;
+  const { framePresent, ...flow } = effectiveParagraphFlags(layout.props);
+  return record({ paragraph: { alignment, spacing, lineSpacing, indent, outlineLevel, contextualSpacing, borders, shading, tabStops,
+    ...flow, frame: { present: framePresent, ...effectiveFrame(layout.props) } } });
 }
 
 function effectiveFrame(props: readonly OoxmlProperty[]): DocxFormatProperties | null {
@@ -673,6 +688,9 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
     object_id: idOf(part, node), ...locatorOf(part, node, nodePaths.get(`${part}\0${node.id}`)!),
   });
   const objects: DocxFormatObject[] = [];
+  const paragraphsByNode = new Map<string, DocxFormatObject>();
+  const listMarkers = new Map<string, NonNullable<ParagraphLayoutInputs["listItem"]>>();
+  const storyParts: typeof pkg.parts extends ReadonlyMap<string, infer T> ? T[] : never = [];
   const embeddedGaps: DocxEmbeddedReadGap[] = [];
   const unsupported: DocxFormatSnapshotV1["unsupported"] = [];
   const noteUnsupported = (code: string, detail: string, objectId: string) => {
@@ -703,6 +721,8 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
   const table = buildStyleCascadeTable(styleRoot, view.documentThemeFonts(), projectRoot(view.settingsRoot()));
   const numbering = buildNumberingIndex(projectRoot(view.numberingRoot()));
   const stylesName = rawStyleRoot ? partByRoot.get(rawStyleRoot)! : "/word/styles.xml";
+  const paragraphStyleByPropertiesId = new Map([...table.styles.values()].flatMap((style) =>
+    style.paragraphPropertiesNode ? [[style.paragraphPropertiesNode.id, style.styleId] as const] : []));
   const styleSnapshots = styleDefinitions(table, styleRoot, stylesName, sourceOf,
     (node) => record(nodesById.get(`${stylesName}\0${node.id}`)));
   const rawMainDocumentPart = view.part();
@@ -775,6 +795,7 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
     const rootIsStory = rawPart.root.namespaceUri === W && ["document", "hdr", "ftr", "footnotes", "endnotes", "comments"].includes(rawPart.root.localName);
     if (!rootIsStory) continue;
     const part = { ...rawPart, root: project(partName, rawPart.root) };
+    storyParts.push(part);
     const blocks = storyBlocks(part);
     const listItems = resolveStoryListItems(blocks, numbering, table);
     const cellContexts = new Map<string, {
@@ -828,19 +849,52 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
       if (node.namespaceUri === W && node.localName === "p" && context.storyContent) {
         const pPr = child(node, "pPr");
         const cascade = cascadeParagraphFormatting(table, pPr, context.cellStyle);
-        const layout = resolveParagraphLayoutInputs(node, context.width, table, listItems.get(node.id), context.cellStyle, context.inCell, section.gridLinePitchTwips === undefined ? undefined : section.gridLinePitchTwips / 20);
+        const gridPitch = section.gridLinePitchTwips === undefined ? undefined : section.gridLinePitchTwips / 20;
+        const layoutFor = (paragraph: OoxmlElement, item: ParagraphLayoutInputs["listItem"]) =>
+          resolveParagraphLayoutInputs(paragraph, context.width, table, item, context.cellStyle, context.inCell, gridPitch);
+        const layout = layoutFor(node, listItems.get(node.id));
         const text = textOf(node);
         const role = roleFor(table, cascade.styleId, layout, text, context.story);
         object = makeObject(partName, node, "paragraph", role.role);
         object.role_basis = role.basis;
         object.text = text;
+        paragraphsByNode.set(`${partName}\0${node.id}`, object);
+        if (layout.listItem) listMarkers.set(`${partName}\0${node.id}`, layout.listItem);
         if (cascade.styleId) object.style_id = cascade.styleId;
+        const paragraphMark = (resolved: typeof cascade) => record({
+          paragraph_mark: resolveRunStyle(resolved.markRunProperties, table.themeFonts),
+        });
+        const mark = paragraphMark(cascade);
         object.properties = record({
           paragraph: { ...layout, ...effectiveParagraphFlags(layout.props), frame: effectiveFrame(layout.props) },
-          paragraph_mark: resolveRunStyle(cascade.markRunProperties, table.themeFonts),
+          ...mark,
           script_usage: scriptUsage(text),
         });
-        object.evidence = record({ style_chain: styleChain(table, cascade.styleId), doc_defaults: true, theme: table.themeFonts, in_table_cell: context.inCell, top_level_body: partName === pkg.mainDocumentPart && bodyBlockIds.has(node.id), container_width_pt: context.width });
+        const direct = pPr && directFormatEvidence(pPr, paragraphEvidenceValues(layout), (filtered, removed) => {
+          const paragraph = { ...node, children: node.children.map((entry) => entry === pPr ? filtered : entry) } as OoxmlElement;
+          // List indents already include direct indentation and direction. Recompute just that
+          // paragraph's list geometry when either input is removed. Its counter is not read here.
+          const listItem = layout.listItem && (removed.has("ind") || removed.has("bidi"))
+            ? resolveStoryListItems([paragraph], numbering, table).get(paragraph.id)
+            : layout.listItem;
+          return paragraphEvidenceValues(layoutFor(paragraph, listItem));
+        }, (item) => sourceOf(partName, item));
+        const markProperties = pPr && child(pPr, "rPr");
+        const directMark = pPr && directFormatEvidence(markProperties, mark, (filtered) => {
+          const paragraphProperties = { ...pPr, children: pPr.children.map((entry) => entry === markProperties ? filtered : entry) } as OoxmlElement;
+          return paragraphMark(cascadeParagraphFormatting(table, paragraphProperties, context.cellStyle));
+        }, (item) => sourceOf(partName, item));
+        const binding = layout.listItem && numberingBindingEvidence(layout.listItem,
+          (context.cellStyle ? cascadeParagraphFormatting(table, pPr) : cascade).paragraphPropertyNodes,
+          (tier, item) => {
+            if (tier === pPr) return { kind: "direct", ...sourceOf(partName, item) };
+            const styleId = paragraphStyleByPropertiesId.get(tier.id);
+            return { kind: styleId ? "paragraph_style" : "document_defaults", style_id: styleId, ...sourceOf(stylesName, item) };
+          });
+        object.evidence = record({ style_chain: styleChain(table, cascade.styleId), doc_defaults: true, theme: table.themeFonts,
+          in_table_cell: context.inCell, top_level_body: partName === pkg.mainDocumentPart && bodyBlockIds.has(node.id),
+          container_width_pt: context.width, direct_formatting: direct || directMark ? { ...direct, ...directMark } : undefined,
+          numbering_binding: binding });
         const source = nodesById.get(`${partName}\0${node.id}`)!;
         const paraId = node.kind === "paragraph" ? paraIdOf(node) : null;
         if (paraId && paragraphNodesByParaId.get(`${partName}\0${paraId}`) === source && !branchDependentParagraphs.has(source)) {
@@ -856,8 +910,12 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
         object.text = textOf(node);
         const characterStyle = attr(rPr && child(rPr, "rStyle"), "val") ?? table.defaultCharacterStyleId;
         if (characterStyle) object.style_id = characterStyle;
-        object.properties = record({ run: resolveRunStyle(runProperties, table.themeFonts), run_properties: runProperties, script_usage: scriptUsage(object.text) });
-        object.evidence = record({ paragraph_object_id: context.paragraph.object.object_id, character_style_chain: styleChain(table, characterStyle), paragraph_style_id: context.paragraph.layout.styleId });
+        const run = resolveRunStyle(runProperties, table.themeFonts);
+        object.properties = record({ run, run_properties: runProperties, script_usage: scriptUsage(object.text) });
+        const direct = rPr && directFormatEvidence(rPr, record({ run }), (filtered) => record({
+          run: resolveRunStyle(cascadeRunProperties(inherited, properties(filtered), table), table.themeFonts),
+        }), (item) => sourceOf(partName, item));
+        object.evidence = record({ paragraph_object_id: context.paragraph.object.object_id, character_style_chain: styleChain(table, characterStyle), paragraph_style_id: context.paragraph.layout.styleId, direct_formatting: direct });
       } else if (node.namespaceUri === W && node.localName === "tbl" && context.storyContent) {
         object = makeObject(partName, node, "table", "table");
         object.role_basis = [{ source: "context", value: "w:tbl", certainty: "explicit" }];
@@ -997,5 +1055,64 @@ export async function openDocxFormatFacts(sourceBytes: Uint8Array): Promise<Docx
     const limit = Math.max(1, Math.min(1000, Math.trunc(request.limit ?? 100)));
     return { ...bound, kind: "nodes", nodes: matches.slice(offset, offset + limit).map(({ node, ...locator }) => ({ ...locator, path: [...locator.path], node: record(node) })), total: matches.length, next_offset: offset + limit < matches.length ? offset + limit : null };
   };
-  return { snapshot, documentPart: rawMainDocumentPart, stylesRoot: styleRoot, query, addressableParagraphIds, embeddedGaps };
+  let exportedFields: DocxExportField[] | undefined;
+  const storyFields = () => {
+    if (exportedFields) return exportedFields;
+    const bookmarks = new Map<string, { status: "present" | "ambiguous"; part: string; bookmark: BookmarkRecord }>();
+    for (const part of storyParts) {
+      for (const bookmark of listBookmarks(part)) {
+        const key = bookmarkNameKey(bookmark.name);
+        bookmarks.set(key, {
+          status: bookmarks.has(key) || bookmark.copies > 1 ? "ambiguous" : "present",
+          part: part.name,
+          bookmark,
+        });
+      }
+    }
+    exportedFields = storyParts.flatMap((part) => readDocxStoryFields(part.root).fields.map((field): DocxExportField => {
+      const owner = field.firstParagraph;
+      const fieldAddress = sourceOf(part.name, field.begin);
+      const span = owner && field.paragraphCount === 1 ? paragraphOffsetIndex(owner).spanOf(field.begin) : null;
+      const reference = /^\s*(REF|PAGEREF|NOTEREF)\s+(?:"([^"]+)"|([^\s"\\]+))/i.exec(field.instruction);
+      const target = reference?.[2] ?? reference?.[3];
+      let bookmark: DocxExportField["bookmark"];
+      if (target && target.length <= 256) {
+        const link = bookmarks.get(bookmarkNameKey(target));
+        if (!link || link.status === "ambiguous") bookmark = { name: target, status: link?.status ?? "missing" };
+        else {
+          const targetKey = `${link.part}\0${link.bookmark.start.paragraphId}`;
+          const paragraph = paragraphsByNode.get(targetKey);
+          const item = listMarkers.get(targetKey);
+          const ref = reference?.[1].toUpperCase() === "REF" ? parseRefInstruction(field.instruction) : null;
+          const sameParagraph = link.bookmark.start.paragraphId === link.bookmark.end.paragraphId;
+          const supportedMarker = sameParagraph && ref?.numberSwitch && item?.numFmt === "decimal" && item.ilvl === 0 &&
+            /^(?:\[\d+\]|\d+\.?)$/.test(item.markerText);
+          const ownerKey = owner && `${part.name}\0${owner.id}`;
+          const rawOwner = ownerKey ? nodesById.get(ownerKey) : undefined;
+          const expectedText = field.plainTextCache && ref?.bookmark === target &&
+            reference?.[0] === field.instruction && rawOwner && !branchDependentParagraphs.has(rawOwner)
+            ? readPlainBookmarkText(nodesById.get(targetKey), link.bookmark) : undefined;
+          bookmark = {
+            name: target,
+            status: "present",
+            ...(paragraph ? { paragraph: {
+              object_id: paragraph.object_id, part: paragraph.part, path: paragraph.path, node_address: paragraph.node_address,
+            } } : {}),
+            ...(supportedMarker ? { expected_number: item.markerText.replace(/\.$/, "") } : {}),
+            ...(expectedText !== undefined ? { expected_text: expectedText } : {}),
+          };
+        }
+      }
+      return {
+        part: fieldAddress.part, path: fieldAddress.path, node_address: fieldAddress.node_address,
+        ...(owner ? { paragraph_object_id: idOf(part.name, owner) } : {}),
+        ...(span && span.start < span.end ? { model_offset: span.start } : {}),
+        ...(field.end ? { end: sourceOf(part.name, field.end) } : {}),
+        paragraph_count: field.paragraphCount, simple: field.simple, instruction: field.instruction,
+        cached_result: field.cachedResult, bookmark,
+      };
+    }));
+    return exportedFields;
+  };
+  return { snapshot, documentPart: rawMainDocumentPart, stylesRoot: styleRoot, query, addressableParagraphIds, embeddedGaps, storyFields };
 }

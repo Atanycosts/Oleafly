@@ -55,19 +55,31 @@ async function installBrowserBridge(
   });
   await page.addInitScript(() => {
     let callback = 0;
+    const listeners = new Map<number, string>();
     const recoveries = new Map<string, any>();
     const control = { finish: null as (() => void) | null, canceled: 0, prefix: "Suggested paragraph", selection: " is complete." };
     Object.assign(window, {
       __docxTest: control,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: {
+        unregisterListener(event: string, id: number) {
+          if (listeners.get(id) !== event) throw new Error(`Unknown event listener for ${event}.`);
+          listeners.delete(id);
+        },
+      },
       __TAURI_INTERNALS__: {
         transformCallback: () => ++callback,
         unregisterCallback: () => {},
         invoke: async (command: string, args: any = {}) => {
+          if (command === "plugin:event|listen") {
+            listeners.set(args.handler, args.event);
+            return args.handler;
+          }
+          if (command === "plugin:event|unlisten") return;
           if (command === "journal_workbench_request") return (window as any).docxWorkbenchRequest(args.path, args.payload ?? undefined);
           if (command === "journal_docx_renderer") return (window as any).docxRenderer();
           if (command === "journal_docx_render") return (window as any).docxWorkbenchRequest("/api/render-baseline", {
             project_id: args.projectId, baseline_id: args.baselineId,
-            libreoffice_executable: args.executable,
+            libreoffice_executable: args.executable, force: args.force,
             reason: "Refresh the PDF preview of this saved DOCX working-copy version.",
           });
           if (command === "journal_docx_pdf") return Array.from(await (window as any).docxWorkbenchBytes(
@@ -287,6 +299,11 @@ test("DOCX live working copy preserves intervention, undo and exact saved checks
     await expect.poll(async () => (await readLive(page)).paragraphs[1].text).toBe("Agent updated this paragraph after the user's edit.");
     await expect(page.getByTestId("docx-check")).toHaveAttribute("data-check-state", "earlier");
     await expect(page.getByTestId("docx-check")).toContainText(DOCX_TEXT.check);
+    await page.getByTestId("docx-check").click();
+    await expect(workspace.getByRole("alert").filter({ hasText: DOCX_TEXT.checkSaveFirst })).toBeVisible();
+    expect((await readLive(page)).document).toMatchObject({ baselineId: project.baseline_id, dirty: true });
+    await page.getByTestId("docx-save").click();
+    await expect(page.getByTestId("docx-save-state")).toHaveText(DOCX_TEXT.saved);
     await page.getByTestId("docx-check").click();
     await expect(page.getByTestId("docx-check-results")).toHaveAttribute("data-state", "current");
     await expect(page.getByTestId("docx-workspace")).toBeVisible();

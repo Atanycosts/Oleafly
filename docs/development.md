@@ -285,17 +285,18 @@ for Latin faces and labeling other substitutions as similar, not equivalent.
 The working editor keeps exact faces first. Preview mappings are never written
 to DOCX or added to the renderer's exact-face cache. The checker keeps its
 existing comparison rules. Oleafly passes the application font-cache roots to Workbench,
-which copies current TTF/OTF bytes into each conversion's private `profile/user/fonts` directory.
+which stages the faces selected for the saved DOCX in a private `profile/user/fonts` directory.
 Native exact face resolution also retains those original bytes and metadata in
 `assets/resolved-fonts`, including system-only Latin fonts. Rendering waits for editor
-initialization and settled font resolution before snapshotting those caches. Multiple
-versions of the same face still require inspecting the actual PDF font evidence.
-An exact-font refresh can regenerate the saved PDF when that panel is enabled;
-changing a working preview mapping does not invalidate the saved render. Explicit PDF refresh forces conversion,
-while an ordinary reopen recovers the latest compatible retained render. Native download/font/round-trip acceptance uses the isolated runner
-in [E2E](../e2e/README.md#native-docx-fonts-and-layout). Do not install substitute fonts
-as an acceptance prerequisite. Existing Noto installations remain valid when that exact
-family is requested.
+initialization and settled font resolution before snapshotting those caches.
+Workbench resolves the render profile for each preview and PDF export. It reuses
+a PDF when the exact saved baseline and profile match. The profile covers the
+stable LibreOffice build, the executable or adjacent native program, conversion
+method and style settings, and the application faces staged for that document.
+Use **Regenerate PDF preview** to render again after changing a system font.
+Older manifests remain readable by exact ID. The isolated
+[native acceptance runner](../e2e/README.md#native-docx-fonts-and-layout)
+checks download, font selection, and package round trips with exact faces.
 The exact Microsoft SimSun, SimHei and KaiTi sources in Settings reuse the Fontist-pinned Office for Mac
 15.11.1 package. DengXian uses Microsoft's standalone East Asian package. Package extraction
 requires `7zz` or `7z` and `tar`; on this Mac use `brew install sevenzip` and the existing tar.
@@ -306,20 +307,18 @@ For optional static PDF inspection use Homebrew Poppler (`brew install poppler`)
 Downloaded archives and extracted faces are SHA-256 checked; package fonts also verify actual
 family, PostScript name, weight, style and recorded version. This verifies the catalog source,
 without adding a version requirement to a journal rule that only names a family. Source receipts
-retain actual versions/hashes; the font UI presents names, versions and provenance. The render record distinguishes supplied cache bytes
-from actual PDF font names; same-family versions selected by system and LibreOffice may differ.
+retain actual versions/hashes; the font UI presents names, versions and provenance. The render
+record identifies the scoped faces staged for the document without enumerating PDF font names.
 DOCX work maintains new UI keys in the Chinese and English catalogs. See the
 [desktop Word acceptance](agent/status.md#桌面-word-改稿到导出2026-12-01)
 for the verified macOS workflow and platform coverage.
 
-Saved DOCX PDF previews and exports use a locally installed LibreOffice executable. The native bridge checks
-`OLEAFLY_LIBREOFFICE`, the configured `soffice` locator, and standard macOS/Windows install
-locations; the sidebar also accepts an explicit executable path. Workbench reads only the retained
-baseline, creates a private temporary LibreOffice profile below its own library, checks the PDF
-signature and page count with its installed PDF reader, and records renderer identity with the
-derived bundle. This preview does not need the separate Poppler inspector used for historical
-evidence. A missing or non-LibreOffice executable fails the render. WPS remains an optional
-external editor/render source and is not required for the embedded flow.
+Saved DOCX PDF previews and exports use an installed stable LibreOffice. The native bridge checks
+`OLEAFLY_LIBREOFFICE` first, then standard macOS and Windows installations before searching for
+`soffice`. Use the installed executable as the override. Workbench reuses a derived PDF only
+when the saved baseline and render profile match. Fresh renders use a private profile and record
+the produced PDF, page count and supported actionable layout findings. See the
+[render contract](../services/research-workbench/contracts/s1/render-bundle.json).
 
 DOCX recovery checkpoints live in the selected application's private data directory.
 Startup lists available copies without starting Workbench or loading the editor. Explicit

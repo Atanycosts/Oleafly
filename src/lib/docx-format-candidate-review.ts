@@ -1,16 +1,33 @@
-import type { DocxNodeAddress } from "@oleafly/ai-tools";
-import type { DocxFindingGroup, DocxFindingLocation, DocxFindingReview, DocxFindingVerdict } from "@/lib/docx-finding-review";
+import type { DocxFindingReview } from "@/lib/docx-finding-review";
 import { fetchDocxFindingGroups } from "@/lib/docx-finding-review";
 import type { CandidateReviewItem } from "@/lib/docx-format-candidate-flow";
 import { docxContentSha256 } from "@/lib/docx-recovery";
+import type { PdfPublicationReview } from "@/lib/docx-publication-review";
+import type { DocxRenderFinding } from "@/lib/docx-render";
 import { loadDocxSource } from "@/lib/docx-workbench";
-import { journalQuery, journalRequest, type JournalGap, type JournalWorld } from "@/lib/journal-workbench";
+import { journalQuery, journalRequest, type JournalWorld } from "@/lib/journal-workbench";
 
 type RetainedReviewItem = Omit<CandidateReviewItem, "paraId" | "templateLocation" | "templateObjectId"> & {
   para_id?: string;
   template_location?: string;
   template_object_id?: string;
 };
+
+type DocxCandidateLayoutIssue = "renderer_unavailable" | "render_failed" | "repair_not_applied";
+
+export interface DocxCandidateLayoutRecord {
+  candidate_render_bundle_id?: string;
+  repair_base?: { baseline_id: string; bundle_id: string };
+  issue?: DocxCandidateLayoutIssue;
+}
+
+export interface DocxCandidateLayoutView {
+  candidate?: {
+    findings: (DocxRenderFinding & { para_id?: string })[];
+    publication_review?: PdfPublicationReview;
+  };
+  issue?: DocxCandidateLayoutIssue;
+}
 
 export interface DocxCandidateReviewRecord {
   candidate_project_id: string;
@@ -29,53 +46,8 @@ export interface DocxCandidateReviewRecord {
   original_source_sha256: string | null;
   confirmed_items: RetainedReviewItem[];
   unconfirmed_items: RetainedReviewItem[];
+  layout?: DocxCandidateLayoutRecord;
 }
-
-type CandidateSummaryCollection = "confirmed" | "unconfirmed" | "remaining";
-type UnresolvedVerdict = Exclude<DocxFindingVerdict, "observed_match">;
-
-interface CandidateRemainingGroup extends DocxFindingGroup {
-  examples: Partial<Record<UnresolvedVerdict, {
-    case_id: string;
-    object_id: string;
-    part: string;
-    property_path: string;
-    observed: unknown;
-    expected: unknown;
-    template_object_ids: string[];
-    node_address?: DocxNodeAddress;
-    reason?: string;
-    location: Omit<DocxFindingLocation, "counts">;
-  }>>;
-}
-
-export interface DocxCandidateSummary extends Omit<DocxCandidateReviewRecord, "confirmed_items" | "unconfirmed_items"> {
-  target_project_id: string;
-  status: "ready" | "conflict";
-  reason?: "target_baseline_changed" | "target_binding_changed" | "candidate_baseline_changed" | "candidate_binding_changed";
-  template: Pick<JournalWorld, "version_id" | "version_ordinal" | "journal_id" | "journal_name" | "scope">
-    & Pick<NonNullable<JournalWorld["template"]>, "source_id" | "normalized_source_id" | "snapshot_source_id" | "source_sha256" | "original_sha256">
-    & { name: string; authority: "user_designated_template" };
-  checker_version: string;
-  counts: Record<CandidateSummaryCollection | UnresolvedVerdict, number>;
-  source_coverage_gaps: (JournalGap & { source_id: string | null })[];
-  candidate_reader_gaps: { code: string; detail: string; object_count: number; example_object_id: string | null }[];
-}
-
-type CandidateSummaryPage = { total: number; next_offset: number | null } & (
-  | { collection: "confirmed" | "unconfirmed"; items: RetainedReviewItem[] }
-  | { collection: "remaining"; items: CandidateRemainingGroup[] }
-);
-
-type CandidateSummaryQuery = { checkId?: string } & (
-  | { collection?: never; offset?: never; limit?: never }
-  | { collection: CandidateSummaryCollection; offset?: number; limit?: number }
-);
-
-export type DocxCandidateSummaryResponse = { schema_version: 1 } & (
-  | { summary: null; page?: never }
-  | { summary: DocxCandidateSummary; page?: CandidateSummaryPage }
-);
 
 export interface DocxCandidateReviewView {
   filename: string;
@@ -85,24 +57,15 @@ export interface DocxCandidateReviewView {
   changes: CandidateReviewItem[];
   unconfirmedChanges: CandidateReviewItem[];
   findingReview: DocxFindingReview;
+  layout?: DocxCandidateLayoutView;
 }
 
-type RetainedCandidate = { review: DocxCandidateReviewRecord; status: "ready" | "conflict" };
+type RetainedCandidate = { review: DocxCandidateReviewRecord; status: "ready" | "conflict"; layout?: DocxCandidateLayoutView };
 
 export function readCandidateReview(projectId: string) {
   return journalRequest<RetainedCandidate | { review: null }>(
     journalQuery("/api/template-candidate-review", { project_id: projectId }),
   );
-}
-
-export function readCandidateSummary(projectId: string, { checkId, collection, offset, limit }: CandidateSummaryQuery = {}) {
-  return journalRequest<DocxCandidateSummaryResponse>(journalQuery("/api/template-candidate-summary", {
-    project_id: projectId,
-    ...(checkId === undefined ? {} : { check_id: checkId }),
-    ...(collection === undefined ? {} : { collection }),
-    ...(offset === undefined ? {} : { offset: String(offset) }),
-    ...(limit === undefined ? {} : { limit: String(limit) }),
-  }));
 }
 
 export function saveCandidateReview(projectId: string, expectedCheckId: string | null, review: DocxCandidateReviewRecord) {

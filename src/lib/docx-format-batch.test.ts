@@ -123,6 +123,57 @@ function mountPackage(
   };
 }
 
+it("keeps a generated bibliography intact when typing, pasting, or joining paragraphs on the mounted surface", () => {
+  const marker = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const f = mounted(`<w:p>${run("Before ")}${marker("begin")}<w:r><w:instrText>ADDIN EN.REFLIST</w:instrText></w:r>` +
+    `${marker("separate")}${run("First entry")}</w:p>` +
+    `<w:p>${run("Second entry")}</w:p><w:p>${run("Last entry")}${marker("end")}${run(" after")}</w:p>` +
+    `<w:p>${run("Body text")}</w:p>`);
+  try {
+    const revision = f.session.revision();
+    const before = f.surface.save();
+    const [first, middle, last] = f.paragraphs;
+    const [firstId, middleId, lastId, bodyId] = f.surface.session.paragraphIds();
+    const select = (paragraphId: string, start: number, end = start) => f.surface.setSelection({
+      anchor: { paragraphId, offset: start }, head: { paragraphId, offset: end },
+    });
+    expect(f.session.readParagraph(first.handle).editableRanges).toEqual([{ start: 0, end: 7 }]);
+    expect(f.session.readParagraph(middle.handle).editableRanges).toEqual([]);
+    expect(f.session.readParagraph(last.handle).editableRanges).toEqual([{ start: 10, end: 16 }]);
+    expect(f.session.replaceParagraphRange({ paragraphRef: middle.handle.ref, expectedRevision: revision,
+      modelRange: { start: 0, end: 6 }, expectedText: "Second", text: "Other" }))
+      .toMatchObject({ ok: false, code: "atomic-overlap", changed: false });
+
+    select(middleId, 0, 6);
+    f.surface.type("Other");
+    f.surface.insertPlainText("Other\nThird");
+    select(bodyId, 0, 4);
+    const copy = f.surface.copyFlavours();
+    select(middleId, 0, 6);
+    f.surface.pasteRich(copy.text, copy.html ?? null);
+    select(firstId, 7);
+    f.surface.type("At the start");
+    select(lastId, 10);
+    f.surface.type("At the end");
+    select(middleId, 0);
+    f.surface.deleteBackward();
+    select(bodyId, 0);
+    f.surface.deleteBackward();
+    expect(f.session.revision()).toBe(revision);
+    expect(f.surface.save()).toEqual(before);
+
+    select(firstId, 2);
+    f.surface.type("X");
+    expect(f.session.readParagraph(first.handle).modelText).toBe("BeXfore First entry");
+    expect(f.session.formatParagraph?.(middle.handle, f.session.revision(), { paragraph: { keepLines: true } }))
+      .toMatchObject({ ok: true, changed: true });
+    expect(f.xml()).toContain("Second entry");
+  } finally {
+    f.dispose();
+  }
+});
+
 it("changes only a model span after field and math atoms and undoes the entire group once", () => {
   const f = mounted();
   try {
@@ -662,13 +713,20 @@ it("refuses style imports through viewing and suggesting modes without modifying
   }
 });
 
-it("resolves an imported conflicting style ID to its name before applying and independently undoing it", async () => {
-  const body = "<w:p><w:r><w:t>Apply imported title</w:t></w:r></w:p>";
+it.each([false, true])("applies and undoes an imported conflicting style with numbering=%s", async (numbered) => {
+  const body = '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/><w:rPr><w:sz w:val="22"/></w:rPr></w:pPr>' +
+    '<w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Apply</w:t></w:r><w:r><w:t xml:space="preserve"> imported title</w:t></w:r></w:p>';
   const targetStyle =
     '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Journal display title"/><w:rPr><w:color w:val="FF0000"/></w:rPr></w:style>';
   const sourceStyles =
-    '<w:style w:type="paragraph" w:styleId="TemplateBase"><w:name w:val="Template base"/><w:rPr><w:sz w:val="32"/><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Journal display title"/><w:basedOn w:val="TemplateBase"/><w:pPr><w:keepNext/><w:jc w:val="center"/></w:pPr></w:style>';
-  const source = mounted(body, "edit", sourceStyles);
+    '<w:style w:type="paragraph" w:styleId="TemplateBase"><w:name w:val="Template base"/><w:rPr><w:sz w:val="32"/><w:b/></w:rPr></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Journal display title"/><w:basedOn w:val="TemplateBase"/><w:pPr><w:keepNext/>' +
+    (numbered ? '<w:numPr><w:numId w:val="3"/></w:numPr>' : "") +
+    '<w:spacing w:line="480" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr></w:style>';
+  const numbering = '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+    '<w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num></w:numbering>';
+  const source = mounted(body, "edit", sourceStyles, "", numbered ? numbering : "");
   const target = mounted(body, "edit", targetStyle);
   try {
     const original = target.surface.save();
@@ -688,7 +746,7 @@ it("resolves an imported conflicting style ID to its name before applying and in
     const afterImport = target.surface.save();
     const read = createDocxFormatReader({
       session: target.session,
-      exportBytes: async () => target.surface.save(),
+      captureSnapshot: () => ({ revision: target.session.revision(), bytes: Promise.resolve(new Uint8Array(target.surface.save()).buffer) }),
       document: () => ({
         sessionId: "style-test",
         baselineId: "baseline",
@@ -723,17 +781,34 @@ it("resolves an imported conflicting style ID to its name before applying and in
       mappedId,
     );
     expect(xml.getElementsByTagName("w:b")).toHaveLength(0);
-    expect(xml.getElementsByTagName("w:sz")).toHaveLength(0);
+    expect(xml.getElementsByTagName("w:numPr")).toHaveLength(0);
+    expect([...xml.getElementsByTagName("w:sz")].map((node) => node.getAttribute("w:val"))).toEqual(["22", "24"]);
     const facts = await openDocxFormatFacts(saved);
-    expect(
-      facts.snapshot.objects.find((object) => object.kind === "paragraph"),
-    ).toMatchObject({
+    const savedParagraph = facts.snapshot.objects.find((object) => object.kind === "paragraph");
+    expect(savedParagraph).toMatchObject({
       style_id: mappedId,
-      properties: { paragraph: { alignment: "center", keepNext: true } },
+      properties: { paragraph: { alignment: "center", keepNext: true, lineSpacing: { rule: "exact", value: 18 } },
+        paragraph_mark: { fontSizePt: 11 } },
+      evidence: {
+        direct_formatting: {
+          "paragraph.lineSpacing.value": { effective: 18, inherited: 480, sources: [{ part: "/word/document.xml", element: "w:spacing" }] },
+          "paragraph.lineSpacing.rule": { effective: "exact", inherited: "auto" },
+          "paragraph_mark.fontSizePt": { effective: 11, inherited: 16, sources: [{ part: "/word/document.xml", element: "w:sz" }] },
+        },
+      },
     });
-    expect(
-      facts.snapshot.objects.find((object) => object.kind === "run"),
-    ).toMatchObject({ properties: { run: { bold: true, fontSizePt: 16 } } });
+    if (numbered) {
+      expect(savedParagraph?.evidence.numbering_binding).toMatchObject({ markerText: "I.", sources: {
+        numId: { kind: "paragraph_style", style_id: mappedId, part: "/word/styles.xml" },
+        ilvl: { kind: "default" },
+      } });
+    } else expect(savedParagraph?.evidence).not.toHaveProperty("numbering_binding");
+    expect(facts.snapshot.objects.filter((object) => object.kind === "run")).toMatchObject([
+      { properties: { run: { bold: true, fontSizePt: 12 } }, evidence: { direct_formatting: {
+        "run.fontSizePt": { effective: 12, inherited: 16, sources: [{ part: "/word/document.xml", element: "w:sz" }] },
+      } } },
+      { properties: { run: { bold: true, fontSizePt: 16 } } },
+    ]);
     target.surface.undo();
     expect(target.surface.save()).toEqual(afterImport);
     expect(
@@ -741,10 +816,18 @@ it("resolves an imported conflicting style ID to its name before applying and in
     ).toContain('w:styleId="TitlePasted"');
     expect(target.xml()).not.toContain("w:pStyle");
     target.surface.undo();
-    expect(target.surface.save()).toEqual(original);
-    expect(
-      strFromU8(unzipSync(target.surface.save())["word/styles.xml"]),
-    ).not.toContain('w:styleId="TitlePasted"');
+    const restored = target.surface.save();
+    if (!numbered) expect(restored).toEqual(original);
+    else {
+      // Core keeps list definitions available to Redo after package undo.
+      const restoredParts = unzipSync(restored);
+      const originalParts = unzipSync(original);
+      expect(restoredParts["word/document.xml"]).toEqual(originalParts["word/document.xml"]);
+      expect(restoredParts["word/styles.xml"]).toEqual(originalParts["word/styles.xml"]);
+      target.surface.redo();
+      target.surface.redo();
+      expect(target.surface.save()).toEqual(saved);
+    }
   } finally {
     source.dispose();
     target.dispose();

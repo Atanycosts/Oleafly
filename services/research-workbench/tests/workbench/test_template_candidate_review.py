@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
+from contextlib import closing
 from copy import deepcopy
 from http.client import HTTPConnection
 from pathlib import Path
 
+import pymupdf
 import pytest
 
 from research_file_workbench.common.hashing import sha256_bytes
+from research_file_workbench.docx.report import READER_VERSION
 from research_file_workbench.projects.models import BaselineConflictError
 from research_file_workbench.projects.service import open_project
 from research_file_workbench.projects.store import ProjectStore
@@ -124,6 +128,183 @@ def _http_request(server: WorkbenchHttpServer, method: str, path: str, payload=N
     content = json.loads(response.read())
     connection.close()
     return response.status, content
+
+
+def _register_render(project: ProjectStore, baseline_id: str, **fields: object):
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        content = pdf.tobytes()
+    digest = sha256_bytes(content)
+    artifact_id = f"artifact-version-{digest}"
+    manifest = {
+        "baseline_id": baseline_id,
+        "source_sha256": project.get_baseline(baseline_id)["source_sha256"],
+        "reader_version": READER_VERSION,
+        "version": "s1-render-bundle-1.0.0",
+        "mapping_version": "none",
+        "evidence_kind": "derived_pdf",
+        "page_count": 1,
+        "render_profile_id": "libreoffice-test-profile",
+        "artifacts": [{"role": "pdf", "version_id": artifact_id, "sha256": digest}],
+        **fields,
+    }
+    return project.save_render_bundle(
+        baseline_id=baseline_id,
+        manifest=manifest,
+        blobs={artifact_id: content},
+        actor_id="review-test",
+        confirmation_reason="Retain the captured PDF for candidate review.",
+    )
+
+
+def test_review_upgrade_restores_current_layout_without_rewriting_render(running_server):
+    service = running_server.service
+    _, _, target, candidate, _, body = _setup(service)
+    target_id = str(target["project_id"])
+    candidate_store = open_project(service.project_root(str(candidate["project_id"])))
+    candidate_baseline = str(body["candidate_baseline_id"])
+    finding = {
+        "code": "section_geometry",
+        "reason": "The rendered page dimensions differ from the section.",
+        "pages": [1],
+        "location": {"part": "/word/document.xml", "path": [0, 0, 0, 0, 0]},
+    }
+    publication_review = {
+        "method_version": "docx-pdf-publication-review-1.0.0",
+        "findings": [
+            {"code": "pdf_review_annotations", "pages": [1], "count": 2},
+            {"code": "pdf_deleted_revision_text", "pages": [1], "count": 1},
+            {"code": "pdf_revisions_unverified", "pages": [], "count": 1},
+            {"code": "pdf_author_metadata", "pages": [], "fields": ["author"]},
+            {"code": "pdf_review_unverified", "pages": []},
+        ],
+    }
+    final = _register_render(
+        candidate_store,
+        candidate_baseline,
+        layout={
+            "method_version": "docx-render-layout-1.4.0",
+            "status": "findings",
+            "coverage": {"sections": False},
+            "findings": [
+                {**finding, "severity": "warning"},
+                {"code": "section_unverified", "severity": "unverified", "pages": [1]},
+                {"code": "section_furniture_parity_differs", "severity": "info", "pages": [1]},
+                {"code": "floating_image_outside_page", "severity": "warning", "pages": [1]},
+            ],
+        },
+        publication_review=publication_review,
+    )
+    bundle_id = str(final["bundle_id"])
+    review = _review(service, target, candidate, body, original_source_sha256=None)
+    review["layout"] = {"candidate_render_bundle_id": bundle_id, "issue": "repair_not_applied"}
+    target_store = open_project(service.project_root(target_id))
+    target_store.save_template_candidate_review(
+        {
+            **review,
+            "layout": {
+                "input_render_bundle_id": "render-bundle-former-input",
+                "candidate_render_bundle_id": bundle_id,
+                "issue": "trial_not_improved",
+            },
+        },
+        None,
+    )
+    with closing(sqlite3.connect(target_store.database_path)) as connection, connection:
+        connection.execute("PRAGMA user_version = 4")
+
+    status, restored = _http_request(
+        running_server, "GET", f"/api/template-candidate-review?project_id={target_id}"
+    )
+    assert status == 200, restored
+    assert restored["review"] == review
+    assert restored["layout"] == {
+        "issue": "repair_not_applied",
+        "candidate": {
+            "findings": [finding],
+            "publication_review": {
+                "method_version": "docx-pdf-publication-review-1.0.0",
+                "findings": [
+                    {"code": "pdf_review_annotations", "pages": [1]},
+                    {"code": "pdf_deleted_revision_text", "pages": [1]},
+                    {"code": "pdf_author_metadata", "pages": []},
+                    {"code": "pdf_review_unverified", "pages": []},
+                ],
+            },
+        },
+    }
+    assert target_store.get_template_candidate_review() == review
+    assert candidate_store.get_render_bundle(candidate_baseline, bundle_id) == final
+
+    status, summary = _http_request(
+        running_server, "GET", f"/api/template-candidate-summary?project_id={target_id}"
+    )
+    assert status == 200, summary
+    assert summary["summary"]["candidate_check_id"] == body["candidate_check_id"]
+    assert "layout" not in summary["summary"]
+
+
+def test_review_write_binds_final_and_repair_renders_to_exact_versions(running_server):
+    service = running_server.service
+    _, world, target, candidate, _, body = _setup(service)
+    target_id = str(target["project_id"])
+    candidate_id = str(candidate["project_id"])
+    initial = str(candidate["baseline_id"])
+    candidate_store = open_project(service.project_root(candidate_id))
+    retained = _register_render(candidate_store, initial, layout={"findings": []})
+    content = template_bytes(((11906, 16838, 1440, 4),))
+    updated = service.update_manuscript(
+        candidate_id, initial, "candidate.docx", content, "Trial captured format.", "new-candidate"
+    )
+    baseline = str(updated["result_baseline_id"])
+    check = _check_candidate(
+        service, service.project(candidate_id), content, str(world["version_id"]), "new-check"
+    )
+    body = {
+        **body,
+        "candidate_baseline_id": baseline,
+        "candidate_source_sha256": check["source_sha256"],
+        "candidate_check_id": check["check_id"],
+        "expected_candidate_binding_id": check["binding_id"],
+    }
+    review = _review(service, target, candidate, body, original_source_sha256=None)
+    final = _register_render(candidate_store, baseline, layout={"findings": []})
+    other_profile = _register_render(
+        candidate_store, initial, layout={"findings": []}, render_profile_id="other-profile"
+    )
+    _, session = _http_request(running_server, "GET", "/api/session")
+
+    def submit(layout):
+        return _http_request(
+            running_server,
+            "POST",
+            "/api/template-candidate-review",
+            {
+                "project_id": target_id,
+                "expected_candidate_check_id": None,
+                "review": {**review, "layout": layout},
+            },
+            session["token"],
+        )
+
+    valid = {
+        "candidate_render_bundle_id": final["bundle_id"],
+        "repair_base": {"baseline_id": initial, "bundle_id": retained["bundle_id"]},
+    }
+    for rejected in (
+        {**valid, "candidate_render_bundle_id": retained["bundle_id"]},
+        {**valid, "repair_base": {"baseline_id": baseline, "bundle_id": final["bundle_id"]}},
+        {**valid, "repair_base": {"baseline_id": initial, "bundle_id": other_profile["bundle_id"]}},
+        {**valid, "input_render_bundle_id": retained["bundle_id"]},
+        {**valid, "issue": "trial_unverified"},
+    ):
+        assert submit(rejected)[0] == 400
+    target_store = open_project(service.project_root(target_id))
+    assert target_store.get_template_candidate_review() is None
+    status, saved = submit(valid)
+    assert status == 200, saved
+    assert saved["status"] == "ready"
+    assert saved["layout"] == {"candidate": {"findings": []}}
 
 
 def test_review_survives_reopen_and_keeps_the_checked_template_override(

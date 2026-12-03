@@ -331,6 +331,7 @@ class WorkbenchService:
         libreoffice_executable: str,
         reason: str,
         surface: str = "browser",
+        force: bool = False,
     ) -> JsonObject:
         """Register a headless LibreOffice PDF for one explicit retained baseline."""
         from research_file_workbench.projects.render_service import (
@@ -351,23 +352,38 @@ class WorkbenchService:
                 profile=self.root / "var" / "libreoffice-profile",
                 actor_id="local-operator",
                 confirmation_reason=f"Rendered from the {surface} surface: {reason}",
-                surface=surface,
+                font_dirs=self.font_dirs,
+                force=force,
+            )
+
+    def render_trial(
+        self, project_id: str, baseline_id: str, *, executable: Path, candidate: bytes
+    ) -> JsonObject:
+        """Compare a candidate's rendered facts without registering it as a manuscript."""
+        from research_file_workbench.projects.render_service import render_libreoffice_trial
+
+        path = self.project_root(project_id)
+        if not path.is_dir():
+            raise ValueError("论文不在当前工作台库中。")
+        with self._render_lock:
+            return render_libreoffice_trial(
+                path,
+                baseline_id=baseline_id,
+                content=candidate,
+                executable=executable,
+                profile=self.root / "var" / "libreoffice-profile",
                 font_dirs=self.font_dirs,
             )
 
     def derived_renders(self, project_id: str, baseline_id: str) -> JsonObject:
         """List derived PDF registrations for one explicit retained baseline."""
-        from research_file_workbench.projects.render_service import font_cache_identity
-
         path = self.project_root(project_id)
         if not path.is_dir():
             raise ValueError("论文不在当前工作台库中。")
         project = open_project(path)
-        project.get_baseline(baseline_id)
         return {
             "project_id": project_id,
             "baseline_id": baseline_id,
-            "font_cache_sha256": font_cache_identity(self.font_dirs),
             "derived_renders": project.list_derived_renders(baseline_id),
         }
 

@@ -3,6 +3,7 @@ import {
   type OoxmlNode, type OoxmlPart,
 } from "@docx-editor.dev/core/store";
 import type { DocxFormatFacts, DocxFormatJson } from "./docx-format-types";
+import type { DocxRenderRow, DocxRenderTable } from "./docx-render";
 
 export interface DocxTableHeaderTemplate {
   column_count: number;
@@ -19,6 +20,7 @@ export interface DocxTablePaginationChange {
   row: number;
   tableNumber: number;
   templateRow?: DocxTableHeaderTemplate["rows"][number];
+  basis?: "rendered_split" | "rendered_header";
 }
 
 const isWord = <Name extends string>(node: OoxmlNode | undefined, name: Name): node is OoxmlElement & { localName: Name } =>
@@ -30,7 +32,7 @@ const attribute = (node: OoxmlElement | undefined, name: string) =>
   node?.attributes.find((entry) => entry.namespaceUri === WML_NAMESPACE_URI && entry.localName === name)?.value;
 const fields = (value: DocxFormatJson | undefined) =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value : undefined;
-const number = (value: DocxFormatJson | undefined, fallback = 0) => typeof value === "number" ? value : fallback;
+const MATH_NAMESPACE_URI = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
 function elementAt(root: OoxmlElement, path: readonly number[]) {
   let element = root;
@@ -73,119 +75,126 @@ function tableStyleFlags(styles: OoxmlElement | null) {
   };
 }
 
-export function planDocxTablePagination(facts: DocxFormatFacts, templates: readonly DocxTableHeaderTemplate[]) {
-  const tables = facts.snapshot.objects.filter((object) => object.kind === "table");
-  if (!tables.length) return [];
+function editableRow(row: OoxmlElement, properties: ReturnType<typeof fields>) {
+  const direct = child(row, "trPr");
+  return !properties?.revisionKind && !child(direct, "trPrChange") &&
+    !direct?.children.some((entry) => entry.kind !== "textValue" && entry.localName === "AlternateContent");
+}
+
+export function planRenderedDocxHeaderRepairs(
+  facts: DocxFormatFacts,
+  targets: readonly DocxRenderTable[],
+  templates: readonly DocxTableHeaderTemplate[] = [],
+) {
+  if (!targets.length) return [];
   const { root, name } = facts.documentPart;
-  const body = child(root, "body");
-  const byId = new Map(facts.snapshot.objects.map((object) => [object.object_id, object]));
-  const fontSizes = new Map<string, number>();
-  for (const object of facts.snapshot.objects) {
-    const owner = object.evidence.paragraph_object_id;
-    if (object.kind !== "run" || typeof owner !== "string") continue;
-    const run = fields(object.properties.run);
-    const size = Math.max(number(run?.fontSizePt), number(fields(run?.complexLane)?.fontSizePt), number(fields(run?.latinLane)?.fontSizePt));
-    fontSizes.set(owner, Math.max(fontSizes.get(owner) ?? 0, size));
-  }
+  const { objects, source_sha256: source } = facts.snapshot;
+  const tables = objects.filter(({ kind }) => kind === "table");
+  const objectsById = new Map(objects.map((object) => [object.object_id, object]));
   const styleFlags = tableStyleFlags(facts.stylesRoot);
   const templatesByWidth = new Map(templates.map((template) => [template.column_count, template.rows]));
-  const changes: DocxTablePaginationChange[] = [];
-
-  for (const [tableIndex, table] of tables.entries()) {
-    if (table.part !== name || table.path.length !== 3 || table.evidence.top_level_body !== true) continue;
-    const tableNode = body?.children[table.path[2]];
+  const changes = new Map<string, { target: DocxRenderTable; change: DocxTablePaginationChange }>();
+  for (const target of targets) {
+    const table = tables[target.table - 1];
+    const header = target.header;
+    if (!header?.repairable || header.row_count !== 1 || !header.continuation_pages.length ||
+      target.part !== name || !table || table.part !== name || table.path.length !== 3 ||
+      table.path.join(".") !== target.path.join(".") || table.evidence.top_level_body !== true) continue;
+    const tableNode = elementAt(root, table.path);
     const layout = fields(table.properties.table);
     const widths = layout?.columnWidthsPt;
-    if (!isWord(tableNode, "tbl") || layout?.float || !Array.isArray(widths) || widths.length < 2) continue;
-    const columnCount = widths.length;
-    const section = fields(byId.get(table.region?.section_object_id ?? "")?.properties.section);
-    if (!section) continue;
-    const margins = fields(section.margins);
-    const height = (number(fields(section.pageSize)?.heightTwips) -
-      Math.abs(number(margins?.topTwips)) - Math.abs(number(margins?.bottomTwips))) / 20;
-    if (height <= 0) continue;
-    if (tableNode.children.some((node) => node.kind !== "textValue" &&
-      !isWord(node, "tblPr") && !isWord(node, "tblGrid") && !isWord(node, "tr"))) continue;
-    const inherited = styleFlags(tableNode);
-    const rows = tableNode.children.flatMap((node, index) => {
-      if (!isWord(node, "tr")) return [];
-      const path = [...table.path, index];
-      const id = `${name}#${path.join(".")}`;
-      const object = byId.get(id);
-      const properties = fields(object?.properties.row);
-      const direct = child(node, "trPr");
-      const editable = !properties?.revisionKind && !child(direct, "trPrChange") &&
-        !direct?.children.some((entry) => entry.kind !== "textValue" && entry.localName === "AlternateContent");
-      return [{ node, id, object, properties, direct, editable }];
-    });
-    if (rows.length < 2 || rows.some(({ properties, object }, index) =>
-      !properties || object?.table_context?.row_index !== index || object.table_context.row_count !== rows.length)) continue;
-
-    function simpleRowHeight(row: typeof rows[number]) {
-      if (!row.editable || child(row.node, "tblPrEx") || child(row.direct, "hidden")) return Infinity;
-      const explicitHeight = fields(row.properties?.height);
-      if (explicitHeight?.rule === "exact") return Infinity;
-      const cells = row.node.children.flatMap((node, index) => isWord(node, "tc") ? [{ node, index }] : []);
-      if (cells.length !== columnCount || row.node.children.some((node) => node.kind !== "textValue" &&
-        !isWord(node, "tc") && !isWord(node, "trPr"))) return Infinity;
-      let estimate = number(explicitHeight?.valuePt);
-      for (const { node, index } of cells) {
-        const cell = fields(byId.get(`${row.id}.${index}`)?.properties.cell);
-        if (cell?.gridSpan !== 1 || cell.vMergeContinue || cell.headsVerticalMerge || cell.textDirection !== "horizontal") return Infinity;
-        const paragraphs = node.children.flatMap((entry, position) => isWord(entry, "p") ? [{ node: entry, position }] : []);
-        if (paragraphs.length !== 1 || node.children.some((entry) => entry.kind !== "textValue" &&
-          !isWord(entry, "tcPr") && !isWord(entry, "p"))) return Infinity;
-        const [paragraph] = paragraphs;
-        if (paragraph.node.children.some((entry) => entry.kind !== "textValue" && !isWord(entry, "pPr") &&
-          !(isWord(entry, "r") && entry.children.every((leaf) => isWord(leaf, "rPr") || isWord(leaf, "t"))))) return Infinity;
-        const paragraphId = `${row.id}.${index}.${paragraph.position}`;
-        const fact = byId.get(paragraphId);
-        const props = fields(fact?.properties.paragraph);
-        const size = Math.max(12, fontSizes.get(paragraphId) ?? 0, number(fields(fact?.properties.paragraph_mark)?.fontSizePt));
-        const spacing = fields(props?.spacing);
-        const line = fields(props?.lineSpacing);
-        const indent = fields(props?.indent);
-        const available = number(props?.available) - Math.max(0, number(indent?.firstLine));
-        const text = fact?.text ?? "";
-        if (!props || props.framePresent || props.pageBreakBefore || props.listItem || available <= 0 ||
-          /[\r\n\t]/u.test(text) || [...text].length * 1.5 * size > available) return Infinity;
-        const pitch = Math.max(2 * size, number(section?.gridLinePitchTwips) / 20);
-        const lineHeight = line?.rule === "auto" ? pitch * Math.max(1, number(line.value) / 240) : Math.max(pitch, number(line?.value));
-        const cellMargins = fields(cell.margins);
-        estimate = Math.max(estimate, lineHeight + number(spacing?.before) + number(spacing?.after) +
-          number(cellMargins?.top) + number(cellMargins?.bottom) + 8);
-      }
-      return estimate;
-    }
-
-    const append = (index: number, flag: RowFlag, templateRow?: DocxTablePaginationChange["templateRow"]) => {
-      changes.push({ rowId: rows[index].node.id, row: index + 1, tableNumber: tableIndex + 1, flag, property: flags[flag], templateRow });
-    };
-    const template = templatesByWidth.get(columnCount);
-    const authoredHeaderCount = rows.findIndex(({ properties }) => properties?.isHeader !== true);
-    let bodyStart = Math.max(1, authoredHeaderCount === -1 ? rows.length : authoredHeaderCount);
-    if (template?.length && template.length < rows.length && !inherited.has("tblHeader") &&
-      !rows.slice(template.length).some(({ properties }) => properties?.isHeader === true)) {
-      const header = rows.slice(0, template.length);
-      if (header.every((row) => row.properties?.isHeader === true || (row.editable && !child(row.direct, "tblHeader") &&
-        row.object?.table_context?.conditions.includes("firstRow"))) &&
-        header.reduce((total, row) => total + simpleRowHeight(row), 0) <= height / 4) {
-        bodyStart = template.length;
-        for (const [index, example] of template.entries()) {
-          if (header[index].properties?.isHeader === false) append(index, "tblHeader", example);
-        }
-      }
-    }
-    if (inherited.has("cantSplit")) continue;
-    for (let index = bodyStart; index < rows.length; index++) {
-      const row = rows[index];
-      const conditions = row.object?.table_context?.conditions ?? [];
-      if (row.properties?.isHeader !== false || row.properties.cantSplit !== false || child(row.direct, "cantSplit") ||
-        conditions.some((condition) => !/^band[12](Vert|Horz)$/.test(condition))) continue;
-      if (simpleRowHeight(row) <= Math.min(72, height / 6)) append(index, "cantSplit");
-    }
+    if (!isWord(tableNode, "tbl") || layout?.float || !Array.isArray(widths) || widths.length < 2 ||
+      styleFlags(tableNode).has("tblHeader") || tableNode.children.some((node) => node.kind !== "textValue" &&
+        !isWord(node, "tblPr") && !isWord(node, "tblGrid") && !isWord(node, "tr"))) continue;
+    const rows = tableNode.children.flatMap((node, at) => isWord(node, "tr") ? [{ node, at }] : []);
+    if (rows.length < 2 || rows.length !== target.row_count || rows.some(({ node }) => child(child(node, "trPr"), "tblHeader"))) continue;
+    const { node: first, at } = rows[0];
+    const rowPath = [...table.path, at].join(".");
+    const row = objectsById.get(`${name}#${rowPath}`);
+    const context = row?.table_context;
+    const properties = fields(row?.properties.row);
+    const direct = child(first, "trPr");
+    if (!row?.node_address || row.node_address.source_sha256 !== source || context?.row_index !== 0 ||
+      context.table_object_id !== table.object_id || !context.conditions.includes("firstRow") || properties?.isHeader !== false ||
+      !editableRow(first, properties) || child(first, "tblPrEx") || child(direct, "hidden") ||
+      first.children.some((node) => node.kind !== "textValue" && !isWord(node, "trPr") && !isWord(node, "tc"))) continue;
+    const cells = first.children.flatMap((node) => isWord(node, "tc") ? [node] : []);
+    if (cells.length !== widths.length || cells.some((cell) => {
+      const cellProperties = child(cell, "tcPr");
+      const paragraphs = cell.children.flatMap((node) => isWord(node, "p") ? [node] : []);
+      return child(cellProperties, "vMerge") || child(cellProperties, "hMerge") ||
+        (attribute(child(cellProperties, "gridSpan"), "val") ?? "1") !== "1" ||
+        paragraphs.length !== 1 || cell.children.some((node) => node.kind !== "textValue" &&
+        !isWord(node, "tcPr") && !isWord(node, "p")) || paragraphs[0].children.some((node) =>
+        node.kind !== "textValue" && !isWord(node, "pPr") && !(isWord(node, "r") &&
+          node.children.every((leaf) => isWord(leaf, "rPr") || isWord(leaf, "t"))));
+    })) continue;
+    const template = templatesByWidth.get(widths.length);
+    if (template && template.length !== 1) continue;
+    changes.set(first.id, { target, change: {
+      rowId: first.id, row: 1, tableNumber: target.table, flag: "tblHeader", property: flags.tblHeader,
+      basis: "rendered_header", ...(template ? { templateRow: template[0] } : {}),
+    } });
   }
-  return changes;
+  return [...changes.values()];
+}
+
+export function planRenderedDocxRowRepairs(facts: DocxFormatFacts, targets: readonly DocxRenderRow[]) {
+  if (!targets.length) return [];
+  const { root, name } = facts.documentPart;
+  const { objects, source_sha256: source } = facts.snapshot;
+  const byId = new Map(objects.map((object) => [object.object_id, object]));
+  const tables = objects.filter(({ kind }) => kind === "table");
+  const rows = new Map(objects.flatMap((object) => {
+    const address = object.node_address;
+    return object.kind === "tr" && address?.part === name && address.source_sha256 === source
+      ? [[address.path.join("."), object] as const] : [];
+  }));
+  const authorFlags = tableStyleFlags(facts.stylesRoot);
+  const changes = new Map<string, { target: DocxRenderRow; change: DocxTablePaginationChange }>();
+  const simpleMath = (node: OoxmlNode): boolean => node.kind !== "textValue" && node.namespaceUri === MATH_NAMESPACE_URI &&
+    (node.localName === "oMath" || node.localName === "oMathPara");
+  for (const target of targets) {
+    if (target.part !== name || target.row < 2) continue;
+    const row = rows.get(target.path.join("."));
+    const context = row?.table_context;
+    const table = tables[target.table - 1];
+    if (!row || !context || !table || table.part !== name || table.path.length !== 3 || table.evidence.top_level_body !== true ||
+      context.table_object_id !== table.object_id || context.row_index !== target.row - 1 ||
+      context.conditions.includes("firstRow") || !table.region) continue;
+    const layout = fields(table.properties.table);
+    const widths = layout?.columnWidthsPt;
+    const tbl = elementAt(root, table.path);
+    const tr = elementAt(root, row.path);
+    const properties = fields(row.properties.row);
+    const direct = child(tr, "trPr");
+    if (!isWord(tbl, "tbl") || !isWord(tr, "tr") || layout?.float || !Array.isArray(widths) || widths.length < 2 ||
+      properties?.isHeader !== false || properties.cantSplit !== false || fields(properties.height)?.rule === "exact" ||
+      !editableRow(tr, properties) || child(direct, "cantSplit") || child(direct, "tblHeader") || child(direct, "hidden") ||
+      child(tr, "tblPrEx") || authorFlags(tbl).has("cantSplit") ||
+      tbl.children.some((node) => node.kind !== "textValue" && !isWord(node, "tblPr") && !isWord(node, "tblGrid") && !isWord(node, "tr"))) continue;
+    const directRows = tbl.children.filter((node) => isWord(node, "tr"));
+    if (directRows.length !== context.row_count || directRows[context.row_index] !== tr) continue;
+    const cells = tr.children.flatMap((node, at) => isWord(node, "tc") ? [{ node, at }] : []);
+    if (cells.length !== widths.length || tr.children.some((node) => node.kind !== "textValue" && !isWord(node, "trPr") && !isWord(node, "tc"))) continue;
+    const rowContentSupported = cells.every(({ node, at }) => {
+      const cell = fields(byId.get(`${row.object_id}.${at}`)?.properties.cell);
+      if (cell?.gridSpan !== 1 || cell.vMergeContinue || cell.headsVerticalMerge || cell.textDirection !== "horizontal" ||
+        child(child(node, "tcPr"), "hMerge")) return false;
+      return node.children.every((paragraph, index) => {
+        if (paragraph.kind === "textValue" || isWord(paragraph, "tcPr")) return true;
+        if (!isWord(paragraph, "p")) return false;
+        const format = fields(byId.get(`${row.object_id}.${at}.${index}`)?.properties.paragraph);
+        return !!format && !format.framePresent && !format.pageBreakBefore && !format.listItem &&
+          paragraph.children.every((entry) => entry.kind === "textValue" || isWord(entry, "pPr") || simpleMath(entry) ||
+            (isWord(entry, "r") && entry.children.every((leaf) => isWord(leaf, "rPr") || isWord(leaf, "t"))));
+      });
+    });
+    if (rowContentSupported) changes.set(tr.id, { target, change: {
+      rowId: tr.id, row: target.row, tableNumber: target.table, flag: "cantSplit", property: flags.cantSplit, basis: "rendered_split",
+    } });
+  }
+  return [...changes.values()];
 }
 
 const rowPropertiesOrder = ["cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight",

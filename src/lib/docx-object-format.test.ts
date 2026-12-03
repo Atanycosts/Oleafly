@@ -4,10 +4,7 @@ import type {
   AutomationHost,
 } from "@docx-editor.dev/core/automation";
 import { openTreeSession } from "@docx-editor.dev/core/binding";
-import type {
-  DocxEditorInstance,
-  TreeDocxSessionView,
-} from "@docx-editor.dev/core/editor";
+import type { DocxEditorInstance } from "@docx-editor.dev/core/editor";
 import {
   writeOoxmlPackage,
   type TreeDocOp,
@@ -50,27 +47,20 @@ function editorSession(bytes: Uint8Array, rejectTreeOps = false, editingMode: "e
   if (!opened.ok) throw new Error(`The synthetic DOCX did not open: ${opened.reason}`);
   const tree = opened.session;
   const batches: TreeDocOp[][] = [];
-  const sessionView = new Proxy(tree, {
-    get(target, property) {
-      if (property === "applyTreeOps") {
-        return (operations: readonly TreeDocOp[]) => {
-          batches.push([...operations]);
-          return rejectTreeOps
-            ? {
-                committed: false,
-                rejected: true,
-                opCount: operations.length,
-                reason: "locked-content",
-              }
-            : target.applyTreeOps(operations);
-        };
-      }
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  }) as TreeDocxSessionView;
+  const applyTreeOps = tree.applyTreeOps.bind(tree);
+  tree.applyTreeOps = (operations, ...args) => {
+    batches.push([...operations]);
+    return rejectTreeOps
+      ? {
+          committed: false,
+          rejected: true,
+          opCount: operations.length,
+          reason: "locked-content",
+        }
+      : applyTreeOps(operations, ...args);
+  };
   const surface = {
-    session: sessionView,
+    session: tree,
     packageRevision: () => tree.packageRevision(),
     flushPendingInput: () => {},
     applyAutomationOps(
@@ -86,7 +76,7 @@ function editorSession(bytes: Uint8Array, rejectTreeOps = false, editingMode: "e
             opCount: 0,
             reason: "planned operation refused",
           }
-        : sessionView.applyTreeOps(operations);
+        : tree.applyTreeOps(operations);
     },
     editingMode: () => editingMode,
     collaborationSession: () => null,

@@ -136,8 +136,27 @@ working copy. Your original Word file stays read only.
 **Export → DOCX · Current draft** includes unsaved edits. **Export → PDF · Saved
 version** uses the last saved Word file and requires LibreOffice. Save first to
 export both formats from the same version. Choose a new filename for each export.
-**More → Preview PDF** opens the saved PDF in Oleafly. Layout can vary across
-LibreOffice, Word, and WPS.
+**More → Preview PDF** opens the saved PDF in Oleafly. Preview and export share
+the rendering settings and reuse the same compatible result. The renderer reports
+supported actionable layout problems such as split table rows, missing repeated
+headers, table overflow, section or page header/footer conflicts, missing or clipped
+text in supported containers, and overlapping lines in fixed-spacing paragraphs.
+Missing or clipped text holds PDF export for review and identifies the affected pages.
+Layout can vary across LibreOffice, Word, and WPS. After changing installed fonts
+outside Oleafly, use **Regenerate PDF preview** to apply the new fonts.
+
+The submission review flags retained Word comments, tracked changes, hidden-text
+or hidden-style settings, and XML comments or processing instructions. Look for it in the
+format check, candidate review, and export. The saved PDF is checked separately
+for annotations and recognizable text from deleted revisions. If those are
+found, the export prompt shows where to look and lets you open the PDF or export
+it as rendered. DOCX revision marks drive the revision warning. Each finding
+points to its location and issue type. A check that cannot complete remains an
+explicit failure. For blind review, turn on **Check author metadata for anonymous
+review** in the **Export** menu. This adds checks of standard author fields in
+the DOCX and PDF. For submission, resolve changes and inspect metadata in a
+separate copy, then check the new PDF. Review identifying content in the
+manuscript and any remaining revision marks separately.
 
 **More → Versions** lists saved versions with their time and action. Select a
 version to preview it beside your draft. The list identifies which parts of the
@@ -183,20 +202,37 @@ the turn ends the authorization. It does not cover clearing text, adopting an
 imported equation's source, formatting, saving, exporting or checking a template.
 
 Before editing, the Agent can read the working paragraph's effective formatting
-and consult the bound template's styles. After saving, it can list the locations
-of fields, cross-references and captions to check in Word or WPS. This review
-reports stored results where available; it does not recalculate fields or numbering.
+and consult the bound template's styles. After applying a style, read the effective
+values again. Direct paragraph and run formatting can still control values such as
+line spacing and font size, and a style can bring its own list numbering. The
+format reader shows the inherited value alongside the direct properties that
+change it and identifies the source of the active list binding.
+
+Word protects the text of recognized generated bibliographies, including EndNote
+bibliographies that span several paragraphs. Update those entries in their reference
+manager. The Agent's field inventory locates bibliography ranges, cross-references
+and captions. It checks bookmark targets and compares stored `REF` results for
+supported single-level decimal list numbers and switch-free references to plain
+text in a single-paragraph bookmark. Use Word or WPS to verify and refresh
+field results before submission.
 
 A journal check starts with a manuscript and a Word template. Choose them in the
-Journal checks sidebar. In Word, **Check format** saves pending edits and opens
-the results beside the manuscript. It reopens an existing result when the saved
-version and template still match. Run it again after changing the draft or
-selecting another template. If the same template needs a fresh analysis,
+Journal checks sidebar. Save any pending edits before choosing **Check format**.
+It checks the saved version and opens the results beside the manuscript. It
+reopens an existing result when the saved version and template still match.
+Check again after saving a new version or selecting another template. If the
+same template needs a fresh analysis,
 Oleafly continues automatically for a draft that has no assigned template.
 Otherwise, choose **Check with updated template** to use the refreshed version.
 
 Open a format group, then select a location to compare the manuscript with the
-template and jump to the passage. The Journal checks tab keeps earlier results
+template and jump to the passage. Expanded differences show the inherited value
+when a direct formatting declaration accounts for the observed value. An expanded
+numbering location shows where its list and level are set. **Cross-references
+to review** lists missing or ambiguous bookmark targets and supported references
+whose saved results differ from the current number or bookmark text. Open an
+available location to find the reference in the draft.
+The Journal checks tab keeps earlier results
 with the saved versions they checked. **Analyze with agent** prepares an editable
 request from the selected check. Review wording, spelling, and punctuation
 separately.
@@ -216,9 +252,14 @@ unavailable result. The same groups show remaining differences and items that
 need a closer look. Open a location to compare it in the working copy and
 candidate preview.
 The candidate preserves table structure, cell formatting and existing row
-settings. It can add missing keep-row-together
-settings to short, simple body rows, and repeat a clearly marked header when
-comparable template tables agree. It groups these changes by table and area.
+settings. Before review, LibreOffice renders the candidate and reports only
+supported actionable layout findings. It can keep a short, clearly located
+split row on one page. It can also repeat a simple, identified header on its
+continuation pages. Each change needs a fresh render that confirms the fix and
+preserves the surrounding checked layout. The review shows confirmed changes
+and the affected pages. Unsupported visual layout remains for review in the
+target editor.
+Merged headers and separately authored continuation headings stay as written.
 Paper size and orientation, other section layout, table grid and cell properties,
 frames, line spacing and paragraph pagination settings are unchanged. Automatic
 formatting edits the main document; headers, footers, notes and comments remain
@@ -253,13 +294,15 @@ installed in Word or WPS.
 **Task activity** in More shows task work. Internal IDs, hashes,
 raw JSON, XML and developer diagnostics are absent from these product views.
 Coverage messages explain which content still needs review, such as an unknown
-text role or the visual layout of an embedded object.
+text role.
 
 Choose **Equations** (`Σ`) in the Word formatting toolbar to open the LaTeX input
 at the current caret. Insert an equation there or replace a selected native
 Word equation. The editor retains the equation source and explicit
 math macros inside the DOCX, and reports a stale association if the generated equation
-changes outside that source workflow. Insertion uses the collapsed caret, or the paragraph
+changes outside that source workflow. Copy and paste inside Oleafly carry the
+LaTeX and macros with the selected formula, including when a display formula
+lands inline beside text. Insertion uses the collapsed caret, or the paragraph
 end when no caret offset is available; display equations require an empty paragraph.
 Replacing imported or stale math requires adopting the supplied source. A changed document
 keeps your formula draft and asks you to reload the selection before writing.
@@ -274,8 +317,8 @@ through the source viewer; saved feedback keeps its exact original reference.
 Source compile and export controls return when a source tab is
 active. **Preview PDF** under More opens the saved Word PDF in
 the same central workspace; unsaved edits are not included. **Back to document**
-preserves the editor session. PDF conversion and loading start only when the
-preview is opened; opening Word alone does not start a background conversion.
+preserves the editor session. Opening Word alone does not start a background
+conversion. Preview, export, and format-candidate review request a PDF as needed.
 Closing the preview retains the completed PDF without requesting a new one.
 
 The Agent receives the material and version actually being viewed, its supported

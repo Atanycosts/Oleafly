@@ -58,6 +58,10 @@ writes the structure report, optionally joins independent page evidence, validat
 render record, and compares the author-workspace fingerprint before and after the run. A run without
 page evidence is intentionally reported as `partial`.
 
+The frozen Phase 0 capability boundary remains the owning capability declaration. Each structure
+report records source observations, the report-level partial status, object-level statuses,
+limitations, issues and actual read ranges.
+
 Each run also writes a minimum-schema read receipt with a stable `read_record_id`, task,
 actor/client, returned artifact version, exact package ranges, parse status and limitations. The
 receipt does not claim that a directory listing or a returned range proves semantic understanding.

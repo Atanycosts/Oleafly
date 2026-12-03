@@ -1,0 +1,586 @@
+diff --git a/packages/core/src/automation/plan-fields.ts b/packages/core/src/automation/plan-fields.ts
+index abcc8f5..7cfe39c 100644
+--- a/packages/core/src/automation/plan-fields.ts
++++ b/packages/core/src/automation/plan-fields.ts
+@@ -4,6 +4,7 @@ import { planOoxmlInsert } from './plan-ooxml-insert.ts';
+ import { insideOwnPendingInsertion } from '../store/store/tree-op-field-result-write.ts';
+ import { revisionDateNow } from './revision-date.ts';
+ import { TARGET_REMOVED } from './target-removed.ts';
++import { parentNodeOf } from '../store/package/ooxml-edit.ts';
+ import type { TreeDocOp } from '../store/store/tree-ops.ts';
+ import { effectiveContentLockAt, isBoundAt } from '../store/store/tree-op-nodes.ts';
+ import type { AutomationHandleTable } from './handles.ts';
+@@ -143,17 +144,22 @@ function planFields(
+       trackingAuthor
+     );
+   }
+-  const target = handles.resolve(operation.field, 'field');
+-  if (!target || target.kind !== 'field')
++  const handle = handles.resolve(operation.field, 'field');
++  if (!handle || handle.kind !== 'field')
+     return refuse('that is not a field handle', 'invalid-handle');
+-  const story = reads.story(target.story);
++  const story = reads.story(handle.story);
++  if (!story) return refuse('that field no longer exists', 'invalid-handle', TARGET_REMOVED);
++  // Split and join can move a field to a different paragraph while preserving its node id.
++  let owner = parentNodeOf(story.part, handle.fieldNodeId);
++  while (owner && owner.kind !== 'paragraph') owner = parentNodeOf(story.part, owner.id);
+   const field =
+-    story &&
+-    fieldsInParagraph(story.part, target.paragraphId).find(
+-      (field) => field.fieldNodeId === target.fieldNodeId
++    owner &&
++    story.has(owner.id) &&
++    fieldsInParagraph(story.part, owner.id).find(
++      (field) => field.fieldNodeId === handle.fieldNodeId
+     );
+-  if (!story || !story.has(target.paragraphId) || !field)
+-    return refuse('that field no longer exists', 'invalid-handle', TARGET_REMOVED);
++  if (!field) return refuse('that field no longer exists', 'invalid-handle', TARGET_REMOVED);
++  const target = { ...handle, paragraphId: field.paragraphId };
+   if (operation.op === 'getField')
+     return { ok: true, kind: 'query', value: { kind: 'field', field: { code: field.code } } };
+   // The result reads as a range over the field reads: the field's own span of the paragraph.
+diff --git a/packages/core/src/store/package/bookmark-names.ts b/packages/core/src/store/package/bookmark-names.ts
+index 39ca126..172c72d 100644
+--- a/packages/core/src/store/package/bookmark-names.ts
++++ b/packages/core/src/store/package/bookmark-names.ts
+@@ -66,3 +66,8 @@ export function isHiddenBookmarkName(name: string): boolean {
+ export function bookmarkNameKey(name: string): string {
+   return name.toLowerCase();
+ }
++
++/** Oleafly's private bookmarks identify one equation, independent of adjacent text. */
++export function isEquationSourceBookmarkName(name: string | undefined): boolean {
++  return name !== undefined && bookmarkNameKey(name).startsWith('_oleaflyeq_');
++}
+diff --git a/packages/core/src/store/store/clipboard-fragment-equation-sources.ts b/packages/core/src/store/store/clipboard-fragment-equation-sources.ts
+new file mode 100644
+index 0000000..99c1f8e
+--- /dev/null
++++ b/packages/core/src/store/store/clipboard-fragment-equation-sources.ts
+@@ -0,0 +1,271 @@
++import { actorScopedSeed, resolveAllocationActor } from '../package/actor-scoped-ids.ts';
++import { listBookmarks } from '../package/bookmark-list.ts';
++import { bookmarkNameKey, isEquationSourceBookmarkName } from '../package/bookmark-names.ts';
++import {
++  customXmlNodes,
++  withCustomXmlNode,
++  type CustomXmlNode,
++} from '../package/custom-xml-nodes.ts';
++import { findCustomXmlDataPart, withCustomXmlDataPart } from '../package/custom-xml-part.ts';
++import { equationsOfAtom, isOmmlDisplay } from '../package/omml-display.ts';
++import { findNode } from '../package/ooxml-edit.ts';
++import { withPart, type OoxmlPackage } from '../package/ooxml-package.ts';
++import { canonicalOoxmlFingerprint } from '../package/ooxml-serialize.ts';
++import {
++  readOoxmlPart,
++  WML_NAMESPACE_URI,
++  type OoxmlElement,
++  type OoxmlNode,
++  type OoxmlPart,
++} from '../package/ooxml-tree.ts';
++import { relsPartNameFor } from '../package/package-edit.ts';
++import { sha256FontBytes } from '../package/sha256.ts';
++import { strToU8 } from '../package/zip.ts';
++import { walkAll } from './clipboard-fragment-defaults.ts';
++import { withRewrittenAttribute } from './clipboard-fragment-identifiers.ts';
++import { PackageEditRefusal } from './package-edit-refusal.ts';
++import { attributeValueOf } from './tree-op-nodes.ts';
++import { paragraphOffsetIndex } from './tree-op-segments.ts';
++
++const SOURCE_NAMESPACE = 'https://oleafly.com/ns/equation-source/1';
++
++interface EquationSource {
++  version: 1;
++  bookmark: string;
++  latex: string;
++  macros: string;
++  sourceHash: string;
++  outputFingerprint: string;
++  display: boolean;
++}
++
++function sourcePart(pkg: OoxmlPackage) {
++  return findCustomXmlDataPart(pkg, pkg.mainDocumentPart, SOURCE_NAMESPACE);
++}
++
++function parseSource(data: string): EquationSource | null {
++  try {
++    const value = JSON.parse(data) as Partial<EquationSource> | null;
++    if (
++      value?.version === 1 &&
++      typeof value.bookmark === 'string' &&
++      isEquationSourceBookmarkName(value.bookmark) &&
++      typeof value.latex === 'string' &&
++      typeof value.macros === 'string' &&
++      value.latex.length + value.macros.length <= 16_384 &&
++      typeof value.sourceHash === 'string' &&
++      typeof value.outputFingerprint === 'string' &&
++      typeof value.display === 'boolean'
++    )
++      return value as EquationSource;
++  } catch {
++    // A clipboard document's arbitrary custom XML does not authorize an equation binding.
++  }
++  return null;
++}
++
++function equationHash(value: string): string {
++  return sha256FontBytes(strToU8(value)).slice('sha256:'.length);
++}
++
++/** Use the fragment's equation range, never a match by formula text alone. */
++function boundRecords(pkg: OoxmlPackage, story: OoxmlPart, pastedDisplays?: ReadonlySet<string>) {
++  const part = sourcePart(pkg);
++  const bound = new Map<
++    string,
++    { node: CustomXmlNode; source: EquationSource; display: boolean }
++  >();
++  if (!part) return bound;
++  const bookmarks = new Map(listBookmarks(story).map((bookmark) => [bookmark.name, bookmark]));
++  const duplicate = new Set<string>();
++  for (const node of customXmlNodes(pkg, part.partName)) {
++    const source = parseSource(node.data);
++    if (!source || (pastedDisplays && (!source.display || !pastedDisplays.has(source.bookmark))))
++      continue;
++    const bookmark = bookmarks.get(source.bookmark);
++    if (
++      !bookmark ||
++      bookmark.copies !== 1 ||
++      bookmark.start.paragraphId !== bookmark.end.paragraphId
++    )
++      continue;
++    const paragraph = findNode(story, bookmark.start.paragraphId);
++    if (paragraph?.kind !== 'paragraph') continue;
++    const atom = paragraphOffsetIndex(paragraph).segments.find(
++      ({ start, end }) => start === bookmark.start.offset && end === bookmark.end.offset
++    )?.node;
++    if (!atom) continue;
++    const display = isOmmlDisplay(atom);
++    if (display !== source.display && !pastedDisplays) continue;
++    const equations = equationsOfAtom(atom);
++    if (
++      equations.length !== 1 ||
++      canonicalOoxmlFingerprint(equations[0]!) !== source.outputFingerprint
++    )
++      continue;
++    const key = bookmark.startNodeId;
++    if (bound.has(key)) duplicate.add(key);
++    bound.set(key, { node, source, display });
++  }
++  for (const key of duplicate) bound.delete(key);
++  return bound;
++}
++
++function writeRecords(
++  target: OoxmlPackage,
++  records: readonly CustomXmlNode[]
++): OoxmlPackage | null {
++  if (records.length === 0) return target;
++  const store = withCustomXmlDataPart(
++    target,
++    target.mainDocumentPart,
++    SOURCE_NAMESPACE,
++    'equations'
++  );
++  if (!store.part) return null;
++  let pkg = store.pkg;
++  for (const record of records) pkg = withCustomXmlNode(pkg, store.part.partName, record);
++  const written = new Map(
++    customXmlNodes(pkg, store.part.partName).map((record) => [record.id, record.data])
++  );
++  return records.every(({ id, data }) => written.get(id) === data) ? pkg : null;
++}
++
++export function extractEquationSources(
++  source: OoxmlPackage,
++  fragment: OoxmlPackage
++): OoxmlPackage | null {
++  const story = fragment.parts.get(fragment.mainDocumentPart)!;
++  const carried = boundRecords(source, story);
++  if (!carried.size) return fragment;
++  const original = boundRecords(source, source.parts.get(source.mainDocumentPart)!);
++  const records = [...carried].flatMap(([startId, { node }]) =>
++    original.get(startId)?.node.data === node.data ? [node] : []
++  );
++  if (!records.length) return fragment;
++  // The fragment writer generated this relationship entry as bytes. New relationships
++  // must be added to its existing tree to preserve the image and link relationships.
++  const name = relsPartNameFor(fragment.mainDocumentPart);
++  const relationships = readOoxmlPart(new TextDecoder().decode(fragment.partBytes.get(name)!), {
++    name,
++    contentType: 'application/vnd.openxmlformats-package.relationships+xml',
++  });
++  return relationships.ok ? writeRecords(withPart(fragment, relationships.part), records) : null;
++}
++
++/** Source bookmarks belong to equations, so copying cannot replace the original pair. */
++export function mergeEquationSources(
++  target: OoxmlPackage,
++  fragment: OoxmlPackage,
++  story: OoxmlPart,
++  blocks: readonly OoxmlNode[]
++): { pkg: OoxmlPackage; blocks: OoxmlNode[] } | null {
++  const copiedStarts: OoxmlElement[] = [];
++  const names = new Set<string>();
++  walkAll(blocks, (node) => {
++    if (node.kind !== 'bookmarkStart') return;
++    const name = attributeValueOf(node, 'name');
++    if (name) names.add(bookmarkNameKey(name));
++    if (isEquationSourceBookmarkName(name)) copiedStarts.push(node);
++  });
++  if (!copiedStarts.length) return { pkg: target, blocks: [...blocks] };
++  const carried = boundRecords(fragment, fragment.parts.get(fragment.mainDocumentPart)!);
++  const targetNames = new Set<string>();
++  walkAll([story.root], (node) => {
++    if (node.kind !== 'bookmarkStart') return;
++    const name = attributeValueOf(node, 'name');
++    if (name) targetNames.add(bookmarkNameKey(name));
++  });
++  const store = sourcePart(target);
++  const existing = new Map<string, string>();
++  const recordedNames = new Map<string, string>();
++  if (store) {
++    for (const record of customXmlNodes(target, store.partName)) {
++      existing.set(record.id, record.data);
++      const source = parseSource(record.data);
++      if (source) recordedNames.set(bookmarkNameKey(source.bookmark), record.id);
++    }
++  }
++  const actor = resolveAllocationActor();
++  const records: CustomXmlNode[] = [];
++  const renamed = new Map<string, string>();
++  for (const marker of copiedStarts) {
++    const name = attributeValueOf(marker, 'name')!;
++    const record = carried.get(marker.id);
++    const key = bookmarkNameKey(name);
++    let id = record?.node.id;
++    let bookmark = name;
++    if (
++      actor ||
++      targetNames.has(key) ||
++      (recordedNames.has(key) && recordedNames.get(key) !== id) ||
++      (id && existing.has(id) && existing.get(id) !== record?.node.data)
++    ) {
++      // Deterministic identity for the same paste against the same target state.
++      for (let salt = 0; ; salt += 1) {
++        const digest = equationHash(actorScopedSeed(`${name}\0${marker.id}\0${salt}`, actor));
++        id = `eq_${digest.slice(0, 32)}`;
++        bookmark = `_OleaflyEq_${digest.slice(0, 24)}`;
++        const freshKey = bookmarkNameKey(bookmark);
++        if (
++          !existing.has(id) &&
++          !targetNames.has(freshKey) &&
++          !names.has(freshKey) &&
++          !recordedNames.has(freshKey)
++        )
++          break;
++      }
++      renamed.set(marker.id, bookmark);
++    }
++    targetNames.add(bookmarkNameKey(bookmark));
++    if (record && id) {
++      const { node, source } = record;
++      const data = bookmark === name ? node.data : JSON.stringify({ ...source, bookmark });
++      if (existing.get(id) !== data) records.push({ id, label: node.label, data });
++      existing.set(id, data);
++    }
++  }
++  const pkg = writeRecords(target, records);
++  if (!pkg) return null;
++  const rewrite = (node: OoxmlNode): OoxmlNode => {
++    if (node.kind === 'textValue') return node;
++    const name = renamed.get(node.id);
++    if (name) return withRewrittenAttribute(node, WML_NAMESPACE_URI, 'name', name);
++    const children = node.children.map(rewrite);
++    return children.every((child, index) => child === node.children[index])
++      ? node
++      : ({ ...node, children } as OoxmlElement);
++  };
++  return { pkg, blocks: renamed.size ? blocks.map(rewrite) : [...blocks] };
++}
++
++/** Prepare a source update for any display that lands inline beside existing text. */
++export function equationSourcePasteEdit(
++  partName: string,
++  blocks: readonly OoxmlNode[]
++): ((pkg: OoxmlPackage) => OoxmlPackage) | undefined {
++  const pastedDisplays = new Set<string>();
++  // Only the first and last pasted paragraphs can merge into the host paragraph.
++  for (const edge of new Set([blocks[0], blocks[blocks.length - 1]])) {
++    if (edge?.kind !== 'paragraph' || !edge.children.some(isOmmlDisplay)) continue;
++    walkAll([edge], (node) => {
++      if (node.kind !== 'bookmarkStart') return;
++      const name = attributeValueOf(node, 'name');
++      if (name && isEquationSourceBookmarkName(name)) pastedDisplays.add(name);
++    });
++  }
++  if (!pastedDisplays.size) return undefined;
++  return (pkg) => {
++    const story = pkg.parts.get(partName)!;
++    const updates: CustomXmlNode[] = [];
++    for (const { node, source, display } of boundRecords(pkg, story, pastedDisplays).values()) {
++      if (display) continue;
++      const { version, latex, macros } = source;
++      const sourceHash = equationHash(JSON.stringify({ version, latex, macros, display }));
++      updates.push({ ...node, data: JSON.stringify({ ...source, sourceHash, display }) });
++    }
++    const updated = writeRecords(pkg, updates);
++    if (!updated) throw new PackageEditRefusal('Could not retain the pasted equation source.');
++    return updated;
++  };
++}
+diff --git a/packages/core/src/store/store/clipboard-fragment-extract.ts b/packages/core/src/store/store/clipboard-fragment-extract.ts
+index 89eef69..20749a9 100644
+--- a/packages/core/src/store/store/clipboard-fragment-extract.ts
++++ b/packages/core/src/store/store/clipboard-fragment-extract.ts
+@@ -16,7 +16,12 @@ import {
+   type OoxmlNode,
+   type OoxmlPart,
+ } from '../package/ooxml-tree.ts';
+-import type { OoxmlExternalTarget, OoxmlPackage } from '../package/ooxml-package.ts';
++import {
++  writeOoxmlPackage,
++  type OoxmlExternalTarget,
++  type OoxmlPackage,
++} from '../package/ooxml-package.ts';
++import { extractEquationSources } from './clipboard-fragment-equation-sources.ts';
+ import { standardImageType, type ContentTypeIndex } from '../package/content-types.ts';
+ import { resolveContentTypeOf, relationshipsOf } from '../package/package-edit.ts';
+ import { resolveInternalTarget, validateExternalTarget } from '../package/opc-names.ts';
+@@ -924,20 +929,20 @@ export function extractFragmentPackage(
+   for (const [name, bytes] of entries) {
+     fragmentPartBytes.set(name.startsWith('/') ? name : `/${name}`, bytes);
+   }
++  const fragment = Object.freeze({
++    parts: fragmentParts,
++    partBytes: fragmentPartBytes,
++    relationships: fragmentRelationships,
++    externalTargets,
++    contentTypes,
++    mainDocumentPart: '/word/document.xml',
++  });
++  const withSources = extractEquationSources(pkg, fragment);
++  if (!withSources) return { ok: false, reason: 'unsupported-content' };
+   return {
+     ok: true,
+-    bytes: writeZip(entries),
+-    // partBytes mirrors the reader exactly: EVERY entry uses its canonical
+-    // leading-slash name, including [Content_Types].xml and relationship parts.
+-    // `writeOoxmlPackage(result.package)` emits a zip the reader accepts.
+-    package: Object.freeze({
+-      parts: fragmentParts,
+-      partBytes: fragmentPartBytes,
+-      relationships: fragmentRelationships,
+-      externalTargets,
+-      contentTypes,
+-      mainDocumentPart: '/word/document.xml',
+-    }),
++    bytes: withSources === fragment ? writeZip(entries) : writeOoxmlPackage(withSources),
++    package: withSources,
+     lastMarkCovered: coverage.lastMarkCovered,
+     blockCount: blocks.length,
+     mediaBytes,
+diff --git a/packages/core/src/store/store/clipboard-fragment-merge.ts b/packages/core/src/store/store/clipboard-fragment-merge.ts
+index 01464e0..f3a94d4 100644
+--- a/packages/core/src/store/store/clipboard-fragment-merge.ts
++++ b/packages/core/src/store/store/clipboard-fragment-merge.ts
+@@ -69,6 +69,7 @@ import {
+ } from './clipboard-fragment-closure.ts';
+ import { mintFragmentUniqueIds } from './clipboard-fragment-unique-ids.ts';
+ import { planNumberingImport } from './clipboard-fragment-numbering.ts';
++import { mergeEquationSources } from './clipboard-fragment-equation-sources.ts';
+ 
+ const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+ const HYPERLINK_REL = `${R_NS}/hyperlink`;
+@@ -670,6 +671,10 @@ export function mergeFragmentIntoPackage(
+   // `clipboard-fragment-unique-ids.ts` is what keeps it collision-free against a PEER's.
+   // ------------------------------------------------------------------
+   const ownerPart = pkg.parts.get(ownerPartName)!;
++  const equationSources = mergeEquationSources(pkg, fragment, ownerPart, blocks);
++  if (!equationSources) return { ok: false, reason: 'unsupported-content' };
++  pkg = equationSources.pkg;
++  blocks = equationSources.blocks;
+   const allTravelling: OoxmlNode[] = [...blocks, ...transplants.flatMap((entry) => entry.bodies)];
+ 
+   // Collect the fragment-side id/name occurrences ONCE, so the target scans below run only
+diff --git a/packages/core/src/store/store/tree-op-bookmark-edits.ts b/packages/core/src/store/store/tree-op-bookmark-edits.ts
+index c94c70d..ec046b4 100644
+--- a/packages/core/src/store/store/tree-op-bookmark-edits.ts
++++ b/packages/core/src/store/store/tree-op-bookmark-edits.ts
+@@ -24,6 +24,8 @@
+ // (`enclosedBookmarkDeletions`), which plans `deleteBookmark` ops beside its text ops.
+ 
+ import { findNode, insertChildren, removeNode, type EditOptions } from '../package/ooxml-edit.ts';
++import { isEquationSourceBookmarkName } from '../package/bookmark-names.ts';
++import { isOmmlEquationAtom } from '../package/omml-display.ts';
+ import { WML_NAMESPACE_URI, type OoxmlNode, type OoxmlPart } from '../package/ooxml-tree.ts';
+ import { MAX_INLINE_CONTAINER_DEPTH } from '../package/ooxml-shared.ts';
+ import { markerSiteAt } from './tree-op-comments.ts';
+@@ -35,6 +37,7 @@ interface ParagraphMarker {
+   readonly kind: 'bookmarkStart' | 'bookmarkEnd';
+   readonly markerId: string | undefined;
+   readonly offset: number;
++  readonly equationStart: boolean;
+ }
+ 
+ /** Bookmark markers of one paragraph in document order, with their offsets. */
+@@ -58,6 +61,14 @@ function paragraphMarkers(part: OoxmlPart, paragraphId: string): readonly Paragr
+             attribute.namespaceUri === WML_NAMESPACE_URI && attribute.localName === 'id'
+         )?.value,
+         offset: span.start,
++        equationStart:
++          node.kind === 'bookmarkStart' &&
++          isEquationSourceBookmarkName(
++            node.attributes.find(
++              (attribute) =>
++                attribute.namespaceUri === WML_NAMESPACE_URI && attribute.localName === 'name'
++            )?.value
++          ),
+       });
+       return;
+     }
+@@ -82,39 +93,51 @@ function touchesBookmarks(part: OoxmlPart, paragraphId: string): boolean {
+ }
+ 
+ /**
+- * Move the markers that sat at `offset` (`atOffset`, read before the edit) back in front of
+- * text inserted there.
++ * Ordinary bookmarks keep the start before inserted content. A source bookmark's start
++ * follows its original equation instead, including when rich paste inserts another equation.
+  */
+-function keepMarkersBeforeInsertion(
++function keepMarkersAtInsertionEdge(
+   atOffset: readonly ParagraphMarker[],
+   result: TreeOpResult,
+   paragraphId: string,
+   offset: number,
++  equationId: string | undefined,
+   options?: EditOptions
+ ): TreeOpResult {
+   if (!result.ok || atOffset.length === 0) return result;
+   const nowAt = new Map(
+     paragraphMarkers(result.part, paragraphId).map((marker) => [marker.node.id, marker.offset])
+   );
+-  const moved = atOffset.filter((marker) => {
++  const paragraph = findNode(result.part, paragraphId);
++  const equationStart =
++    equationId && paragraph?.kind === 'paragraph'
++      ? paragraphOffsetIndex(paragraph).spanOf(equationId)?.start
++      : undefined;
++  const moved = new Map<number, OoxmlNode[]>();
++  for (const marker of atOffset) {
+     const now = nowAt.get(marker.node.id);
+-    return now !== undefined && now !== offset;
+-  });
+-  if (moved.length === 0) return result;
++    const target = marker.equationStart && equationId ? equationStart : offset;
++    if (now === undefined || target === undefined || now === target) continue;
++    let nodes = moved.get(target);
++    if (!nodes) moved.set(target, (nodes = []));
++    nodes.push(marker.node);
++  }
+   let part = result.part;
+-  for (const marker of moved) {
+-    const removed = removeNode(part, marker.node.id, options);
+-    if (!removed.ok) return result;
+-    part = removed.part;
++  for (const [target, nodes] of moved) {
++    for (const node of nodes) {
++      const removed = removeNode(part, node.id, options);
++      if (!removed.ok) return result;
++      part = removed.part;
++    }
++    const owner = findNode(part, paragraphId);
++    if (!owner || owner.kind !== 'paragraph') return result;
++    const site = markerSiteAt(part, owner, target, options);
++    if (!site.ok) return result;
++    const inserted = insertChildren(site.part, site.containerId, site.index, nodes, options);
++    if (!inserted.ok) return result;
++    part = inserted.part;
+   }
+-  const paragraph = findNode(part, paragraphId);
+-  if (!paragraph || paragraph.kind !== 'paragraph') return result;
+-  const site = markerSiteAt(part, paragraph, offset, options);
+-  if (!site.ok) return result;
+-  const nodes = moved.map((marker) => marker.node);
+-  const inserted = insertChildren(site.part, site.containerId, site.index, nodes, options);
+-  if (!inserted.ok) return result;
+-  return { ok: true, part: inserted.part, effect: result.effect };
++  return part === result.part ? result : { ok: true, part, effect: result.effect };
+ }
+ 
+ /**
+@@ -181,7 +204,23 @@ export function withBookmarkEditRules(
+     const atOffset = paragraphMarkers(part, op.paragraphId).filter(
+       (marker) => marker.offset === op.offset
+     );
+-    return keepMarkersBeforeInsertion(atOffset, apply(), op.paragraphId, op.offset, options);
++    const paragraph = atOffset.some((marker) => marker.equationStart)
++      ? findNode(part, op.paragraphId)
++      : undefined;
++    const equation =
++      paragraph?.kind === 'paragraph'
++        ? paragraphOffsetIndex(paragraph).segments.find(
++            (segment) => segment.start === op.offset && isOmmlEquationAtom(segment.node)
++          )
++        : undefined;
++    return keepMarkersAtInsertionEdge(
++      atOffset,
++      apply(),
++      op.paragraphId,
++      op.offset,
++      equation?.node.id,
++      options
++    );
+   }
+   if (op.op === 'deleteText' && !op.revision) {
+     if (!touchesBookmarks(part, op.paragraphId)) return apply();
+diff --git a/packages/core/src/store/store/tree-op-split-markers.ts b/packages/core/src/store/store/tree-op-split-markers.ts
+index e18049e..a83261a 100644
+--- a/packages/core/src/store/store/tree-op-split-markers.ts
++++ b/packages/core/src/store/store/tree-op-split-markers.ts
+@@ -2,6 +2,8 @@
+ // `tree-op-apply.ts`, which owns the split itself.
+ 
+ import type { OoxmlNode } from '../package/ooxml-tree.ts';
++import { isEquationSourceBookmarkName } from '../package/bookmark-names.ts';
++import { attributeValueOf } from './tree-op-nodes.ts';
+ 
+ /**
+  * The range markers that CLOSE a span of content (17.13.6, 17.13.5.2, 17.13.4.x).
+@@ -89,6 +91,12 @@ export function zeroLengthGoesToHead(
+   openedHere: ReadonlySet<string>
+ ): boolean {
+   if (position !== offset) return position < offset;
++  if (
++    child.kind === 'bookmarkStart' &&
++    isEquationSourceBookmarkName(attributeValueOf(child, 'name'))
++  ) {
++    return false;
++  }
+   // Bookmark markers at the split stay with the head, all of them: a bookmark's start keeps its
+   // paragraph, and a point bookmark stays before the new paragraph mark.
+   return (
+diff --git a/packages/core/src/store/store/tree-package-fragment.ts b/packages/core/src/store/store/tree-package-fragment.ts
+index 2937e9f..2a6111a 100644
+--- a/packages/core/src/store/store/tree-package-fragment.ts
++++ b/packages/core/src/store/store/tree-package-fragment.ts
+@@ -24,6 +24,7 @@ import type { PackageTransactResult, StoryScope, TreePackageStore } from './tree
+ import type { TreeDocOp } from './tree-op-types.ts';
+ import type { RevisionAttributionInput } from './tree-op-validate.ts';
+ import { trackedFragment } from './clipboard-fragment-tracked.ts';
++import { equationSourcePasteEdit } from './clipboard-fragment-equation-sources.ts';
+ 
+ /** Decoded fragment payloads above this cap are refused before any package work. */
+ export const MAX_FRAGMENT_DECODED_BYTES = 16 * 1024 * 1024;
+@@ -193,6 +194,8 @@ export function applyFragmentPaste(
+               revision: input.revision,
+             });
+           }
++          const editEquationSource = equationSourcePasteEdit(story.partName, landed.blocks);
++          if (editEquationSource) ctx.applyPackage(editEquationSource);
+         },
+         {
+           story,

@@ -13,10 +13,17 @@ from research_file_workbench.docx.page_mapping import PAGE_MAPPING_VERSION, join
 from research_file_workbench.docx.report import READER_VERSION
 from research_file_workbench.projects.models import ProjectStoreError
 
-BUNDLE_VERSION = "s1-render-bundle-1.2.0"
+BUNDLE_VERSION = "s1-render-bundle-1.4.0"
 HISTORICAL_PAGE_BUNDLE_VERSION = "s1-render-bundle-1.1.0"
-SUPPORTED_BUNDLE_VERSIONS = frozenset({BUNDLE_VERSION, HISTORICAL_PAGE_BUNDLE_VERSION})
-DERIVED_RENDER_REPORT_VERSION = "libreoffice-headless-1.2.0"
+SUPPORTED_BUNDLE_VERSIONS = frozenset(
+    {
+        BUNDLE_VERSION,
+        "s1-render-bundle-1.3.0",
+        "s1-render-bundle-1.2.0",
+        HISTORICAL_PAGE_BUNDLE_VERSION,
+    }
+)
+DERIVED_RENDER_REPORT_VERSION = "libreoffice-headless-1.5.0"
 
 
 def validate_render_bundle(

@@ -1,9 +1,10 @@
 import type { EffortLevel } from "@oleafly/ai-core";
 import { openDocxFormatFacts, type DocxFormatSnapshotV1 } from "@/lib/docx-format";
 import { runDocxFormatCandidateAgent } from "@/lib/docx-format-candidate-agent";
-import { createDocxFormatCandidateCopy, saveDocxFormatCandidateCopy } from "@/lib/docx-format-candidate";
+import { createDocxFormatCandidateCopy, saveDocxFormatCandidateCopy, validateDocxFormatCandidateBytes } from "@/lib/docx-format-candidate";
 import { applyDocxFormatCandidates, type ApplyDocxFormatCandidatesInput, type DocxFormatCandidateApplication } from "@/lib/docx-format-candidate-executor";
 import { DOCX_CANDIDATE_WRITE_PROPERTIES, type DocxFormatTemplateFinding } from "@/lib/docx-format-candidate-plan";
+import type { DocxCandidateLayoutRecord } from "@/lib/docx-format-candidate-review";
 import { fetchDocxFindingGroups, type DocxFindingCheckIdentity, type DocxFindingGroup } from "@/lib/docx-finding-review";
 import { createDocxFormatSemanticIndex } from "@/lib/docx-format-finding-identity";
 import {
@@ -13,8 +14,12 @@ import {
   checkCandidateJournalTemplate, prepareJournalTemplate, recordDocxFormat, referenceDocxFormat,
   type DocxFormatSnapshotReference, type PreparedJournalTemplate,
 } from "@/lib/docx-template-client";
+import {
+  ensureDocxRender, findDocxRenderer, isConfirmedDocxLayoutFinding, renderDocxTrial,
+  type DocxRender, type DocxRenderLayout, type DocxRenderManifest, type DocxRenderRow, type DocxRenderTable,
+} from "@/lib/docx-render";
 import type { DocxSource } from "@/lib/docx-workbench";
-import { planDocxTablePagination, verifyDocxTablePagination } from "@/lib/docx-table-pagination";
+import { planRenderedDocxHeaderRepairs, planRenderedDocxRowRepairs, verifyDocxTablePagination, type DocxTablePaginationChange } from "@/lib/docx-table-pagination";
 import { journalRequest, type JournalProject, type JournalWorld } from "@/lib/journal-workbench";
 
 export interface CandidateReviewItem {
@@ -29,6 +34,7 @@ export interface CandidateReviewItem {
   expected?: unknown;
   templateLocation?: string;
   templateObjectId?: string;
+  basis?: DocxTablePaginationChange["basis"];
   group: Pick<DocxFindingGroup, "category" | "action" | "heading_level" | "object_number" | "table_area">;
 }
 
@@ -115,6 +121,63 @@ interface AppliedRound {
   application: DocxFormatCandidateApplication;
   snapshot: DocxFormatSnapshotV1;
   templateLocations: ReadonlyMap<string, string>;
+}
+
+const renderRowKey = ({ part, path, table, row }: DocxRenderRow) => JSON.stringify([part, path, table, row]);
+const renderTableKey = ({ part, path, table }: DocxRenderTable) => JSON.stringify([part, path, table]);
+
+function renderFindingCounts(layout: DocxRenderLayout) {
+  const counts = new Map<string, number>();
+  for (const { code, object_id, table, row, label, pages } of layout.findings.filter(isConfirmedDocxLayoutFinding)) {
+    for (const page of new Set(pages)) {
+      const key = JSON.stringify([code, object_id, table, row, label, code === "table_row_split" ? null : page]);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+type PaginationRepairTargets = { rows: readonly DocxRenderRow[] } | { headers: readonly DocxRenderTable[] };
+
+function verifiesRenderedRepair(before: DocxRenderManifest, after: DocxRenderManifest, targets: PaginationRepairTargets) {
+  const original = before.layout;
+  const trial = after.layout;
+  const content = original?.content_fingerprint;
+  const trialContent = trial?.content_fingerprint;
+  if (!original?.rows || !trial?.rows || !content || !trialContent || original.method_version !== trial.method_version ||
+    !before.render_profile_id || before.render_profile_id !== after.render_profile_id ||
+    after.page_count > before.page_count || content.images_sha256 !== trialContent.images_sha256) return false;
+
+  const pages = new Map(trial.rows.map((row) => [renderRowKey(row), row.pages.length]));
+  for (const row of original.rows) {
+    const count = pages.get(renderRowKey(row));
+    if (!count || count > row.pages.length) return false;
+  }
+  if ("rows" in targets) {
+    if (content.text_sha256 !== trialContent.text_sha256 || targets.rows.some((row) => pages.get(renderRowKey(row)) !== 1)) return false;
+  } else {
+    const text = content.text_without_repeat_headers_sha256;
+    if (!text || text !== trialContent.text_without_repeat_headers_sha256 || !original.tables || !trial.tables) return false;
+    const affected = new Set(targets.headers.map(renderTableKey));
+    const trialTables = new Map(trial.tables.map((table) => [renderTableKey(table), table]));
+    const pageKey = (values: number[]) => values.join(",");
+    for (const table of original.tables) {
+      const key = renderTableKey(table);
+      const current = trialTables.get(key);
+      if (!current || (table.pages.length && !current.pages.length) || table.row_count !== current.row_count) return false;
+      if (affected.has(key)) {
+        const observed = current.header;
+        const missing = table.header?.missing_pages;
+        if (!missing?.length || !observed || observed.row_count !== 1 || observed.missing_pages.length ||
+          pageKey(missing) !== pageKey(observed.continuation_pages) ||
+          pageKey(observed.verified_pages) !== pageKey(observed.continuation_pages)) return false;
+      } else if (pageKey(table.header?.verified_pages ?? []) !== pageKey(current.header?.verified_pages ?? [])) {
+        return false;
+      }
+    }
+  }
+  const originalCounts = renderFindingCounts(original);
+  return [...renderFindingCounts(trial)].every(([key, count]) => count <= (originalCounts.get(key) ?? 0));
 }
 
 function appliedTargets(rounds: readonly AppliedRound[]): AppliedTarget[] {
@@ -204,13 +267,11 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
   const compareInput = async () => {
     const project = await createDocxFormatCandidateCopy(name, captured);
     const initial = await compare(project, world, captured.bytes, signal, retained);
-    const templates = initial.check.table_header_templates;
-    const tablePagination = templates ? planDocxTablePagination(initial.facts, templates) : [];
-    return { initial, tablePagination, inputBaselineId: project.baseline_id, inputSourceSha256: initial.check.source_sha256 };
+    return { initial, inputBaselineId: project.baseline_id, inputSourceSha256: initial.check.source_sha256 };
   };
   let comparison: ReturnType<typeof compareInput> | undefined;
   const inspect = () => comparison ??= compareInput();
-  const finishReview = async (current: Awaited<ReturnType<typeof compare>>, bytes: Uint8Array, rounds: readonly AppliedRound[]) => {
+  const finishReview = async (current: Awaited<ReturnType<typeof compare>>, bytes: Uint8Array, rounds: readonly AppliedRound[], layout: DocxCandidateLayoutRecord) => {
     const { changes, unconfirmedChanges } = await reviewChanges(current.check, appliedTargets(rounds), current.facts.snapshot, signal);
     const pagination = rounds.flatMap(({ application }) => application.appliedTablePagination);
     if (pagination.length) {
@@ -218,6 +279,7 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
         (confirmed ? changes : unconfirmedChanges).push({
           id: `${id}:${change.property}`, paraId, location: text, row: change.row,
           property: change.property, role: "table", before: false, expected: true, ...(actual === undefined ? {} : { actual }),
+          ...(change.basis ? { basis: change.basis } : {}),
           templateLocation: change.templateRow?.location, templateObjectId: change.templateRow?.object_id,
           group: { category: "table", action: "page_flow", object_number: change.tableNumber,
             table_area: change.flag === "tblHeader" ? "header" : "body" },
@@ -230,30 +292,108 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
     signal.throwIfAborted();
     const { inputBaselineId, inputSourceSha256 } = await inspect();
     return {
-      ...prepared, project: current.project, bytes, changes, unconfirmedChanges,
+      ...prepared, project: current.project, bytes, changes, unconfirmedChanges, layout,
       inputBaselineId, inputSourceSha256, candidateCheck: current.check,
       findingReview: { checkId: current.check.check_id, groups },
       unresolvedGroupCount: groups.filter(({ counts }) => counts.observed_difference || counts.cannot_determine).length,
     };
   };
+
+  const reviewRendered = async (current: Awaited<ReturnType<typeof compare>>, bytes: Uint8Array, rounds: AppliedRound[], allowRepair: boolean) => {
+    signal.throwIfAborted();
+    const finish = (layout: DocxCandidateLayoutRecord) => finishReview(current, bytes, rounds, layout);
+    let selected: string | null;
+    try { selected = await findDocxRenderer(); }
+    catch { signal.throwIfAborted(); return finish({ issue: "render_failed" }); }
+    if (!selected) return finish({ issue: "renderer_unavailable" });
+    const executable = selected;
+    const render = async (check: DocxFindingCheckIdentity & { project_id: string }) => {
+      try {
+        const result = await ensureDocxRender(check.project_id, check.baseline_id, executable);
+        signal.throwIfAborted();
+        if (result.manifest.source_sha256 === check.source_sha256) return result;
+      } catch { signal.throwIfAborted(); }
+      return null;
+    };
+    let baseRender = await render(current.check);
+    const layout: DocxCandidateLayoutRecord = {
+      ...(baseRender ? { candidate_render_bundle_id: baseRender.bundle_id } : {}),
+    };
+    const observations = baseRender?.manifest.layout;
+    if (!baseRender || !observations) return finish({ ...layout, issue: "render_failed" });
+    if (!allowRepair) return finish(layout);
+
+    const tryRepair = async (before: DocxRender, changes: readonly DocxTablePaginationChange[], targets: PaginationRepairTargets) => {
+      const application = await applyDocxFormatCandidates({ ...current.input([]), tablePagination: changes }, signal);
+      if (application.appliedTablePagination.length !== changes.length) return false;
+      const validation = await validateDocxFormatCandidateBytes(bytes, application.candidateBytes);
+      signal.throwIfAborted();
+      if (validation.status !== "accepted") return false;
+      const trial = await renderDocxTrial(current.project.project_id, current.project.baseline_id, executable, application.candidateBytes)
+        .catch(() => { signal.throwIfAborted(); return null; });
+      signal.throwIfAborted();
+      if (trial?.manifest.source_sha256 !== validation.candidateSha256 || !verifiesRenderedRepair(before.manifest, trial.manifest, targets)) return false;
+
+      const saved = await saveDocxFormatCandidateCopy(current.project, captured, application.candidateBytes);
+      const checked = await compare(saved, world, application.candidateBytes, signal);
+      const finalRender = await render(checked.check);
+      if (finalRender && verifiesRenderedRepair(before.manifest, finalRender.manifest, targets) &&
+        verifyDocxTablePagination(checked.facts, application.appliedTablePagination).every(({ confirmed }) => confirmed)) {
+        rounds.push({ application, snapshot: current.facts.snapshot, templateLocations: new Map() });
+        current = checked;
+        bytes = application.candidateBytes;
+        baseRender = finalRender;
+        layout.repair_base ??= { baseline_id: before.baseline_id, bundle_id: before.bundle_id };
+        return true;
+      }
+
+      const restored = await saveDocxFormatCandidateCopy(checked.project, captured, bytes);
+      current = await compare(restored, world, bytes, signal);
+      baseRender = await render(current.check);
+      return false;
+    };
+
+    const splitRows = new Set(observations.rows?.filter((row) => row.pages.length > 1).map(renderRowKey));
+    const targets = observations.findings.filter(isConfirmedDocxLayoutFinding).flatMap(({ code, repair }) =>
+      code === "table_row_split" && repair && splitRows.has(renderRowKey(repair)) ? [repair] : []);
+    const rowRepairs = planRenderedDocxRowRepairs(current.facts, targets);
+    if (rowRepairs.length) {
+      const repaired = await tryRepair(baseRender, rowRepairs.map(({ change }) => change), { rows: rowRepairs.map(({ target }) => target) });
+      if (!repaired) layout.issue = "repair_not_applied";
+    }
+    if (baseRender?.manifest.layout?.tables) {
+      const headerRepairs = planRenderedDocxHeaderRepairs(current.facts, baseRender.manifest.layout.tables, current.check.table_header_templates);
+      if (headerRepairs.length) {
+        const repaired = await tryRepair(baseRender, headerRepairs.map(({ change }) => change), { headers: headerRepairs.map(({ target }) => target) });
+        if (!repaired) layout.issue = "repair_not_applied";
+      }
+    }
+    if (baseRender) layout.candidate_render_bundle_id = baseRender.bundle_id;
+    else delete layout.candidate_render_bundle_id;
+    if (!baseRender?.manifest.layout) {
+      delete layout.repair_base;
+      layout.issue = "render_failed";
+    }
+    return finish(layout);
+  };
+
   const apply = async () => {
-    const { initial, tablePagination } = await inspect();
+    const { initial } = await inspect();
     let current = initial;
     let bytes = captured.bytes;
     const rounds: AppliedRound[] = [];
     for (let attempt = 0; attempt < 2; attempt++) {
-      const pagination = attempt === 0 ? tablePagination : [];
       const { findings, templateLocations } = current.check.template_comparison.finding_summary.observed_difference
         ? await current.readWritable() : { findings: [], templateLocations: new Map<string, string>() };
-      if (!findings.length && !pagination.length) break;
-      const application = await applyDocxFormatCandidates({ ...current.input(findings), tablePagination: pagination }, signal);
-      if (!application.appliedCandidateIds.length && !application.appliedTablePagination.length) break;
+      if (!findings.length) break;
+      const application = await applyDocxFormatCandidates(current.input(findings), signal);
+      if (!application.appliedCandidateIds.length) break;
       rounds.push({ application, snapshot: current.facts.snapshot, templateLocations });
       bytes = application.candidateBytes;
       const saved = await saveDocxFormatCandidateCopy(current.project, captured, bytes);
       current = await compare(saved, world, bytes, signal);
     }
-    return finishReview(current, bytes, rounds);
+    return reviewRendered(current, bytes, rounds, true);
   };
 
   if (execution === "chat-tool") return apply();
@@ -261,10 +401,9 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
   await runDocxFormatCandidateAgent({
     journal: world.journal_name, effort: execution.effort, signal,
     inspect: async () => {
-      const { initial, tablePagination } = await inspect();
+      const { initial } = await inspect();
       const { finding_summary: counts } = initial.check.template_comparison;
-      return { differences: counts.observed_difference, cannotDetermine: counts.cannot_determine,
-        ...(tablePagination.length ? { tablePaginationChanges: tablePagination.length } : {}) };
+      return { differences: counts.observed_difference, cannotDetermine: counts.cannot_determine };
     },
     apply: async () => {
       review = await apply();
@@ -272,6 +411,6 @@ export async function prepareDocxFormatCandidate({ captured, name, worldVersionI
     },
   });
   if (review) return review;
-  if (comparison) return finishReview((await comparison).initial, captured.bytes, []);
+  if (comparison) return reviewRendered((await comparison).initial, captured.bytes, [], false);
   throw new Error("The formatting tool did not return a candidate.");
 }
